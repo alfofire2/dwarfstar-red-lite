@@ -6,7 +6,8 @@
 
 <p align="center">
   <b>Qwen3-Next-80B on a 24 GiB Mac.</b><br>
-  A native Metal runtime written for this one model.
+  A native Metal runtime written for this one model.<br>
+  By <a href="https://alfonsodaniello.it/">Alfonso D’Aniello</a>.
 </p>
 
 <p align="center">
