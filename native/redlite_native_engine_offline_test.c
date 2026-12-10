@@ -247,6 +247,22 @@ int main(int argc, char **argv) {
         }
         printf("Q8_0 expert decoder   : OK (bit-identical to the dense Q8_0 dequantizer)\n");
     }
+    for (int pass = 0; pass < 2; ++pass) {   /* dev86: the Q5_K and Q6_K expert decoders equal the dense dequantizers bit for bit */
+        const uint32_t type = pass ? 14u : 13u, bytes = pass ? 210u : 176u;
+        float ref[256], v[8];
+        for (uint32_t trial = 0; trial < 64u; ++trial) {
+            uint8_t blk[210];
+            uint32_t st = 4242u + trial * 7919u + type;
+            for (uint32_t i = 0; i < bytes; ++i) { st = st * 1103515245u + 12345u; blk[i] = (uint8_t)(st >> 16); }
+            if (pass) { blk[208] = 0x00; blk[209] = 0x1c; } else { blk[0] = 0x00; blk[1] = 0x1c; blk[2] = 0x00; blk[3] = 0x18; }   /* finite scales */
+            if (!rl_quant_dequant_row(type, blk, 256u, NULL, ref)) { fprintf(stderr, "dense dequant of type %u failed\n", type); return 1; }
+            for (uint32_t g = 0; g < 32u; ++g) {
+                rl_iq3_group8(type, blk, g, v);
+                if (memcmp(v, ref + 8u * g, sizeof(v)) != 0) { fprintf(stderr, "%s expert group %u differs from the dense dequantizer\n", pass ? "Q6_K" : "Q5_K", g); return 1; }
+            }
+        }
+        printf("%s expert decoder   : OK (bit-identical to the dense %s dequantizer, 64 random blocks)\n", pass ? "Q6_K" : "Q5_K", pass ? "Q6_K" : "Q5_K");
+    }
     if (!synthetic_gguf_test(error, sizeof(error))) { fprintf(stderr, "synthetic GGUF test failed: %s\n", error); return 1; }
     printf("synthetic GGUF parse  : OK (token_type length mismatch rejected)\n");
     if (!sampler_selftest(error, sizeof(error))) { fprintf(stderr, "sampler selftest failed: %s\n", error); return 1; }

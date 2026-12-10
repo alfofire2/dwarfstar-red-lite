@@ -26,6 +26,10 @@
 #include "redlite_native_quant_cpu.h"
 #include "redlite_native_iq3.h"
 #include "redlite_native_router_exec.h"
+#include "redlite_native_tables.h"
+#include "redmetal_topk.h"
+
+#include <unistd.h>
 
 #include <math.h>
 #include <stdio.h>
@@ -292,6 +296,78 @@ static int st_attention(rl_metal_engine *m, uint32_t *cases, double *worst, char
 
 /* dev33 (development): effective bandwidth of the decode GEMV per weight type at the shapes of the two GGUFs.
  * 16 copies of each matrix (beyond the system cache), 256 dispatches per command buffer, best of 5 after a warm-up. */
+/* dev86: the routed-expert executor (redmetal_topk.m) on synthetic experts of every K-quant and IQ3 pairing the
+ * supported files use, against the CPU decoder: out = sum_e w_e * down_e(silu(gate_e x) * up_e x). The experts are
+ * written to a scratch file because the pool loads them by file offset. */
+static int st_experts(uint32_t *cases, double *worst, char *error, size_t cap) {
+    enum { H = 512, F = 256, K = 3 };
+    static const uint32_t pairs[][2] = { {12u, 12u}, {12u, 13u}, {12u, 14u}, {13u, 13u}, {13u, 14u}, {14u, 14u}, {8u, 8u}, {18u, 21u}, {18u, 12u} };
+    rl_native_quant_tables tables;
+    if (!rl_native_quant_tables_init(&tables, error, cap)) return 0;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/redlite-expert-selftest-%d.bin", NSTemporaryDirectory().UTF8String ?: "/tmp", (int)getpid());
+    int ok = 1;
+    for (size_t c = 0; ok && c < sizeof(pairs) / sizeof(pairs[0]); ++c) {
+        const uint32_t gt = pairs[c][0], dt = pairs[c][1];
+        const size_t g_row = st_row_bytes(gt, H), d_row = st_row_bytes(dt, F), g_bytes = (size_t)F * g_row, d_bytes = (size_t)H * d_row;
+        const size_t triplet = 2u * g_bytes + d_bytes, slot = (triplet + 4095u) & ~(size_t)4095u;
+        uint8_t *blob = (uint8_t *)malloc((size_t)K * triplet);
+        float x[H], out[H], w[K];
+        double ref[H];
+        redmetal_topk_pool_t pool = NULL;
+        ok = blob != NULL;
+        for (uint32_t e = 0; ok && e < K; ++e) {
+            uint8_t *b = blob + (size_t)e * triplet;
+            for (uint32_t r = 0; r < 2u * F; ++r) st_fill_row(gt, H, b + (size_t)r * g_row);
+            for (uint32_t r = 0; r < H; ++r) st_fill_row(dt, F, b + 2u * g_bytes + (size_t)r * d_row);
+            w[e] = 0.2f + 0.1f * (float)e;
+        }
+        for (uint32_t i = 0; i < H; ++i) { x[i] = st_uniform(); ref[i] = 0.0; }
+        FILE *f = ok ? fopen(path, "wb") : NULL;
+        ok = f && fwrite(blob, 1u, (size_t)K * triplet, f) == (size_t)K * triplet;
+        if (f) fclose(f);
+        if (!ok) { snprintf(error, cap, "expert self-test: cannot write %s", path); free(blob); break; }
+        pool = redmetal_topk_pool_create(path, (uint64_t)K * slot, slot, 1u, tables.iq2_xs, RL_IQ2_XS_GRID_COUNT, tables.iq1_m, RL_IQ1_M_GRID_COUNT);
+        uint32_t slots[K];
+        uint64_t gb[K], db[K];
+        for (uint32_t e = 0; ok && pool && e < K; ++e) {
+            const uint64_t base = (uint64_t)e * triplet;
+            slots[e] = e; gb[e] = g_bytes; db[e] = d_bytes;
+            ok = redmetal_topk_pool_load_expert(pool, e, base, g_bytes, base + g_bytes, g_bytes, base + 2u * g_bytes, d_bytes, NULL, NULL);
+        }
+        ok = ok && pool && redmetal_topk_pool_execute(pool, slots, gb, gb, db, w, K, gt | (dt << 8), H, F, 0u, H, x, H, out, H, NULL);
+        if (!ok) { snprintf(error, cap, "expert self-test (%s gate/up, %s down): %s", rl_gguf_type_name(gt), rl_gguf_type_name(dt), redmetal_topk_last_error()); }
+        for (uint32_t e = 0; ok && e < K; ++e) {
+            const uint8_t *b = blob + (size_t)e * triplet;
+            float h[F];
+            for (uint32_t r = 0; ok && r < F; ++r) {
+                double g = 0.0, u = 0.0;
+                ok = rl_iq3_row_dot(gt, b + (size_t)r * g_row, x, H, &g) && rl_iq3_row_dot(gt, b + g_bytes + (size_t)r * g_row, x, H, &u);
+                h[r] = (float)(g / (1.0 + exp(-g)) * u);
+            }
+            for (uint32_t r = 0; ok && r < H; ++r) {
+                double d = 0.0;
+                ok = rl_iq3_row_dot(dt, b + 2u * g_bytes + (size_t)r * d_row, h, F, &d);
+                ref[r] += (double)w[e] * d;
+            }
+            if (!ok) snprintf(error, cap, "expert self-test: CPU decoder refused type %u or %u", gt, dt);
+        }
+        if (ok) {
+            double scale = 0.0, diff = 0.0;
+            for (uint32_t i = 0; i < H; ++i) { if (fabs(ref[i]) > scale) scale = fabs(ref[i]); if (fabs((double)out[i] - ref[i]) > diff) diff = fabs((double)out[i] - ref[i]); }
+            const double rel = scale > 0.0 ? diff / scale : 1.0;
+            if (rel > *worst) *worst = rel;
+            if (!(rel < 1e-4)) { snprintf(error, cap, "expert self-test (%s gate/up, %s down): relative error %.3e", rl_gguf_type_name(gt), rl_gguf_type_name(dt), rel); ok = 0; }
+            else (*cases)++;
+        }
+        if (pool) redmetal_topk_pool_destroy(pool);
+        free(blob);
+    }
+    unlink(path);
+    rl_native_quant_tables_free(&tables);
+    return ok;
+}
+
 int rl_metal_kernel_bench(char *report, size_t report_cap, char *error, size_t cap) {
     @autoreleasepool {
         rl_metal_engine *m = (rl_metal_engine *)calloc(1, sizeof(*m));
@@ -467,6 +543,8 @@ int rl_metal_kernel_selftest(char *report, size_t report_cap, char *error, size_
         if (!m) { snprintf(error, cap, "self-test allocation failed"); return 0; }
         int ok = 0;
         uint8_t grid[RL_IQ2_XXS_GRID_COUNT];
+        uint32_t expert_cases = 0;
+        double expert_worst = 0.0;
         m->dev = MTLCreateSystemDefaultDevice();
         m->queue = m->dev ? [m->dev newCommandQueue] : nil;
         NSError *le = nil;
@@ -505,14 +583,17 @@ int rl_metal_kernel_selftest(char *report, size_t report_cap, char *error, size_
             if (!st_guard_and_copy(m, error, cap)) goto out;
             if (!st_route(m, &route_cases, error, cap)) goto out;
             if (!st_attention(m, &attn_cases, &attn_worst, error, cap)) goto out;
+            if (!st_experts(&expert_cases, &expert_worst, error, cap)) goto out;
             snprintf(report, report_cap,
                 "rows/rows2 vs CPU row dot: %u shapes x 2 kernels OK (worst relative error F32 %.2e Q4_K %.2e Q6_K %.2e IQ2_XXS %.2e\n"
                 "                           IQ3_XXS %.2e IQ3_S %.2e IQ2_S %.2e IQ4_XS %.2e Q5_K %.2e)\n"
                 "early-out guard       : OK (rl_rows2, rl_copy_f32, rl_route return with the flag set)\n"
                 "rl_copy_f32           : OK\n"
                 "rl_route vs CPU router: %u cases OK (ids, weights, slots, ties, miss -> early-out flag)\n"
-                "decode attention      : %u lengths x 4 kernels OK vs double GQA (split-K + merge, single group; worst abs %.2e)",
-                shapes, worst[0], worst[1], worst[2], worst[3], worst[4], worst[5], worst[6], worst[7], worst[8], route_cases, attn_cases, attn_worst);
+                "decode attention      : %u lengths x 4 kernels OK vs double GQA (split-K + merge, single group; worst abs %.2e)\n"
+                "routed-expert executor: %u gate/down type pairs OK vs the CPU decoder (Q4_K, Q5_K, Q6_K, Q8_0, IQ3_XXS, IQ3_S; worst relative %.2e)",
+                shapes, worst[0], worst[1], worst[2], worst[3], worst[4], worst[5], worst[6], worst[7], worst[8], route_cases, attn_cases, attn_worst,
+                expert_cases, expert_worst);
         }
         ok = 1;
     out:

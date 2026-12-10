@@ -104,8 +104,12 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
      checkpoints stay the ones Red Lite has; its CPU backend for Qwen4 is `redlite_native_qwen4.c`.
    - The dense GEMV kernels already read F32, Q8_0, Q4_K, Q5_K and Q6_K. The BF16 and F16 tensors (indexer
      projections, `ple_key` / `ple_value`, `ple_conv1d`; about 130 MiB as F32) are converted when the engine opens.
-   - The routed-expert decoder (`rl_iq3_group8`, `rl_iq3_dot32`, `rl_iq3_dot32_2`) reads Q4_K and Q8_0 among the
-     K-quants; UD-Q4_K_XL also needs Q5_K (gate, up, down) and Q6_K (down).
+   - **Done (model-free):** the routed-expert decoder (`rl_iq3_group8`, `rl_iq3_dot32`, `rl_iq3_dot32_2`) reads
+     Q5_K and Q6_K besides Q4_K and Q8_0, which is every expert type of UD-Q4_K_XL. On the CPU it equals the
+     dense dequantizers bit for bit (64 random blocks each). On Metal, `redlite-engine kernel-selftest` now runs the
+     expert executor on synthetic experts of nine gate/down type pairs against the CPU decoder (worst relative
+     error 2.1e-7 on the M4 Max). That test covers the decode executor; the batched-prefill and two-row kernels
+     decode through the same functions but have not run with these types.
    - New kernels: the hyper-connection read and write, the DeltaNet differences behind flags (head pairing,
      sigmoid gate, the L2 norm), RoPE on part of the head, the block scores and the attention over the kept
      tokens. The n-gram rows are read on the CPU (16 rows of 72 bytes per token).

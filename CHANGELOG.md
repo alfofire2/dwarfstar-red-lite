@@ -20,6 +20,8 @@
     compared with llama.cpp's, 1477 identical and 13 near-ties), two 32-token greedy continuations identical.
   - It is a development oracle (about 2.6 tok/s), not a runtime: there is no Metal path, MTP block or tokenizer
     for Qwen4 yet.
+  - The routed-expert executor reads Q5_K and Q6_K experts (the types of the 4-bit Qwen4 file besides Q4_K), and
+    `redlite-engine kernel-selftest` checks it on synthetic experts of nine type pairs against the CPU decoder.
   - `scripts/dev/qwen4_parity.sh MODEL [--long]` repeats the checks; `redlite-qwen4-offline-test` is the model-free
     test and runs under `make native` and `make sanitize`.
 

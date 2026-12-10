@@ -28,7 +28,7 @@ static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1]
 /* ksigns_iq2xs[i] of ggml-common.h: the 7 stored sign bits plus an odd-parity eighth bit */
 static uint8_t ksign(uint32_t s7) { return (uint8_t)(s7 | ((uint32_t)(__builtin_popcount(s7) & 1) << 7)); }
 
-int rl_iq3_group8_supported(uint32_t t) { return rl_iq3_supported(t) || t == 12u || t == 8u; }
+int rl_iq3_group8_supported(uint32_t t) { return rl_iq3_supported(t) || t == 12u || t == 8u || t == 13u || t == 14u; }
 
 int rl_iq3_supported(uint32_t t) { return t == RL_GGML_IQ3_XXS || t == RL_GGML_IQ3_S || t == RL_GGML_IQ2_S || t == RL_GGML_IQ4_XS; }
 
@@ -40,6 +40,8 @@ uint32_t rl_iq3_block_bytes(uint32_t t) {
         case RL_GGML_IQ4_XS: return 136u;   /* d, scales_h, scales_l[4], qs[128] */
         case 12u: return 144u;              /* Q4_K (dev36: routed-expert decoder only, see rl_iq3_group8_supported) */
         case 8u: return 272u;               /* Q8_0 as eight 34-byte blocks per 256 values (dev45: MTP head experts) */
+        case 13u: return 176u;              /* Q5_K (dev86: Qwen4's routed experts): d, dmin, scales[12], qh[32], qs[128] */
+        case 14u: return 210u;              /* Q6_K (dev86): ql[128], qh[64], int8 scales[16], d */
         default: return 0u;
     }
 }
@@ -57,6 +59,29 @@ void rl_iq3_group8(uint32_t t, const uint8_t *bp, uint32_t g, float out[8]) {
         const uint8_t *bb = bp + 34u * ib32;
         const float dq = f16_to_f32(rd16(bb));
         for (uint32_t j = 0; j < 8u; ++j) out[j] = dq * (float)(int8_t)bb[2u + 8u * l + j];
+        return;
+    }
+    if (t == 14u) {   /* Q6_K, as ggml dequantize_row_q6_K: (d * scale) * q, d at the end of the block; values 8g.. lie in
+                       * half g/16, quarter (g%16)/4 (which picks the nibble, the two high bits and the scale offset) */
+        const uint32_t half = g / 16u, quarter = (g % 16u) / 4u, l0 = (g % 4u) * 8u;
+        const uint8_t *ql = bp + half * 64u + (quarter & 1u) * 32u + l0, *qh = bp + 128u + half * 32u + l0;
+        const float d6 = f16_to_f32(rd16(bp + 208u));
+        const float ds = d6 * (float)(int8_t)bp[192u + half * 8u + quarter * 2u + l0 / 16u];
+        for (uint32_t j = 0; j < 8u; ++j) {
+            const int8_t q = (int8_t)((int)((quarter < 2u ? (ql[j] & 0x0fu) : (ql[j] >> 4)) | (((qh[j] >> (2u * quarter)) & 3u) << 4)) - 32);
+            out[j] = ds * (float)q;
+        }
+        return;
+    }
+    if (t == 13u) {   /* Q5_K, as ggml dequantize_row_q5_K: Q4_K's scales, a fifth bit per value in qh (bit ib32 of byte l) */
+        const uint8_t *sc = bp + 4u;
+        uint8_t s6, m6;
+        if (ib32 < 4u) { s6 = sc[ib32] & 63u; m6 = sc[ib32 + 4u] & 63u; }
+        else { s6 = (uint8_t)((sc[ib32 + 4u] & 0x0fu) | ((sc[ib32 - 4u] >> 6) << 4)); m6 = (uint8_t)((sc[ib32 + 4u] >> 4) | ((sc[ib32] >> 6) << 4)); }
+        const float d1 = d * (float)s6, m1 = f16_to_f32(rd16(bp + 2u)) * (float)m6;
+        const uint8_t *qh = bp + 16u + l * 8u, *q = bp + 48u + (ib32 / 2u) * 32u + l * 8u;
+        for (uint32_t j = 0; j < 8u; ++j)
+            out[j] = d1 * (float)(((ib32 & 1u) ? (q[j] >> 4) : (q[j] & 0x0fu)) + (((qh[j] >> ib32) & 1u) ? 16u : 0u)) - m1;
         return;
     }
     if (t == 12u) {   /* Q4_K, as ggml dequantize_row_q4_K: sub-block ib32 has scale/min pair ib32 */
@@ -186,6 +211,26 @@ char *rl_iq3_metal_source(void) {
         "        device const uchar *bb = bp + 34u * ib32; const float dq = float(as_type<half>(rl3_rd16(bb))); device const char *q = (device const char *)(bb + 2u + 8u * l);\n"
         "        v0 = dq * float4(q[0], q[1], q[2], q[3]); v1 = dq * float4(q[4], q[5], q[6], q[7]); return;\n"
         "    }\n"
+        );
+    ok = ok && append(&buf, &len, &cap,
+        "    if (t == 14u) {   /* dev86 Q6_K: (d * scale) * q; values 8g.. are in half g/16, quarter (g/4)%4 */\n"
+        "        const uint hf = g >> 4; const uint qr = (g >> 2) & 3u; const uint l0 = (g & 3u) * 8u;\n"
+        "        device const uchar *ql = bp + hf * 64u + (qr & 1u) * 32u + l0; device const uchar *qh = bp + 128u + hf * 32u + l0;\n"
+        "        const float ds = float(as_type<half>(rl3_rd16(bp + 208u))) * float(((device const char *)bp)[192u + hf * 8u + qr * 2u + (l0 >> 4)]);\n"
+        "        for (uint j = 0; j < 8u; ++j) v[j] = ds * float(int((qr < 2u ? (uint(ql[j]) & 15u) : (uint(ql[j]) >> 4)) | (((uint(qh[j]) >> (2u * qr)) & 3u) << 4)) - 32);\n"
+        "        v0 = float4(v[0], v[1], v[2], v[3]); v1 = float4(v[4], v[5], v[6], v[7]); return;\n"
+        "    }\n"
+        "    if (t == 13u) {   /* dev86 Q5_K: Q4_K's scales, the fifth bit of value l is bit ib32 of qh[l] */\n"
+        "        device const uchar *sc = bp + 4u; uint s6, m6;\n"
+        "        if (ib32 < 4u) { s6 = sc[ib32] & 63u; m6 = sc[ib32 + 4u] & 63u; }\n"
+        "        else { s6 = (sc[ib32 + 4u] & 15u) | ((sc[ib32 - 4u] >> 6) << 4); m6 = (sc[ib32 + 4u] >> 4) | ((sc[ib32] >> 6) << 4); }\n"
+        "        const float d1 = d * float(s6), m1 = float(as_type<half>(rl3_rd16(bp + 2u))) * float(m6);\n"
+        "        device const uchar *qh = bp + 16u + l * 8u; device const uchar *q = bp + 48u + (ib32 >> 1) * 32u + l * 8u;\n"
+        "        for (uint j = 0; j < 8u; ++j) v[j] = d1 * float(((ib32 & 1u) ? (uint(q[j]) >> 4) : (uint(q[j]) & 15u)) + ((uint(qh[j]) >> ib32) & 1u) * 16u) - m1;\n"
+        "        v0 = float4(v[0], v[1], v[2], v[3]); v1 = float4(v[4], v[5], v[6], v[7]); return;\n"
+        "    }\n"
+        );
+    ok = ok && append(&buf, &len, &cap,
         "    if (t == 18u) {\n"
         "        device const uchar *qs = bp + 2u + 8u * ib32; const uint aux32 = rl3_rd32(bp + 66u + 4u * ib32);\n"
         "        const float db = d * (0.5f + float(aux32 >> 28)) * 0.5f;\n"
@@ -280,6 +325,26 @@ char *rl_iq3_metal_source(void) {
         "        }\n"
         "        return d * float(1 + 2 * int(((bp + 106u)[sb >> 1] >> (4u * (sb & 1u))) & 15u)) * acc;\n"
         "    }\n"
+        );
+    ok = ok && append(&buf, &len, &cap,
+        "    if (t == 13u) {   /* dev86 Q5_K sub-block: d*sc * sum(q*x) - dmin*m * sum(x), q = nibble + 16 * bit sb of qh */\n"
+        "        device const uchar *sc = bp + 4u; uint s6, m6;\n"
+        "        if (sb < 4u) { s6 = sc[sb] & 63u; m6 = sc[sb + 4u] & 63u; }\n"
+        "        else { s6 = (sc[sb + 4u] & 15u) | ((sc[sb - 4u] >> 6) << 4); m6 = (sc[sb + 4u] >> 4) | ((sc[sb] >> 6) << 4); }\n"
+        "        device const uchar *q = bp + 48u + (sb >> 1) * 32u; device const uchar *qh = bp + 16u; const uint sh = (sb & 1u) * 4u; float xs = 0.0f;\n"
+        "        for (uint i = 0; i < 8u; ++i) { const float4 xv = x4[i]; const uchar4 qb = uchar4(q[4u*i], q[4u*i+1u], q[4u*i+2u], q[4u*i+3u]); const uchar4 hb = uchar4(qh[4u*i], qh[4u*i+1u], qh[4u*i+2u], qh[4u*i+3u]);\n"
+        "            acc += dot(xv, float4(((uint4(qb) >> sh) & 15u) + ((uint4(hb) >> sb) & 1u) * 16u)); xs += (xv.x + xv.y) + (xv.z + xv.w); }\n"
+        "        return d * float(s6) * acc - float(as_type<half>(rl3_rd16(bp + 2u))) * float(m6) * xs;\n"
+        "    }\n"
+        "    if (t == 14u) {   /* dev86 Q6_K sub-block: two runs of 16 values, each with its own int8 scale */\n"
+        "        const uint hf = sb >> 2; const uint qr = sb & 3u; const uint sh = (qr >> 1) * 4u; const uint hs = 2u * qr; float a2[2] = {0.0f, 0.0f};\n"
+        "        device const uchar *q = bp + hf * 64u + (qr & 1u) * 32u; device const uchar *qh = bp + 128u + hf * 32u;\n"
+        "        device const char *s8 = (device const char *)(bp + 192u + hf * 8u + qr * 2u);\n"
+        "        for (uint i = 0; i < 8u; ++i) { const uchar4 qb = uchar4(q[4u*i], q[4u*i+1u], q[4u*i+2u], q[4u*i+3u]); const uchar4 hb = uchar4(qh[4u*i], qh[4u*i+1u], qh[4u*i+2u], qh[4u*i+3u]);\n"
+        "            a2[i >> 2] += dot(x4[i], float4(int4(((uint4(qb) >> sh) & 15u) | (((uint4(hb) >> hs) & 3u) << 4)) - 32)); }\n"
+        "        const float d6 = float(as_type<half>(rl3_rd16(bp + 208u)));\n"
+        "        return d6 * float(s8[0]) * a2[0] + d6 * float(s8[1]) * a2[1];\n"
+        "    }\n"
         "    if (t == 12u) {   /* Q4_K sub-block: d*sc * sum(q*x) - dmin*m * sum(x) */\n"
         "        device const uchar *sc = bp + 4u; uint s6, m6;\n"
         "        if (sb < 4u) { s6 = sc[sb] & 63u; m6 = sc[sb + 4u] & 63u; }\n"
@@ -348,6 +413,28 @@ char *rl_iq3_metal_source(void) {
         "        }\n"
         "        return float2(d * float(1 + 2 * int(((bp + 106u)[sb >> 1] >> (4u * (sb & 1u))) & 15u)) * acc, d * float(1 + 2 * int(((bp + 106u)[sb >> 1] >> (4u * (sb & 1u))) & 15u)) * acc1);\n"
         "    }\n"
+        );
+    ok = ok && append(&buf, &len, &cap,
+        "    if (t == 13u) {\n"
+        "        device const uchar *sc = bp + 4u; uint s6, m6;\n"
+        "        if (sb < 4u) { s6 = sc[sb] & 63u; m6 = sc[sb + 4u] & 63u; }\n"
+        "        else { s6 = (sc[sb + 4u] & 15u) | ((sc[sb - 4u] >> 6) << 4); m6 = (sc[sb + 4u] >> 4) | ((sc[sb] >> 6) << 4); }\n"
+        "        device const uchar *q = bp + 48u + (sb >> 1) * 32u; device const uchar *qh = bp + 16u; const uint sh = (sb & 1u) * 4u; float xs = 0.0f, xs1 = 0.0f;\n"
+        "        for (uint i = 0; i < 8u; ++i) { const float4 xv = x4[i]; const float4 yv = y4[i]; const uchar4 qb = uchar4(q[4u*i], q[4u*i+1u], q[4u*i+2u], q[4u*i+3u]); const uchar4 hb = uchar4(qh[4u*i], qh[4u*i+1u], qh[4u*i+2u], qh[4u*i+3u]);\n"
+        "            const float4 w = float4(((uint4(qb) >> sh) & 15u) + ((uint4(hb) >> sb) & 1u) * 16u);\n"
+        "            { acc += dot(xv, w); acc1 += dot(yv, w); } { xs += (xv.x + xv.y) + (xv.z + xv.w); xs1 += (yv.x + yv.y) + (yv.z + yv.w); } }\n"
+        "        return float2(d * float(s6) * acc - float(as_type<half>(rl3_rd16(bp + 2u))) * float(m6) * xs, d * float(s6) * acc1 - float(as_type<half>(rl3_rd16(bp + 2u))) * float(m6) * xs1);\n"
+        "    }\n"
+        "    if (t == 14u) {\n"
+        "        const uint hf = sb >> 2; const uint qr = sb & 3u; const uint sh = (qr >> 1) * 4u; const uint hs = 2u * qr; float a2[2] = {0.0f, 0.0f}, b2[2] = {0.0f, 0.0f};\n"
+        "        device const uchar *q = bp + hf * 64u + (qr & 1u) * 32u; device const uchar *qh = bp + 128u + hf * 32u;\n"
+        "        device const char *s8 = (device const char *)(bp + 192u + hf * 8u + qr * 2u);\n"
+        "        for (uint i = 0; i < 8u; ++i) { const uchar4 qb = uchar4(q[4u*i], q[4u*i+1u], q[4u*i+2u], q[4u*i+3u]); const uchar4 hb = uchar4(qh[4u*i], qh[4u*i+1u], qh[4u*i+2u], qh[4u*i+3u]);\n"
+        "            const float4 w = float4(int4(((uint4(qb) >> sh) & 15u) | (((uint4(hb) >> hs) & 3u) << 4)) - 32);\n"
+        "            { a2[i >> 2] += dot(x4[i], w); b2[i >> 2] += dot(y4[i], w); } }\n"
+        "        const float d6 = float(as_type<half>(rl3_rd16(bp + 208u)));\n"
+        "        return float2(d6 * float(s8[0]) * a2[0] + d6 * float(s8[1]) * a2[1], d6 * float(s8[0]) * b2[0] + d6 * float(s8[1]) * b2[1]);\n"
+        "    }\n"
         "    if (t == 12u) {   /* Q4_K sub-block: d*sc * sum(q*x) - dmin*m * sum(x) */\n"
         "        device const uchar *sc = bp + 4u; uint s6, m6;\n"
         "        if (sb < 4u) { s6 = sc[sb] & 63u; m6 = sc[sb + 4u] & 63u; }\n"
@@ -382,7 +469,7 @@ char *rl_iq3_metal_source(void) {
         "        return float2(d * float(ls - 32) * acc, d * float(ls - 32) * acc1);\n"
         "    }\n"
         "}\n"
-        "static inline uint rl_iq3_block_bytes(uint t) { return t == 18u ? 98u : t == 21u ? 110u : t == 22u ? 82u : t == 12u ? 144u : t == 8u ? 272u : 136u; }\n");
+        "static inline uint rl_iq3_block_bytes(uint t) { return t == 18u ? 98u : t == 21u ? 110u : t == 22u ? 82u : t == 12u ? 144u : t == 8u ? 272u : t == 13u ? 176u : t == 14u ? 210u : 136u; }\n");
     if (!ok) { free(buf); return NULL; }
     return buf;
 }
