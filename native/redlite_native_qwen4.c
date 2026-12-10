@@ -553,6 +553,7 @@ void rl_qwen4_ple_rows(const rl_qwen4_info *in, const uint64_t *mult, const uint
         for (uint32_t j = 1; j < n; ++j) mixed ^= ctx[j] * mult[j];
         for (uint32_t g = 0; g < in->ple_per_ngram; ++g) {
             const uint32_t h = (n - 2u) * in->ple_per_ngram + g;
+            if (h >= RL_QWEN4_MAX_PLE_HEADS) return;   /* rl_qwen4_open refuses such a model; the buffers hold this many */
             rows[h] = mixed % vocab[h] + off[h];
         }
     }
@@ -806,7 +807,11 @@ int rl_qwen4_open(const char *path, const char *ple_path, uint32_t context, int 
     if (n != 1u || v[0] >= in->n_layer) { snprintf(error, cap, "one PLE layer inside the trunk is supported, found %u", n); goto fail; }
     in->ple_layer = (uint32_t)v[0];
 #undef Q4_ONE
-    in->ple_heads = in->ple_ngram > 1u ? (in->ple_ngram - 1u) * in->ple_per_ngram : 0u;
+    /* both factors come from the file: bound them before the product, which would wrap in 32 bits and pass the checks below */
+    if (in->ple_ngram < 2u || in->ple_ngram > RL_QWEN4_MAX_NGRAM || !in->ple_per_ngram || in->ple_per_ngram > RL_QWEN4_MAX_PLE_HEADS) {
+        snprintf(error, cap, "unsupported n-gram embedding: %u-grams, %u heads each", in->ple_ngram, in->ple_per_ngram); goto fail;
+    }
+    in->ple_heads = (in->ple_ngram - 1u) * in->ple_per_ngram;
     if (!in->hidden || !in->hc || in->hc > RL_QWEN4_MAX_HC || !in->hc_rank || !in->n_expert || !in->top_k ||
         in->top_k > RL_QWEN4_MAX_TOPK || in->top_k > in->n_expert || !in->ffn_exp || !in->ffn_shexp || !in->n_head ||
         !in->n_head_kv || in->n_head % in->n_head_kv || !in->head_dim || !in->rope_dims || (in->rope_dims & 1u) ||
