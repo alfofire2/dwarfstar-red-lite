@@ -12,8 +12,10 @@ import sys
 from . import __version__
 from .hardware import GIB, _sysctl, detect, gpu_wired_limit_mib
 from .model_catalog import VARIANTS, resolve_variant
-from .planner import native_defaults, native_mtp_max_context, native_plan_context, plan_for, select_coder_model, select_native_model
-from .runner import engine_status, run_completion, run_server, run_bench, run_native_chat, run_native_server, ROOT
+from .planner import (QWEN4_DIR, QWEN4_MTP_FILE, native_defaults, native_mtp_max_context, native_plan_context, plan_for,
+                      qwen4_context, select_coder_model, select_native_model, select_qwen4_model)
+from .runner import (QWEN4_MODEL_ID, ROOT, engine_status, qwen4_server_cmd, run_bench, run_completion, run_native_chat,
+                     run_native_server, run_qwen4_server, run_server)
 from .telemetry import snapshot
 from .benchmark import run_sweep
 
@@ -167,8 +169,29 @@ def pi_provider(port: int, context: int, host: str = "127.0.0.1") -> dict:
     }
 
 
+def pi_provider_qwen4(port: int, context: int, host: str = "127.0.0.1") -> dict:
+    """dev86: pi's provider entry for `redlite serve --qwen4` (llama-server). Qwen4 thinks by default; its template
+    knows the efforts off, low, high and xhigh (the server answers 400 to any other), so pi's other levels are
+    disabled. Sampling is Qwen's recommendation for each mode."""
+    return {
+        "baseUrl": f"http://{host}:{port}/v1", "api": "openai-completions", "apiKey": "redlite",
+        "compat": {"supportsDeveloperRole": False, "supportsStore": False, "supportsStrictMode": False,
+                   "supportsReasoningEffort": True, "thinkingFormat": "openai", "maxTokensField": "max_tokens"},
+        "models": [{"id": QWEN4_MODEL_ID, "name": "Qwen4-35B-A3B (Red Lite, local)", "reasoning": True,
+                    "thinkingLevelMap": {"off": "off", "minimal": None, "low": "low", "medium": None, "high": "high",
+                                         "xhigh": "xhigh", "max": None},
+                    "input": ["text"], "contextWindow": context, "maxTokens": min(32768, context // 4),
+                    "samplingParams": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
+                    "samplingParamsByThinkingLevel": {"off": {"temperature": 0.7, "top_p": 0.8, "presence_penalty": 1.5}},
+                    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}],
+    }
+
+
 def cmd_setup_pi(args) -> int:
     """Adds (or updates) the "redlite" provider in pi's models.json; other providers are kept."""
+    qwen4 = getattr(args, "qwen4", False)
+    name = "redlite-qwen4" if qwen4 else "redlite"
+    context = args.context or (262144 if qwen4 else 65536)
     agent_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent").expanduser()
     path = agent_dir / "models.json"
     config = {}
@@ -177,7 +200,7 @@ def cmd_setup_pi(args) -> int:
             config = json.loads(path.read_text())
         except json.JSONDecodeError as e:
             _die(f"{path} is not valid JSON ({e}); fix or move it, then run redlite setup-pi again")
-    config.setdefault("providers", {})["redlite"] = pi_provider(args.port, args.context)
+    config.setdefault("providers", {})[name] = (pi_provider_qwen4 if qwen4 else pi_provider)(args.port, context)
     agent_dir.mkdir(parents=True, exist_ok=True)
     # models.json may hold other providers' API keys: keep the file's permissions, and create it private (0600)
     mode = path.stat().st_mode & 0o777 if path.is_file() else 0o600
@@ -188,9 +211,14 @@ def cmd_setup_pi(args) -> int:
         f.write(json.dumps(config, indent=2) + "\n")
     os.chmod(tmp, mode)   # the umask may have narrowed it
     tmp.replace(path)
-    print(f"pi provider \"redlite\" written to {path} (server http://127.0.0.1:{args.port}, context {args.context}, "
+    if qwen4:
+        print(f"pi provider \"{name}\" written to {path} (server http://127.0.0.1:{args.port}, context {context}, thinking on)")
+        print(f"start the server:  redlite serve --qwen4 --context {context} --port {args.port}")
+        print(f"then:              pi --provider {name} --model {QWEN4_MODEL_ID}")
+        return 0
+    print(f"pi provider \"redlite\" written to {path} (server http://127.0.0.1:{args.port}, context {context}, "
           f"temperature {AGENT_TEMPERATURE})")
-    print(f"start the server:  redlite serve --native --coder --context {args.context} --port {args.port}")
+    print(f"start the server:  redlite serve --native --coder --context {context} --port {args.port}")
     print(f"then:              pi --provider redlite --model {SERVER_MODEL_ID}")
     return 0
 
@@ -200,9 +228,9 @@ def cmd_download(args) -> int:
         v = resolve_variant(args.variant)
     except ValueError as e:
         _die(str(e))
-    dest = Path(args.dir).expanduser().resolve()
+    dest = (Path(args.dir).expanduser() / v.subdir).resolve()
     dest.mkdir(parents=True, exist_ok=True)
-    cmd = [*_hf_binary(), v.repo, v.filename, "--local-dir", str(dest)]
+    cmd = [*_hf_binary(), v.repo, v.filename, *v.extra_files, "--local-dir", str(dest)]
     print(f"variant : {v.key} ({v.nominal_gb:.1f} GB, quality={v.quality})")
     print("command :", " ".join(cmd))
     if args.dry_run:
@@ -536,7 +564,34 @@ def cmd_chat(args) -> int:
         _die("Native Red Lite runtime not built. Run: make native")
 
 
+def _serve_qwen4(args) -> int:
+    """dev86: Qwen4-35B-A3B through the llama.cpp of scripts/bootstrap_qwen4.sh (the native engine does not run it yet)."""
+    hw = detect(Path(args.model).parent if args.model else NATIVE_MODELS_DIR)
+    _require_apple(hw)
+    model = Path(args.model).expanduser() if args.model else select_qwen4_model(NATIVE_MODELS_DIR, hw.ram_bytes)
+    if model is None or not model.is_file():
+        _die(f"No Qwen4 model found in {NATIVE_MODELS_DIR / QWEN4_DIR}. Download one: redlite download qwen4 "
+             "(48 GiB) or qwen4-24gb, and redlite download qwen4-mtp")
+    context = args.context or qwen4_context(model)
+    mtp = NATIVE_MODELS_DIR / QWEN4_DIR / QWEN4_MTP_FILE
+    mtp = str(mtp) if mtp.is_file() and not args.no_mtp else None
+    if mtp and "UD-Q6_K_XL" in model.name and context > 131072 and hw.ram_bytes / GIB < 60:
+        # M4 Max 48 GiB: with the MTP head this file ran out of GPU memory at 262K; without it a 251K prompt ran
+        mtp = None
+        print("[redlite] MTP off: UD-Q6_K_XL with MTP does not fit above a 131072 context on this Mac")
+    print(f"[redlite] model {model.name}, context {context}, MTP {'on' if mtp else 'off'}, thinking on (the client "
+          "sets reasoning_effort: off, low, high, xhigh)")
+    if hw.ram_bytes / GIB < 40:
+        print("[redlite] note: Qwen4 is measured on a 48 GiB Mac only; on this Mac start with a short context")
+    try:
+        return run_qwen4_server(qwen4_server_cmd(str(model), args.host, args.port, context, mtp, args.extra), args.dry_run)
+    except FileNotFoundError:
+        _die("llama.cpp for Qwen4 not built. Run: scripts/bootstrap_qwen4.sh")
+
+
 def cmd_serve(args) -> int:
+    if getattr(args, "qwen4", False):
+        return _serve_qwen4(args)
     if args.native:
         return _serve_native(args)
     if not args.model:
@@ -658,7 +713,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("setup-pi", help="Configure the pi coding agent for a local redlite serve --native")
     s.add_argument("--port", type=int, default=8080)
     # dev65: 64K, the agent window that measured best (hard suite, CF2, M4 Max: 16/18 at 64K, 10/18 at 32K)
-    s.add_argument("--context", type=int, default=65536, help="the --context the server runs with (default 65536)")
+    s.add_argument("--context", type=int, default=None,
+                   help="the --context the server runs with (default 65536; --qwen4: 262144)")
+    s.add_argument("--qwen4", action="store_true", help="configure the provider for redlite serve --qwen4 instead")
     s.set_defaults(func=cmd_setup_pi)
 
     s = sub.add_parser("download", help="Download a curated GGUF from Hugging Face")
@@ -725,6 +782,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--port", type=int, default=8080)
     s.add_argument("--native", action="store_true",
                    help="Serve with the native Red Lite runtime (redlite-server) instead of llama-server")
+    s.add_argument("--qwen4", action="store_true",
+                   help="Serve Qwen4-35B-A3B (models folder qwen4/) through llama.cpp with thinking, MTP and a long context")
     s.add_argument("--cache-mib", type=int, default=None,
                    help="--native: routed-expert cache in MiB (default: the model's full-residency cache when RAM >= 40 GiB "
                         "and it fits, otherwise 4096)")

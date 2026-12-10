@@ -8,6 +8,8 @@ class ModelVariant:
     nominal_gb: float
     quality: str
     recommended_mode: str
+    extra_files: tuple[str, ...] = ()   # dev86: the other files of a split GGUF, downloaded with it
+    subdir: str = ""                    # dev86: folder under the models directory
 
 MODEL_ID = "qwen3-next-80b-a3b-instruct"
 
@@ -129,7 +131,31 @@ VARIANTS["mtp_q8_0"] = ModelVariant(
     recommended_mode="native-mtp",
 )
 
+# dev86: Qwen4-35B-A3B (Unsloth dynamic quants; part 2 of each split is the n-gram table, read from the SSD),
+# served by `redlite serve --qwen4` through the llama.cpp of scripts/bootstrap_qwen4.sh. Sizes are both parts.
+_QWEN4_REPO = "unsloth/Qwen4-35B-A3B-GGUF"
+
+
+def _qwen4(key: str, quant: str, gb: float, quality: str) -> ModelVariant:
+    stem = f"{quant}/Qwen4-35B-A3B-{quant}"
+    return ModelVariant(key=key, repo=_QWEN4_REPO, filename=f"{stem}-00001-of-00002.gguf", nominal_gb=gb,
+                        quality=quality, recommended_mode="llama-qwen4",
+                        extra_files=(f"{stem}-00002-of-00002.gguf",), subdir="qwen4")
+
+
+VARIANTS["qwen4_q4"] = _qwen4("qwen4_q4", "UD-Q4_K_XL", 36.24, "high")
+VARIANTS["qwen4_q6"] = _qwen4("qwen4_q6", "UD-Q6_K_XL", 52.21, "very-high")
+VARIANTS["qwen4_iq3"] = _qwen4("qwen4_iq3", "UD-IQ3_XXS", 28.74, "medium")
+VARIANTS["qwen4_mtp"] = ModelVariant(
+    key="qwen4_mtp", repo=_QWEN4_REPO, filename="MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf", nominal_gb=2.01,
+    quality="draft-head", recommended_mode="llama-qwen4", subdir="qwen4")
+
 ALIASES = {
+    "qwen4": "qwen4_q4",
+    "qwen4-48gb": "qwen4_q4",
+    "qwen4-24gb": "qwen4_iq3",
+    "qwen4-q6": "qwen4_q6",
+    "qwen4-mtp": "qwen4_mtp",
     "24gb": "redlite_f2",
     "f2": "redlite_f2",
     "e3": "redlite_e3",

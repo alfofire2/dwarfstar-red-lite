@@ -483,3 +483,17 @@ them.
   than CG2 needs at 128K (36,209 MiB), so a computed limit would only have lowered it. What stops 128K is the 70 %
   rule, and it stays: in dev36 IQ3_M with every expert resident (footprint 35.2 GiB) ran out of GPU memory on its
   third run, below macOS's limit. At 128K the planner uses the 4 GiB cache.
+- **Aider's polyglot benchmark as a measure of Qwen4-35B-A3B (dev86): stopped.** Through llama.cpp on the M4 Max,
+  UD-Q4_K_XL passed 31.5 % in two tries with thinking off (greedy), where CG2 passes 59.8 %; with thinking, 43 % of
+  the first 14 Python exercises (CG2 71 % on the same) at 19.5K tokens per exercise. The failures are working code
+  in a format the hidden tests do not accept (a list of lines where the test wants verses, another exception type):
+  the exercise text does not state it and Qwen3-Coder-Next knows these exercises. With an agent that can run the
+  tests the same file passed 12 of 12 hard tasks in 40 % of CG2's time.
+- **Qwen4 UD-Q6_K_XL with the MTP head at a 262K context on 48 GiB (dev86).** llama.cpp ran out of GPU memory at
+  load (`kIOGPUCommandBufferCallbackErrorOutOfMemory`) and then answered every request with an error. It fits at
+  131K with MTP, or at 262K without it (a 251K prompt: decode 50 tok/s, against 88 for UD-Q4_K_XL with MTP).
+  `redlite serve --qwen4` turns MTP off in that case. llama-server's default of four slots multiplies the KV cache
+  and failed the same way; the launcher passes `--parallel 1`.
+- **The agent suites as a ranking of Qwen4 files (dev86).** UD-Q4_K_XL passed 12 of 12 hard and 8 of 8 repo tasks,
+  UD-IQ3_XXS 11 of 12 and 8 of 8: the suites written for the 2-bit Qwen3-Coder-Next are saturated and cannot show
+  what a bit of precision is worth. A harder suite of long tasks is needed first.

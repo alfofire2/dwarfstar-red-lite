@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+**Qwen4-35B-A3B through the launcher (dev86).**
+- **`redlite serve --qwen4`** serves Qwen4-35B-A3B (Unsloth's UD-Q4_K_XL) through a second pinned llama.cpp
+  (`scripts/bootstrap_qwen4.sh`) with thinking, the MTP head and a 262,144-token context on a 48 GiB Mac.
+  `redlite download qwen4` / `qwen4-mtp` fetch the files and `redlite setup-pi --qwen4` configures pi.
+  - M4 Max 48 GiB: 106 tok/s decode with MTP, 880 to 915 tok/s prompt ingestion, three passphrases found in a
+    251K-token prompt, the hard agent suite 12 of 12 in about 290 s (CG2 on the native runtime: 12 of 12 in
+    710 to 984 s).
+  - Nothing is measured on 24 GiB, and the native runtime does not run Qwen4 yet: the port's plan is in
+    `docs/REDLITE_DEV86_QWEN4_PLAN.md`.
+
 ## 0.9.8 — 2026-10-21
 
 **Programming on a 48 GiB Mac: Red Lite CG2.**

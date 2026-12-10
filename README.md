@@ -150,6 +150,22 @@ redlite serve --native --coder --context 65536 --port 8080   # the best Coder fi
 pi --provider redlite --model qwen3-next-80b-a3b-redlite
 ```
 
+**Qwen4-35B-A3B (dev86, through llama.cpp).** Qwen's December 2026 model (35B, 3B active, thinking, a native
+1M context) is a stronger coding agent than Qwen3-Coder-Next. The native runtime does not run it yet; the launcher
+serves it through a pinned llama.cpp with the settings measured on the M4 Max 48 GiB:
+
+- Unsloth's UD-Q4_K_XL with the MTP head: 106 tok/s decode, 880 to 915 tok/s prompt ingestion, a 262,144-token
+  context (three passphrases found in a 251K-token prompt, decode still 88 tok/s there).
+- The hard agent suite: 12 of 12 in about 290 s per run, where CG2 takes 710 to 984 s.
+- Not measured on 24 GiB. Plan of the native port and all numbers: `docs/REDLITE_DEV86_QWEN4_PLAN.md`.
+
+```bash
+scripts/bootstrap_qwen4.sh                 # once: the llama.cpp that knows Qwen4
+redlite download qwen4 && redlite download qwen4-mtp     # 36.2 GB + 2 GB
+redlite serve --qwen4 --port 8080          # thinking on, MTP, 262144 context on a 48 GiB Mac
+redlite setup-pi --qwen4 --port 8080 && pi --provider redlite-qwen4 --model qwen4-35b-a3b
+```
+
 **Steering** (dev52). Turn the model's style or topic with a vector added to its residual stream:
 
 ```bash

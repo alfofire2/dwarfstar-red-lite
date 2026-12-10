@@ -351,6 +351,29 @@ def select_coder_model(models_dir: str | Path, ram_bytes: int, wired_mib: int = 
     return (small or present or [None])[0]
 
 
+# dev86: Qwen4-35B-A3B through llama.cpp. On the M4 Max 48 GiB UD-Q4_K_XL with the MTP head held a 262K context
+# (a 251K prompt, no swap growth); UD-Q6_K_XL with MTP ran out of GPU memory at 262K and loads at 131K.
+# Nothing is measured below 40 GiB: there the 3-bit file and a 32K context are an untested starting point.
+QWEN4_DIR = "qwen4"
+QWEN4_MTP_FILE = "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"
+QWEN4_CONTEXT = {"UD-Q4_K_XL": 262144, "UD-Q6_K_XL": 131072, "UD-IQ3_XXS": 32768}
+
+
+def qwen4_file(models_dir: str | Path, quant: str) -> Path:
+    return Path(models_dir) / QWEN4_DIR / quant / f"Qwen4-35B-A3B-{quant}-00001-of-00002.gguf"
+
+
+def select_qwen4_model(models_dir: str | Path, ram_bytes: int) -> Path | None:
+    """The Qwen4 file `redlite serve --qwen4` uses: UD-Q4_K_XL (else UD-Q6_K_XL) from 40 GiB of RAM, UD-IQ3_XXS below."""
+    order = ("UD-Q4_K_XL", "UD-Q6_K_XL", "UD-IQ3_XXS") if ram_bytes / GIB >= NATIVE_FULL_RESIDENCY_MIN_RAM_GIB \
+        else ("UD-IQ3_XXS",)
+    return next((f for f in (qwen4_file(models_dir, q) for q in order) if f.is_file()), None)
+
+
+def qwen4_context(model: str | Path) -> int:
+    return next((c for q, c in QWEN4_CONTEXT.items() if q in Path(model).name), 32768)
+
+
 NATIVE_MTP_FILE = "Qwen3-Next-80B-A3B-Instruct-MTP-ONLY-Q8_0.gguf"
 # dev55: below 40 GiB (M4 Pro: half the M4 Max's bandwidth) MTP stops paying at long context: +24 % at 20 prompt tokens,
 # +4 % at 5.6K, 0 % at 11.2K, -12 % at 16.8K. The M4 Max still gains at 16.8K (+2 %), so it has no limit.
