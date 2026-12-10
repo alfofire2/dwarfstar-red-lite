@@ -52,6 +52,10 @@ build redlite-server-fake \
   "$N/redlite_native_server.c" "$N/redlite_native_server_fake.c" -pthread
 build redlite-sampler-dist \
   "$N/redlite_native_sampler_dist_cli.c" "$N/redlite_native_sampler.c"
+QWEN4=("$N/redlite_native_qwen4.c" "$N/redlite_native_gguf_dir.c" "$N/redlite_native_quant_cpu.c" "$N/redlite_native_iq3.c"
+  "$N/redlite_native_shared_exec.c" "$N/redlite_native_iq2_xxs.c")
+build redlite-qwen4 "$N/redlite_native_qwen4_cli.c" "${QWEN4[@]}" -pthread   # dev86
+build redlite-qwen4-offline-test "$N/redlite_native_qwen4_offline_test.c" "${QWEN4[@]}" -pthread
 build redlite-gguf-fuzz \
   "$N/redlite_native_gguf_fuzz.c" "$N/redlite_native_gguf.c" "$N/redlite_native_gguf_dir.c"
 if [[ "$(uname -s)" == "Darwin" ]]; then
@@ -77,6 +81,8 @@ if [[ "$(uname -s)" == "Darwin" ]]; then ASAN_OPTIONS="${ASAN_OPTIONS/detect_lea
 "$OUT/redlite-router-offline-test"
 "$OUT/redlite-shared-exec-offline-test"
 "$OUT/redlite-engine-offline-test"
+"$OUT/redlite-qwen4" selftest
+"$OUT/redlite-qwen4-offline-test"
 "$OUT/redlite-gguf-fuzz" --iterations "${REDLITE_FUZZ_ITERATIONS:-2000}"
 "$OUT/redlite-server-fake" --selftest
 if [[ "$(uname -s)" == "Darwin" ]]; then "$OUT/redlite-engine" kernel-selftest; fi

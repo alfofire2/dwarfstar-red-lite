@@ -203,6 +203,22 @@ jobs:
           grep -q "^PASS  generate.vs_llama" artifacts/regress.log
           grep -q "^PASS  tokenize.corpus_vs_llama" artifacts/regress.log
 
+      - name: Qwen4 CPU reference against llama.cpp at the Qwen4 pin (dev86)
+        shell: bash
+        env:
+          REDLITE_QWEN4_MODEL_PATH: ${{ vars.REDLITE_QWEN4_MODEL_PATH }}
+          REDLITE_QWEN4_LLAMA_DIR: ${{ vars.REDLITE_QWEN4_LLAMA_DIR }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${REDLITE_QWEN4_MODEL_PATH:-}" || -z "${REDLITE_QWEN4_LLAMA_DIR:-}" ]]; then
+            echo "Qwen4 parity SKIPPED: REDLITE_QWEN4_MODEL_PATH / REDLITE_QWEN4_LLAMA_DIR not configured" | tee artifacts/qwen4.log
+            exit 0
+          fi
+          bash scripts/build_qwen4.sh
+          REDLITE_LLAMA_DIR="$REDLITE_QWEN4_LLAMA_DIR" REDLITE_REF_NAME=redlite-ref-llama-qwen4 bash scripts/dev/build_ref_llama.sh
+          scripts/dev/qwen4_parity.sh "$REDLITE_QWEN4_MODEL_PATH" 2>&1 | tee artifacts/qwen4.log
+          grep -q "^qwen4.cpu_logits_48: *parity: OK" artifacts/qwen4.log
+
       - name: Write diagnostics summary
         if: always()
         shell: bash

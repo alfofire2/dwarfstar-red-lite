@@ -11,6 +11,17 @@
     710 to 984 s).
   - Nothing is measured on 24 GiB, and the native runtime does not run Qwen4 yet: the port's plan is in
     `docs/REDLITE_DEV86_QWEN4_PLAN.md`.
+- **`redlite-qwen4`, the native CPU reference of Qwen4** (dev86, stages 1 and 2 of the port): the whole graph in
+  portable C (four hyper-connection residual streams, Gated DeltaNet, attention with the learned block selection,
+  the n-gram embedding read from the SSD, the MoE), on the shared GGUF reader and quant reference, which gained
+  `qwen4exp.*` metadata, integer metadata arrays (`rl_gguf_meta_u64s`), IQ4_NL and BF16.
+  - Against llama.cpp at the Qwen4 pin on the M4 Max (UD-Q4_K_XL): same argmax on 48 document tokens and 60 chat
+    tokens, logits within 4.3e-5, the same on 160 tokens past position 2040 (where the attention keeps 512 blocks of 4 tokens: 1490 selections
+    compared with llama.cpp's, 1477 identical and 13 near-ties), two 32-token greedy continuations identical.
+  - It is a development oracle (about 2.6 tok/s), not a runtime: there is no Metal path, MTP block or tokenizer
+    for Qwen4 yet.
+  - `scripts/dev/qwen4_parity.sh MODEL [--long]` repeats the checks; `redlite-qwen4-offline-test` is the model-free
+    test and runs under `make native` and `make sanitize`.
 
 ## 0.9.8 — 2026-10-21
 

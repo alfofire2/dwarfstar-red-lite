@@ -497,3 +497,18 @@ them.
 - **The agent suites as a ranking of Qwen4 files (dev86).** UD-Q4_K_XL passed 12 of 12 hard and 8 of 8 repo tasks,
   UD-IQ3_XXS 11 of 12 and 8 of 8: the suites written for the 2-bit Qwen3-Coder-Next are saturated and cannot show
   what a bit of precision is worth. A harder suite of long tasks is needed first.
+- **Comparing the Qwen4 CPU reference with llama.cpp token after token without the router choices (dev86): a trap.**
+  Nine tokens matched to 5e-6, then a 48-token run failed from token 16 on (logits off by up to 1.5, one argmax of
+  48 different). No formula was wrong: layer 10's router gives experts 165 and 12 the same probability to seven
+  digits (0.0077730), llama.cpp's float32 picks one and the double reference the other, and the different expert
+  then enters every later token through the attention cache and the DeltaNet state. The oracle tool now writes
+  every layer's top-k (`--router-out`) and `redlite-qwen4 parity --router-ref` follows llama.cpp on a near-tie
+  (within 1e-4 relative of the eighth probability), counts it, and fails on any other difference: 48 tokens then
+  match to 8.8e-6. Free-running greedy text from a prompt that crosses a near-tie differs for the same reason
+  (after 6 tokens from that document prompt); the greedy checks use prompts without one.
+- **A near-tie tolerance of 1e-4 relative to the boundary score for Qwen4's block selection (dev86): too strict.**
+  Past 2048 positions the attention keeps the 512 best-scored blocks. Against llama.cpp, 13 of 1490 selections
+  differed, each by blocks next to the boundary; with the tolerance taken on the boundary score, 6 of them counted
+  as mismatches (gaps up to 5.1e-4). The scores there are dense and the two implementations' inputs differ by up
+  to 4e-5 after 2000 float32 steps. Measured against the best block's score the gaps are 6.6e-6 to 1.1e-4; the
+  tool now uses 5e-4 of the best score, a threshold chosen after the measurement.

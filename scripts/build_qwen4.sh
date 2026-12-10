@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# dev86: redlite-qwen4, the Qwen4-35B-A3B CPU reference (portable C, no Metal yet).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="${REDLITE_BUILD_OUT:-$ROOT/.deps/redmetal}"
+mkdir -p "$OUT"
+
+SOURCES=(
+  "$ROOT/native/redlite_native_qwen4_cli.c"
+  "$ROOT/native/redlite_native_qwen4.c"
+  "$ROOT/native/redlite_native_gguf_dir.c"
+  "$ROOT/native/redlite_native_quant_cpu.c"
+  "$ROOT/native/redlite_native_iq3.c"
+  "$ROOT/native/redlite_native_shared_exec.c"
+  "$ROOT/native/redlite_native_iq2_xxs.c"
+)
+OFFLINE=("$ROOT/native/redlite_native_qwen4_offline_test.c" "${SOURCES[@]:1}")
+FLAGS=(-O3 -std=c11 -D_FILE_OFFSET_BITS=64 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Wpedantic -I"$ROOT/native")
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  xcrun --sdk "${REDLITE_SDK:-macosx}" clang "${FLAGS[@]}" -mcpu="${REDLITE_MCPU:-native}" "${SOURCES[@]}" -lm -lpthread -o "$OUT/redlite-qwen4"
+  xcrun --sdk "${REDLITE_SDK:-macosx}" clang "${FLAGS[@]}" -mcpu="${REDLITE_MCPU:-native}" "${OFFLINE[@]}" -lm -lpthread -o "$OUT/redlite-qwen4-offline-test"
+else
+  "${CC:-cc}" "${FLAGS[@]}" "${SOURCES[@]}" -lm -lpthread -o "$OUT/redlite-qwen4"
+  "${CC:-cc}" "${FLAGS[@]}" "${OFFLINE[@]}" -lm -lpthread -o "$OUT/redlite-qwen4-offline-test"
+fi
+"$OUT/redlite-qwen4" selftest
+"$OUT/redlite-qwen4-offline-test"

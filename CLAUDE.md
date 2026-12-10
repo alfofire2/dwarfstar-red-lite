@@ -42,6 +42,8 @@ make sanitize                   # ASan+UBSan build and run of every model-free n
 bash scripts/build_server.sh    # redlite-server (OpenAI HTTP on rl_engine) + redlite-server-fake (echo backend for tests/test_native_server.py)
 bash scripts/dev/build_ref_llama.sh   # dev-only oracle linked against the bootstrapped llama.cpp (never used at runtime)
 scripts/bootstrap_qwen4.sh      # dev86: second pinned llama.cpp (.deps/llama.cpp-qwen4) for `redlite serve --qwen4` (Qwen4-35B-A3B, models/qwen4/)
+bash scripts/build_qwen4.sh     # dev86: redlite-qwen4 (Qwen4 CPU reference: audit, parity, greedy) + its model-free offline test
+scripts/dev/qwen4_parity.sh MODEL [--long]   # dev86: redlite-qwen4 vs llama.cpp at the Qwen4 pin (oracle: REDLITE_LLAMA_DIR=.deps/llama.cpp-qwen4 REDLITE_REF_NAME=redlite-ref-llama-qwen4 bash scripts/dev/build_ref_llama.sh)
 make bootstrap                  # clone+build the pinned llama.cpp and oversized-moe-runtime into .deps/ (Apple Silicon only, slow)
 ```
 

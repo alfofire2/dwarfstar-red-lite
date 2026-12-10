@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Development-only: build the pinned-llama.cpp reference oracle (not part of `make native`).
+# dev86, the Qwen4 oracle: REDLITE_LLAMA_DIR=.deps/llama.cpp-qwen4 REDLITE_REF_NAME=redlite-ref-llama-qwen4
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 LLAMA="${REDLITE_LLAMA_DIR:-$ROOT/.deps/llama.cpp}"   # a bootstrapped checkout outside .deps can be shared (CI runner)
@@ -15,5 +16,5 @@ xcrun --sdk "${REDLITE_SDK:-macosx}" clang++ -std=c++17 -O2 \
   "$ROOT/scripts/dev/ref_llama/redlite_ref_llama.cpp" \
   -L"$BIN" -lllama -lggml -lggml-base \
   -Wl,-rpath,"$BIN" \
-  -o "$OUT/redlite-ref-llama"
-echo "Built $OUT/redlite-ref-llama"
+  -o "$OUT/${REDLITE_REF_NAME:-redlite-ref-llama}"
+echo "Built $OUT/${REDLITE_REF_NAME:-redlite-ref-llama}"

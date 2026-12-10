@@ -15,7 +15,24 @@
 #define Q6_K_BLOCK 210u
 #define IQ2_XXS_BLOCK 66u
 
+#define IQ4_NL_BLOCK 18u   /* dev86: f16 scale + 32 nibbles into the non-linear table of ggml-common.h */
+
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
+
+static const int8_t kvalues_iq4nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+
+static float bf16_to_f32(uint16_t h) { const uint32_t bits = (uint32_t)h << 16; float f; memcpy(&f, &bits, 4); return f; }
+
+static void dequant_iq4_nl(const uint8_t *row, uint32_t ncols, float *out) {
+    for (uint32_t ib = 0; ib < ncols / 32u; ++ib) {
+        const uint8_t *bp = row + (size_t)ib * IQ4_NL_BLOCK;
+        const float d = rl_quant_f16_to_f32(rd16(bp));
+        for (uint32_t j = 0; j < 16u; ++j) {
+            out[ib * 32u + j] = d * (float)kvalues_iq4nl[bp[2u + j] & 0xfu];
+            out[ib * 32u + 16u + j] = d * (float)kvalues_iq4nl[bp[2u + j] >> 4];
+        }
+    }
+}
 
 float rl_quant_f16_to_f32(uint16_t h) {
     const uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
@@ -163,6 +180,8 @@ int rl_quant_dequant_row(uint32_t ggml_type, const uint8_t *row, uint32_t ncols,
         case 12: if (ncols % QK_K) return 0; dequant_q4_k(row, ncols, out); return 1;
         case 13: if (ncols % QK_K) return 0; dequant_q5_k(row, ncols, out); return 1;
         case 14: if (ncols % QK_K) return 0; dequant_q6_k(row, ncols, out); return 1;
+        case 20: if (ncols % 32u) return 0; dequant_iq4_nl(row, ncols, out); return 1;                          /* dev86 */
+        case 30: for (uint32_t i = 0; i < ncols; ++i) out[i] = bf16_to_f32(rd16(row + 2u * i)); return 1;   /* dev86 */
         case 16: {
             /* Dequantize by probing the validated IQ2_XXS dot with unit vectors is too slow;
              * decode directly following the pinned reference. */
@@ -264,6 +283,16 @@ int rl_quant_row_dot(uint32_t ggml_type, const uint8_t *row, const float *x, uin
             }
             *out = acc; return 1;
         }
+        case 20: {   /* dev86: IQ4_NL */
+            if (ncols % 32u) return 0;
+            float tmp[32];
+            for (uint32_t ib = 0; ib < ncols / 32u; ++ib) {
+                dequant_iq4_nl(row + (size_t)ib * IQ4_NL_BLOCK, 32u, tmp);
+                for (uint32_t l = 0; l < 32u; ++l) acc += (double)tmp[l] * x[ib * 32u + l];
+            }
+            *out = acc; return 1;
+        }
+        case 30: for (uint32_t i = 0; i < ncols; ++i) acc += (double)bf16_to_f32(rd16(row + 2u * i)) * x[i]; *out = acc; return 1;
         case 14:
         case 16: {
             /* Reuse the field-validated shared-expert reference for Q6_K / IQ2_XXS. */
@@ -390,6 +419,25 @@ int rl_quant_selftest(char *error, size_t cap) {
         double mine = 0.0;
         for (uint32_t i = 0; i < QK_K; ++i) mine += y[i];
         if (fabs(mine - ref) > 1e-4) { snprintf(error, cap, "IQ2_XXS dequant/dot mismatch: %.9g vs %.9g", mine, ref); return 0; }
+    }
+    /* dev86 IQ4_NL: d=1, nibbles 0x98 -> table[8] = 1 (first half), table[9] = 13 (second half): 8 * (16 + 16*13) = 1792 */
+    {
+        uint8_t row[8u * IQ4_NL_BLOCK];
+        for (uint32_t ib = 0; ib < 8u; ++ib) { row[ib * IQ4_NL_BLOCK] = 0x00; row[ib * IQ4_NL_BLOCK + 1u] = 0x3c; memset(row + ib * IQ4_NL_BLOCK + 2u, 0x98, 16u); }
+        float y[QK_K];
+        if (!rl_quant_dequant_row(20u, row, QK_K, NULL, y) || y[0] != 1.0f || y[16] != 13.0f ||
+            !rl_quant_row_dot(20u, row, x, QK_K, NULL, &dot) || fabs(dot - 1792.0) > 1e-9) {
+            snprintf(error, cap, "IQ4_NL selftest failed: %.9g", dot); return 0;
+        }
+    }
+    /* dev86 BF16: 0x3fc0 = 1.5, 0xc000 = -2 */
+    {
+        const uint8_t row[4] = {0xc0, 0x3f, 0x00, 0xc0};
+        float y[2];
+        if (!rl_quant_dequant_row(30u, row, 2u, NULL, y) || y[0] != 1.5f || y[1] != -2.0f ||
+            !rl_quant_row_dot(30u, row, x, 2u, NULL, &dot) || fabs(dot + 0.5) > 1e-9) {
+            snprintf(error, cap, "BF16 selftest failed: %.9g", dot); return 0;
+        }
     }
     if (error && cap) error[0] = '\0';
     return 1;

@@ -37,6 +37,7 @@
 struct capture {
     int n_layer = 0;
     int hidden = 0;
+    int layer_width = 0;                /* dev86: Qwen4's l_last-N is the hc-stream residual, hc * hidden wide */
     std::vector<float> embed;
     std::vector<std::vector<float>> layers;
     std::vector<float> result_norm;
@@ -44,14 +45,21 @@ struct capture {
     bool active = true;                 /* dev65: off while a --prefix-batch prefix is decoded */
     std::vector<float> router_probs;    /* ffn_moe_probs-L, [n_expert] */
     std::vector<int32_t> router_topk;   /* ffn_moe_topk-L, [n_expert_used] */
+    bool router_all = false;            /* dev86 --router-out: the top-k ids of every layer */
+    std::vector<std::vector<int32_t>> topk_all;
+    bool sel_all = false;               /* dev86 --sel-out: the blocks Qwen4's indexer keeps, per attention layer */
+    std::vector<std::vector<int32_t>> sel_blocks;
     bool want(const char *name) const {
+        if (router_all && strncmp(name, "ffn_moe_topk-", 13) == 0) return true;
+        if (sel_all && strncmp(name, "indexer_top_k-", 14) == 0) return true;
         if (router_layer >= 0) {
             char pn[64], tn[64];
             snprintf(pn, sizeof(pn), "ffn_moe_probs-%d", router_layer);
             snprintf(tn, sizeof(tn), "ffn_moe_topk-%d", router_layer);
             if (strcmp(name, pn) == 0 || strcmp(name, tn) == 0) return true;
         }
-        return strncmp(name, "l_out-", 6) == 0 || strcmp(name, "result_norm") == 0 || strcmp(name, "model.embed_tokens") == 0;
+        return strncmp(name, "l_out-", 6) == 0 || strcmp(name, "result_norm") == 0 || strcmp(name, "model.embed_tokens") == 0 ||
+               strncmp(name, "l_last-", 7) == 0 || strcmp(name, "model.input_embed") == 0;   /* dev86: qwen4exp names */
     }
 };
 
@@ -62,9 +70,16 @@ static bool eval_cb(struct ggml_tensor *t, bool ask, void *ud) {
     if (ask) return c->want(name);
     if (!c->want(name)) return true;
     const int64_t n = ggml_nelements(t);
+    if (t->type == GGML_TYPE_I32 && strncmp(name, "indexer_top_k-", 14) == 0) {
+        const int il = atoi(name + 14);
+        if (il >= 0 && il < c->n_layer) { c->sel_blocks[(size_t)il].resize((size_t)n); ggml_backend_tensor_get(t, c->sel_blocks[(size_t)il].data(), 0, ggml_nbytes(t)); }
+        return true;
+    }
     if (t->type == GGML_TYPE_I32 && strncmp(name, "ffn_moe_topk-", 13) == 0) {
         c->router_topk.resize((size_t)n);
         ggml_backend_tensor_get(t, c->router_topk.data(), 0, ggml_nbytes(t));
+        const int il = atoi(name + 13);
+        if (c->router_all && il >= 0 && il < c->n_layer) c->topk_all[(size_t)il] = c->router_topk;
         return true;
     }
     std::vector<float> buf((size_t)n);
@@ -79,9 +94,13 @@ static bool eval_cb(struct ggml_tensor *t, bool ask, void *ud) {
     } else if (strncmp(name, "l_out-", 6) == 0) {
         const int il = atoi(name + 6);
         if (il >= 0 && il < c->n_layer) c->layers[(size_t)il].assign(buf.begin(), buf.begin() + c->hidden);
+    } else if (strncmp(name, "l_last-", 7) == 0) {
+        const int il = atoi(name + 7);
+        c->layer_width = (int)buf.size();
+        if (il >= 0 && il < c->n_layer) c->layers[(size_t)il] = buf;
     } else if (strcmp(name, "result_norm") == 0) {
         c->result_norm.assign(buf.begin(), buf.begin() + c->hidden);
-    } else if (strcmp(name, "model.embed_tokens") == 0) {
+    } else if (strcmp(name, "model.embed_tokens") == 0 || strcmp(name, "model.input_embed") == 0) {
         c->embed.assign(buf.begin(), buf.begin() + c->hidden);
     }
     return true;
@@ -134,6 +153,8 @@ int main(int argc, char **argv) {
     size_t dump_from = 0;
     int prefix_batch = 0;
     int router_layer = -1;
+    const char *sel_out_path = nullptr;      /* dev86: per token and attention layer, int32 count then the kept block ids */
+    const char *router_out_path = nullptr;   /* dev86: per dumped token, [n_layer][n_expert_used] int32 top-k ids */
     bool special = true, dump_last = false;
     for (int i = 3; i < argc; ++i) {
         if (strcmp(argv[i], "--no-special") == 0) { special = false; continue; }
@@ -146,6 +167,8 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--dump-from") == 0) dump_from = (size_t)atol(argv[++i]);
         else if (strcmp(argv[i], "--prefix-batch") == 0) prefix_batch = atoi(argv[++i]);
         else if (strcmp(argv[i], "--router-layer") == 0) router_layer = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--router-out") == 0) router_out_path = argv[++i];
+        else if (strcmp(argv[i], "--sel-out") == 0) sel_out_path = argv[++i];
         else if (strcmp(argv[i], "--ctx") == 0) n_ctx = atoi(argv[++i]);
         else if (strcmp(argv[i], "--max") == 0) max_new = atoi(argv[++i]);
         else if (strcmp(argv[i], "--tensor") == 0) tensor_name = argv[++i];
@@ -259,6 +282,14 @@ int main(int argc, char **argv) {
     cap.hidden = llama_model_n_embd(model);
     cap.layers.resize((size_t)cap.n_layer);
     cap.router_layer = router_layer;
+    cap.router_all = router_out_path != nullptr;
+    cap.topk_all.resize((size_t)cap.n_layer);
+    cap.sel_all = sel_out_path != nullptr;
+    cap.sel_blocks.resize((size_t)cap.n_layer);
+    FILE *sel_out = sel_out_path ? fopen(sel_out_path, "wb") : nullptr;
+    if (sel_out_path && !sel_out) { fprintf(stderr, "cannot write %s\n", sel_out_path); return 1; }
+    FILE *router_out = router_out_path ? fopen(router_out_path, "wb") : nullptr;
+    if (router_out_path && !router_out) { fprintf(stderr, "cannot write %s\n", router_out_path); return 1; }
 
     if (cmd == "bench") {
         llama_context_params bp = llama_context_default_params();
@@ -342,11 +373,26 @@ int main(int argc, char **argv) {
             for (int k = 0; k < 12; ++k) printf(" %d:%.7f", order[(size_t)k], cap.router_probs[(size_t)order[(size_t)k]]);
             printf("\n");
         }
+        if (sel_out) {
+            for (auto &v : cap.sel_blocks) {
+                if (v.empty()) continue;   /* not an attention layer */
+                const int32_t n = (int32_t)v.size();
+                fwrite(&n, sizeof(n), 1, sel_out);
+                fwrite(v.data(), sizeof(int32_t), v.size(), sel_out);
+            }
+        }
+        if (router_out) {   /* every token, whatever --dump-from says: the reader replays the whole sequence */
+            size_t k = 0;
+            for (const auto &v : cap.topk_all) if (v.size() > k) k = v.size();
+            std::vector<int32_t> none(k, -1);
+            for (const auto &v : cap.topk_all) fwrite(v.size() == k ? v.data() : none.data(), sizeof(int32_t), k, router_out);
+        }
         if (out && cmd == "logits" && (!dump_last || i + 1 == total) && i >= dump_from) {
-            std::vector<float> zeros((size_t)cap.hidden, 0.0f);
+            const size_t lw = (size_t)(cap.layer_width ? cap.layer_width : cap.hidden);
+            std::vector<float> zeros(lw, 0.0f);
             fwrite(cap.embed.empty() ? zeros.data() : cap.embed.data(), sizeof(float), (size_t)cap.hidden, out);
             for (int l = 0; l < cap.n_layer; ++l)
-                fwrite(cap.layers[(size_t)l].empty() ? zeros.data() : cap.layers[(size_t)l].data(), sizeof(float), (size_t)cap.hidden, out);
+                fwrite(cap.layers[(size_t)l].empty() ? zeros.data() : cap.layers[(size_t)l].data(), sizeof(float), lw, out);
             fwrite(cap.result_norm.empty() ? zeros.data() : cap.result_norm.data(), sizeof(float), (size_t)cap.hidden, out);
             fwrite(logits, sizeof(float), (size_t)n_vocab, out);
         }
@@ -367,6 +413,10 @@ int main(int argc, char **argv) {
         printf("text: %s\n", text_out.c_str());
     }
     if (out) fclose(out);
+    if (router_out) fclose(router_out);
+    if (sel_out) fclose(sel_out);
+    if (out && cmd == "logits") printf("dump layout: hidden %d, %d layers of %d, vocab %d\n", cap.hidden, cap.n_layer,
+                                       cap.layer_width ? cap.layer_width : cap.hidden, n_vocab);
     llama_free(ctx);
     llama_model_free(model);
     return 0;

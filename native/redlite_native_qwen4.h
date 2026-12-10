@@ -1,0 +1,97 @@
+#pragma once
+
+/*
+ * dev86: Qwen4-35B-A3B (GGUF architecture "qwen4exp") in the native runtime. This stage is the CPU reference of the
+ * whole graph, one token at a time with persistent state, checked against a llama.cpp dump
+ * (scripts/dev/ref_llama, built against the Qwen4 pin). There is no Metal path yet.
+ *
+ * The graph (semantic reference: llama.cpp src/models/qwen4exp.cpp at the pin of scripts/bootstrap_qwen4.sh):
+ *   - hc residual streams [hc][hidden] ("hyper-connections") replace the pre-norm residual. A block reads
+ *     mean_s(xn_s * sigmoid(up(silu(down(xn) / hc)))) with xn_s = RMSNorm(res_s) * gamma_s, and its output is
+ *     written back as res_s += 2 * sigmoid(inject_s(xn) / hc) * out. The final read replaces the output norm.
+ *   - layers alternate Gated DeltaNet (value head h pairs key head h % n_k, sigmoid output gate) and attention
+ *     with a learned selection ("QSA"): an indexer scores one pooled key per kpool tokens and the query attends
+ *     the tokens of the top idx_top_k / kpool blocks plus the unfinished block. Up to idx_top_k tokens it is dense.
+ *   - a MoE FFN as in Qwen3-Next (softmax router, top-k renormalized, sigmoid-gated shared expert).
+ *   - one layer adds an n-gram hash embedding ("PLE"): (ngram - 1) * heads_per_ngram rows of a table that stays
+ *     on the SSD, gated per stream, plus a dilated causal convolution of its own history.
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define RL_QWEN4_MAX_LAYERS 64u
+#define RL_QWEN4_MAX_TOPK 16u
+#define RL_QWEN4_MAX_PLE_HEADS 64u
+#define RL_QWEN4_MAX_NGRAM 8u
+#define RL_QWEN4_MAX_HC 8u
+
+typedef struct {
+    uint32_t n_layer;            /* trunk layers: block_count minus the MTP block */
+    uint32_t hidden, hc, hc_rank, vocab;
+    uint32_t n_expert, top_k, ffn_exp, ffn_shexp;
+    uint32_t n_head, n_head_kv, head_dim, rope_dims;
+    uint32_t idx_heads, idx_dim, idx_top_k, kpool;
+    uint32_t d_conv, d_state, n_k_heads, n_v_heads;
+    uint32_t ple_layer, ple_ngram, ple_per_ngram, ple_heads, ple_head_dim, ple_conv_kernel;
+    uint32_t n_recurrent, n_attention;
+    uint32_t context;            /* positions the state was allocated for */
+    float rms_eps, rope_freq_base;
+    int32_t eos_id, ple_eos_id;
+    uint8_t recurrent[RL_QWEN4_MAX_LAYERS];   /* audited from the tensor names: 1 = Gated DeltaNet, 0 = attention */
+} rl_qwen4_info;
+
+/* Optional capture of one step; any pointer may be NULL. */
+typedef struct {
+    float *embed;           /* [hidden] */
+    float *layers;          /* [n_layer][hc * hidden]: the residual streams after each layer */
+    float *final_norm;      /* [hidden]: the final hyper-connection read */
+    uint32_t *router_ids;   /* [n_layer][top_k] */
+    /* The top-k ids another implementation chose, [n_layer][top_k] (negative = unknown), or NULL. Where the sets
+     * differ only by experts whose probability is within router_tie_rel of the k-th one (a near-tie that float32
+     * and double resolve differently) a tie is counted; any other difference counts as a mismatch. In both cases
+     * the step continues with the other set, so that one difference does not cause the next. */
+    const int32_t *router_ref;
+    float router_tie_rel;
+    uint32_t router_ties, router_mismatches;   /* out */
+    /* The same for the attention's block selection: the blocks another implementation kept, per attention layer,
+     * [n_attention][idx_top_k / kpool] (a negative first id = no selection known for that layer). A near-tie is a
+     * difference only by blocks whose score is within sel_tie_rel times the best block's score of the boundary:
+     * the boundary score itself is close to zero (a sum of rectified dot products), so it is no scale. */
+    const int32_t *sel_ref;
+    float sel_tie_rel;
+    uint32_t sel_ties, sel_mismatches;         /* out */
+    /* out: the largest distance from the boundary among differing experts (relative to the k-th probability) and
+     * blocks (relative to the best block's score, and to the boundary score) */
+    float router_gap, sel_gap, sel_gap_boundary;
+    uint32_t attended;      /* out: tokens the last attention layer attended */
+    double ms_recurrent, ms_attention, ms_ffn, ms_hc, ms_ple, ms_output;
+} rl_qwen4_trace;
+
+typedef struct rl_qwen4 rl_qwen4;
+
+/* ple_path: the file holding per_layer_token_embd.weight; NULL takes it from the model file or, for a split GGUF
+ * named ...-00001-of-0000N.gguf, from part 2. context: positions of state to allocate. */
+int rl_qwen4_open(const char *path, const char *ple_path, uint32_t context, int threads, rl_qwen4 **out, char *error, size_t cap);
+void rl_qwen4_close(rl_qwen4 *m);
+const rl_qwen4_info *rl_qwen4_get_info(const rl_qwen4 *m);
+void rl_qwen4_reset(rl_qwen4 *m);
+
+/* One token through the CPU reference. logits: [vocab] or NULL to skip the head. */
+int rl_qwen4_cpu_step(rl_qwen4 *m, uint32_t token, float *logits, rl_qwen4_trace *trace, char *error, size_t cap);
+
+/* Tensor table of the audited model (types, bytes per expert), for `redlite-qwen4 audit`. */
+void rl_qwen4_print_audit(const rl_qwen4 *m, FILE *out);
+
+/* The PLE table rows of a token given its predecessors (most recent first, a negative id = none): exposed for tests. */
+void rl_qwen4_ple_rows(const rl_qwen4_info *in, const uint64_t *multipliers, const uint64_t *offsets, const uint64_t *vocab_sizes,
+                       uint32_t token, const int32_t *prev, uint64_t *rows);
+
+#ifdef __cplusplus
+}
+#endif

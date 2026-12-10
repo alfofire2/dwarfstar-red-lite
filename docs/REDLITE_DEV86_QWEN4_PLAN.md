@@ -95,9 +95,20 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
 
 ## 5. Stages of the native port
 
-1. GGUF: split files, BF16 and IQ4_NL, the Qwen4 metadata arrays, the layer audit.
-2. CPU reference of the whole graph, checked against llama.cpp logits and greedy tokens.
+1. **Done.** GGUF: split files, BF16 and IQ4_NL, the Qwen4 metadata arrays, the layer audit (section 6).
+2. **Done on the CPU.** CPU reference of the whole graph, checked against llama.cpp activations, logits, router
+   choices and greedy tokens (section 6). The MTP block is not in it yet.
 3. Metal decode: dense kernels, K-quant expert kernels on the existing pool, hyper-connections, QSA, PLE.
+   Planned from a reading of the engine (nothing of this exists yet):
+   - `rl_engine` learns the second architecture, so the server, the sampler, `redlite-generate` and the state
+     checkpoints stay the ones Red Lite has; its CPU backend for Qwen4 is `redlite_native_qwen4.c`.
+   - The dense GEMV kernels already read F32, Q8_0, Q4_K, Q5_K and Q6_K. The BF16 and F16 tensors (indexer
+     projections, `ple_key` / `ple_value`, `ple_conv1d`; about 130 MiB as F32) are converted when the engine opens.
+   - The routed-expert decoder (`rl_iq3_group8`, `rl_iq3_dot32`, `rl_iq3_dot32_2`) reads Q4_K and Q8_0 among the
+     K-quants; UD-Q4_K_XL also needs Q5_K (gate, up, down) and Q6_K (down).
+   - New kernels: the hyper-connection read and write, the DeltaNet differences behind flags (head pairing,
+     sigmoid gate, the L2 norm), RoPE on part of the head, the block scores and the attention over the kept
+     tokens. The n-gram rows are read on the CPU (16 rows of 72 bytes per token).
 4. Batched prefill.
 5. MTP, the server (template, reasoning, tool calls), state checkpoints.
 6. Long context: 8-bit or half KV, selection cost at 262K and beyond.
@@ -106,6 +117,78 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
 Each stage keeps the project's rule: a CPU reference, a parity tool, and a real-model run before "validated".
 What the port has to beat on 48 GiB is the table of section 2: 106 tok/s decode and 880 to 915 tok/s ingestion.
 
+## 6. Stages 1 and 2: the native CPU reference (`redlite-qwen4`)
+
+`native/redlite_native_qwen4.[ch]` is the whole Qwen4 graph in portable C, one token at a time with persistent
+state, on the shared GGUF reader and quant reference. It is the oracle the Metal stages will be compared with, as
+`rl_engine`'s CPU backend is for Qwen3-Next. It is not a runtime: it decodes about 2.6 tokens per second.
+
+```bash
+bash scripts/build_qwen4.sh                       # redlite-qwen4 + redlite-qwen4-offline-test (model-free)
+.deps/redmetal/redlite-qwen4 audit MODEL          # hyper-parameters, layer kinds audited from tensor names, types
+.deps/redmetal/redlite-qwen4 parity MODEL --tokens IDS --ref DUMP --router-ref ROUTES --sel-ref BLOCKS
+.deps/redmetal/redlite-qwen4 greedy MODEL --tokens IDS --max-tokens N
+scripts/dev/qwen4_parity.sh MODEL [--long]        # the checks below, against llama.cpp at the Qwen4 pin
+```
+
+What was added to shared code:
+
+- `rl_gguf_model_open` binds `qwen4exp.*` scalars to the fields it binds for `qwen3next.*`; a key that is an array
+  there stays unbound. `rl_gguf_meta_u64s` returns the integers of one metadata key (the per-layer arrays, the
+  n-gram hash constants). The GGUF fuzz calls it on every input and requires it to agree with the accepted directory.
+- `rl_quant_dequant_row` / `rl_quant_row_dot` read IQ4_NL (rows of 32 values in 18 bytes) and BF16;
+  `rl_gguf_row_bytes` knows IQ4_NL.
+- The n-gram table is taken from the model file, from `--ple FILE`, or from part 2 of a split GGUF.
+- The oracle tool (`scripts/dev/ref_llama`) captures Qwen4's names (`model.input_embed`, the 8192-wide `l_last-N`)
+  and writes every layer's router top-k (`--router-out`) and the blocks each attention layer keeps (`--sel-out`)
+  per token. `REDLITE_REF_NAME` names its binary, so the
+  Qwen4 oracle (`redlite-ref-llama-qwen4`) sits next to the pinned one.
+
+The graph, as implemented (formulas in the header comment and the source):
+
+| Piece | What it computes |
+|---|---|
+| Residual | 4 streams of 2048, all starting as the token embedding; no pre-norm, no output norm |
+| Read (before each block, and before the head) | `xn_s = RMSNorm(res_s) * gamma_s`; `lo = W_down_inject xn / 4`; `mixed = mean_s(xn_s * sigmoid(W_up silu(lo[0:256])))` |
+| Write (after each block) | `res_s += 2 sigmoid(lo[256 + s]) * out` |
+| Gated DeltaNet | one projection gives q, k, v and the output gate z; causal conv 4 + SiLU; q, k as `x / sqrt(sum x^2 + eps)`; value head h with key head `h % 16`; `RMSNorm(o) * sigmoid(z)` |
+| Attention | 16 heads of [query, gate], 2 KV heads; RMSNorm on q and k; RoPE on the first 64 of 256 dims; `out = W_o (attn * sigmoid(gate))` |
+| Selection | one indexer key per token; a block of 4 is pooled (mean, RMSNorm, RoPE at its first token); the query scores blocks by `sum_h relu(q_h . k) / sqrt(128)`; the 512 best blocks plus the unfinished one are attended; up to 2048 tokens everything is |
+| MoE | as Qwen3-Next: softmax router, top-8 renormalized, shared expert times `sigmoid(gate_inp . x)` |
+| n-gram embedding (layer 1) | 16 rows of 128 from the table, hashed from the token and its two predecessors (`<|endoftext|>` cuts the window); a gate per stream; plus a depthwise causal convolution (kernel 4, dilation 3) of its own history |
+
+### Checks (Apple M4 Max 48 GiB, UD-Q4_K_XL, llama.cpp 3a4d304 on Metal as the oracle)
+
+| Check | Result |
+|---|---|
+| 9 tokens, every layer's residual, the final read, logits | same argmax 9 of 9; worst logit difference 5.2e-6; worst layer 7.8e-7 relative |
+| 48 tokens of a document | same argmax 48 of 48; logits 8.8e-6; layers 2.0e-6; 1 router near-tie, 0 expert-set mismatches |
+| 60 tokens of a two-turn chat with `<|endoftext|>` inserted three times | same argmax 60 of 60; logits 4.3e-5; layers 3.7e-6; no near-tie |
+| 2200 tokens of a document, compared from token 2040 (the selection is sparse from 2051) | same argmax 160 of 160; logits 6.2e-4; layers 4.1e-5; 2 router near-ties in 2200 tokens, 0 expert-set mismatches; 1490 sparse selections compared block by block: 1477 identical, 13 near-ties, 0 mismatches |
+| Greedy, 32 tokens, from "Hello, world! The capital of France is" and from the chat prompt | identical token ids, both |
+| Model-free: synthetic `qwen4exp` GGUF (reader, 24 steps twice, selection counts, 15 truncations refused) | passes, also under ASan + UBSan (`make sanitize`) |
+
+The differences are float32-on-GPU against double-on-CPU rounding: no formula is approximated.
+
+**Router near-ties.** At token 16 of the document, layer 10's router gives experts 165 and 12 the same probability
+to seven digits (0.0077730). llama.cpp picked 12, the double reference 165, and from there every later token
+differed by up to 1.5 in the logits (one argmax of 48 changed). The parity tool therefore reads llama.cpp's choices:
+where the two sets differ only by experts within 1e-4 relative of the eighth probability it follows llama.cpp and
+counts a near-tie; any other difference is an expert-set mismatch and fails. Free-running greedy text from a prompt
+that crosses such a tie legitimately differs (the document prompt does after 6 tokens), so the greedy checks use
+prompts without one. In 2200 tokens (88,000 router decisions) there were two, with gaps of 4.8e-7 and 1.9e-6.
+
+**Selection near-ties.** The same happens where the attention keeps 512 of more than 512 blocks. The logits alone
+do not prove the kept blocks are llama.cpp's (a dropped block carries little attention), so the tool compares the
+sets: of 1490 sparse selections (149 tokens, 10 layers, 513 to 550 blocks) 1477 are identical and 13 swap blocks
+whose score is within 6.6e-6 to 1.1e-4 of the boundary score, measured against the best block's score. Scores are
+dense there (the boundary score is a fifth to a half of the best one), and after 2000 steps the two
+implementations' inputs differ by up to 4e-5. The tool treats a swap within 5e-4 of the best score as a near-tie,
+follows llama.cpp and counts it; the threshold was chosen after this measurement (1e-4 against the boundary score,
+the first choice, called 6 of the 13 mismatches). In every case the step continues with llama.cpp's set, so one
+difference cannot cause the next: with that, the worst logit difference over the 160 compared tokens fell from
+2.6e-3 to 6.2e-4.
+
 ## Scope boundary
 
 - Every number is from the M4 Max 48 GiB with llama.cpp. Nothing was measured on 24 GiB, and Strata was not run.
@@ -113,3 +196,10 @@ What the port has to beat on 48 GiB is the table of section 2: 106 tok/s decode 
 - `redlite serve --qwen4` is llama.cpp behind Red Lite's launcher: its speed and memory are llama.cpp's. One run of
   each agent suite is a check of the setup, not a comparison.
 - The pinned llama.cpp oracle (7798007a2) does not know Qwen4: the port's stage 2 uses the second pin as its oracle.
+- The CPU reference is checked on one file (UD-Q4_K_XL: Q4_K, Q5_K, Q6_K, Q8_0, BF16, F16, F32, IQ4_NL) and one
+  machine (M4 Max). UD-Q6_K_XL and UD-IQ3_XXS were not run through it. It has no MTP block, no tokenizer and no
+  chat template (token ids come from llama.cpp), and no Metal path: Red Lite's native runtime still does not run
+  Qwen4 at a usable speed.
+- The selection is checked up to 2200 positions (at most 38 of 550 blocks dropped). Long contexts, where most blocks
+  are dropped, are stage 6.
+- The field-validation workflow step for Qwen4 was written but not run (the M4 Pro runner is offline).

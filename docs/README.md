@@ -22,7 +22,7 @@ search (`scripts/dev/build_site.py`).
 
 | Milestone | Document |
 |---|---|
-| dev86 Qwen4-35B-A3B: baseline with llama.cpp on the M4 Max (262K context, thinking, MTP), `redlite serve --qwen4`, the plan of the native port | [REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md) |
+| dev86 Qwen4-35B-A3B: baseline with llama.cpp on the M4 Max (262K context, thinking, MTP), `redlite serve --qwen4`, the plan of the native port and its first two stages (`redlite-qwen4`, the CPU reference checked against llama.cpp) | [REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md) |
 | dev85 programming on a 48 GiB Mac: CG2 (59.8 % on Aider's polyglot against 25.2 % for CF2), `--coder`, no GPU allocations off the engine thread | [REDLITE_DEV85_CODING_M4MAX.md](REDLITE_DEV85_CODING_M4MAX.md) |
 | dev77 agent sessions: prefill dominates; the server rewinds to the previous prompt instead of recomputing; 0.9.3 on the M4 Pro | [REDLITE_DEV77_AGENT_PREFILL.md](REDLITE_DEV77_AGENT_PREFILL.md) |
 | dev80 long contexts on 24 GiB: agents with every expert resident (`--kv f16`), decode vs position, prefill attention | [REDLITE_DEV80_24GB_LONG_CONTEXT.md](REDLITE_DEV80_24GB_LONG_CONTEXT.md) |
