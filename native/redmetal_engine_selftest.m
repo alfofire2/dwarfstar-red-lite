@@ -301,7 +301,7 @@ static int st_attention(rl_metal_engine *m, uint32_t *cases, double *worst, char
  * written to a scratch file because the pool loads them by file offset. */
 static int st_experts(uint32_t *cases, double *worst, char *error, size_t cap) {
     enum { H = 512, F = 256, K = 3 };
-    static const uint32_t pairs[][2] = { {12u, 12u}, {12u, 13u}, {12u, 14u}, {13u, 13u}, {13u, 14u}, {14u, 14u}, {8u, 8u}, {18u, 21u}, {18u, 12u} };
+    static const uint32_t pairs[][2] = { {12u, 12u}, {12u, 13u}, {12u, 14u}, {13u, 13u}, {13u, 14u}, {14u, 14u}, {8u, 8u}, {18u, 21u}, {18u, 12u}, {21u, 23u}, {23u, 12u} };
     rl_native_quant_tables tables;
     if (!rl_native_quant_tables_init(&tables, error, cap)) return 0;
     char path[512];
@@ -591,7 +591,7 @@ int rl_metal_kernel_selftest(char *report, size_t report_cap, char *error, size_
                 "rl_copy_f32           : OK\n"
                 "rl_route vs CPU router: %u cases OK (ids, weights, slots, ties, miss -> early-out flag)\n"
                 "decode attention      : %u lengths x 4 kernels OK vs double GQA (split-K + merge, single group; worst abs %.2e)\n"
-                "routed-expert executor: %u gate/down type pairs OK vs the CPU decoder (Q4_K, Q5_K, Q6_K, Q8_0, IQ3_XXS, IQ3_S; worst relative %.2e)",
+                "routed-expert executor: %u gate/down type pairs OK vs the CPU decoder (Q4_K, Q5_K, Q6_K, Q8_0, IQ3_XXS, IQ3_S, IQ4_XS; worst relative %.2e)",
                 shapes, worst[0], worst[1], worst[2], worst[3], worst[4], worst[5], worst[6], worst[7], worst[8], route_cases, attn_cases, attn_worst,
                 expert_cases, expert_worst);
         }
