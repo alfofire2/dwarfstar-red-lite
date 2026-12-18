@@ -1,0 +1,313 @@
+"""dev86: the local model as a sub-agent. `redlite delegate TASK` hands one task to Qwen4 behind `redlite serve --qwen4`,
+driven by the pi coding agent in a working directory, and reports what it did: its answer, the files it changed, the
+tokens and the time. A stronger model (or a script) plans, calls this, reads the report and reviews the diff.
+
+Nothing here talks to a model itself: pi does, over the server's OpenAI endpoint.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+LOOP_WORDS = 12        # a run of this many words...
+LOOP_REPEATS = 6       # ...seen this many times in one reasoning block is a loop (measured: docs/REDLITE_DEV86_SUBAGENT.md)
+STATE_DIR = Path(os.environ.get("REDLITE_STATE_DIR", Path.home() / ".cache" / "redlite"))
+
+
+def repeats(text: str, words: int = LOOP_WORDS) -> int:
+    """How often the most frequent run of `words` words occurs: a reasoning that loops repeats itself."""
+    w = text.split()
+    if len(w) < words:
+        return 0
+    counts: dict[tuple, int] = {}
+    for i in range(len(w) - words + 1):
+        k = tuple(w[i:i + words])
+        counts[k] = counts.get(k, 0) + 1
+    return max(counts.values())
+
+
+def read_pi_events(text: str) -> dict:
+    """What `pi --mode json` reports of a run: the answer, turns, tool calls and errors, thinking and its loops."""
+    out = {"answer": "", "turns": 0, "tool_calls": 0, "tool_errors": 0, "thinking_chars": 0, "text_chars": 0,
+           "max_repeat": 0, "pi_output_tokens": 0, "pi_input_tokens": 0, "pi_cached_tokens": 0}
+    last_text = ""
+    for line in text.splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict):
+            continue
+        if e.get("type") == "tool_execution_end":
+            out["tool_calls"] += 1
+            out["tool_errors"] += bool(e.get("isError"))
+        if e.get("type") != "message_end" or e.get("message", {}).get("role") != "assistant":
+            continue
+        out["turns"] += 1
+        usage = e["message"].get("usage", {})
+        out["pi_output_tokens"] += usage.get("output", 0)
+        out["pi_input_tokens"] += usage.get("input", 0)
+        out["pi_cached_tokens"] += usage.get("cacheRead", 0)
+        texts = []
+        for part in e["message"].get("content", []):
+            if part.get("type") == "thinking":
+                t = part.get("thinking", "")
+                out["thinking_chars"] += len(t)
+                out["max_repeat"] = max(out["max_repeat"], repeats(t))
+            elif part.get("type") == "text":
+                out["text_chars"] += len(part.get("text", ""))
+                texts.append(part.get("text", ""))
+        if texts:
+            last_text = "\n".join(texts)
+        out["answer"] += "".join(t + "\n" for t in texts)
+    out["final"] = last_text.strip()      # the last message with text: the report the caller reads
+    return out
+
+
+def server_ok(port: int, host: str = "127.0.0.1") -> bool:
+    try:
+        with urllib.request.urlopen(f"http://{host}:{port}/health", timeout=3) as r:
+            return b'"ok"' in r.read()
+    except OSError:
+        return False
+
+
+def ensure_server(port: int, context: int | None, wait: int = 600) -> bool:
+    """Starts `redlite serve --qwen4` detached when nothing answers on the port; its log goes to the state folder."""
+    if server_ok(port):
+        return True
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    log = open(STATE_DIR / f"qwen4-server-{port}.log", "ab")
+    cmd = [sys.executable, "-m", "redlite.cli", "serve", "--qwen4", "--port", str(port)]
+    if context:
+        cmd += ["--context", str(context)]
+    print(f"[redlite] no server on port {port}: starting one (log: {log.name})", file=sys.stderr)
+    subprocess.Popen(cmd, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
+                     env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])})
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < wait:
+        if server_ok(port):
+            return True
+        time.sleep(2)
+    return False
+
+
+def git_changes(cwd: Path) -> list[str] | None:
+    """`git status --porcelain` lines of the working directory, or None when it is not a git work tree."""
+    r = subprocess.run(["git", "-C", str(cwd), "status", "--porcelain", "--untracked-files=all"],
+                       capture_output=True, text=True)
+    return r.stdout.splitlines() if r.returncode == 0 else None
+
+
+def snapshot(cwd: Path, limit: int = 20000) -> dict[str, tuple[int, int]]:
+    """Path -> (mtime_ns, size) of the files under cwd (hidden directories skipped): the change list outside git."""
+    out: dict[str, tuple[int, int]] = {}
+    for root, dirs, files in os.walk(cwd):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("node_modules", "__pycache__")]
+        for f in files:
+            p = Path(root) / f
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            out[str(p.relative_to(cwd))] = (st.st_mtime_ns, st.st_size)
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def changed_files(cwd: Path, before_git: list[str] | None, before: dict) -> list[str]:
+    after_git = git_changes(cwd)
+    if before_git is not None and after_git is not None:
+        return sorted(set(after_git) - set(before_git))
+    after = snapshot(cwd)
+    return sorted([f"?? {p}" for p in after if p not in before] + [f" M {p}" for p in after if p in before and after[p] != before[p]]
+                  + [f" D {p}" for p in before if p not in after])
+
+
+def pi_command(model_id: str, prompt: str, thinking: str | None, session: tuple[str, str] | None,
+               append_system: str | None, context_files: bool, exclude_tools: str | None = None) -> list[str]:
+    cmd = ["pi", "--provider", "redlite", "--model", model_id, "--mode", "json", "--no-extensions", "--no-skills"]
+    if exclude_tools:
+        cmd += ["--exclude-tools", exclude_tools]
+    if not context_files:
+        cmd.append("--no-context-files")
+    cmd += ["--session-dir", session[0], "--session-id", session[1]] if session else ["--no-session"]
+    if thinking:
+        cmd += ["--thinking", thinking]
+    if append_system:
+        cmd += ["--append-system-prompt", append_system]
+    return cmd + ["-p", prompt]
+
+
+def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard: bool = True,
+           progress=None) -> tuple[str, int, str]:
+    """Runs pi, reading its event stream as it comes. Returns (events text, exit code, reason): reason is "" or
+    "timeout" or "loop" (the reasoning repeated itself LOOP_REPEATS times: the run is stopped, pi's work so far stays)."""
+    env = {**os.environ, "PI_CODING_AGENT_DIR": agent_dir, "PI_OFFLINE": "1"}
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, start_new_session=True)
+    lines: list[str] = []
+    reason = ""
+    t0 = time.monotonic()
+    thinking = ""
+
+    def stop(why: str) -> None:
+        nonlocal reason
+        reason = why
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+    import threading
+    timer = threading.Timer(timeout, stop, args=("timeout",))
+    timer.start()
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            lines.append(line)
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(e, dict):
+                continue
+            kind = e.get("type")
+            if kind == "tool_execution_start" and progress:
+                progress(f"{time.monotonic() - t0:6.0f} s  {e.get('toolName', 'tool')} {_brief(e.get('args'))}")
+            elif kind == "message_start":
+                thinking = ""
+            elif kind == "message_update" and loop_guard and not reason:
+                d = e.get("assistantMessageEvent") or {}
+                if d.get("type") == "thinking_delta":
+                    thinking += d.get("delta", "")
+                    # the check costs a pass over the block: run it every ~2000 characters of new reasoning
+                    if len(thinking) % 2000 < len(d.get("delta", "")) and repeats(thinking[-20000:]) >= LOOP_REPEATS:
+                        stop("loop")
+        proc.wait()
+    finally:
+        timer.cancel()
+    err = proc.stderr.read() if proc.stderr else ""
+    return "".join(lines), proc.returncode if not reason else (124 if reason == "timeout" else 125), reason or err[-400:]
+
+
+def _brief(args) -> str:
+    if not isinstance(args, dict):
+        return ""
+    for key in ("path", "command", "file_path"):
+        if key in args:
+            return str(args[key]).replace("\n", " ")[:100]
+    return ""
+
+
+def write_agent_dir(path: Path, port: int, context: int, host: str = "127.0.0.1") -> None:
+    from .cli import pi_provider_qwen4
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "models.json").write_text(json.dumps({"providers": {"redlite": pi_provider_qwen4(port, context, host)}}, indent=2))
+
+
+def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thinking: str | None = "high",
+             timeout: float = 3600, session: str | None = None, start_server: bool = True, loop_guard: bool = True,
+             context_files: bool = True, append_system: str | None = None, model_id: str = "qwen4-35b-a3b",
+             progress=None, exclude_tools: str | None = None) -> dict:
+    """One task for the local model. Returns the report dict (see `format_report`)."""
+    if not shutil.which("pi"):
+        return {"ok": False, "error": "the pi coding agent is not installed (npm install -g @earendil-works/pi-coding-agent)"}
+    if not (server_ok(port) or (start_server and ensure_server(port, context))):
+        return {"ok": False, "error": f"no Qwen4 server on port {port}: start one with `redlite serve --qwen4 --port {port}`"}
+    cwd = cwd.resolve()
+    before_git, before = git_changes(cwd), snapshot(cwd)
+    sess = None
+    if session:
+        sdir = STATE_DIR / "delegate-sessions"
+        sdir.mkdir(parents=True, exist_ok=True)
+        sess = (str(sdir), session)
+    t0 = time.monotonic()
+    with tempfile.TemporaryDirectory() as agent_dir:
+        write_agent_dir(Path(agent_dir), port, context)
+        cmd = pi_command(model_id, task, thinking, sess, append_system, context_files, exclude_tools)
+        text, rc, reason = run_pi(cmd, cwd, agent_dir, timeout, loop_guard, progress)
+    report = read_pi_events(text)
+    report.pop("answer")
+    report.update({
+        "ok": rc == 0, "exit": rc, "wall_s": round(time.monotonic() - t0, 1),
+        "stopped": reason if rc in (124, 125) else "", "error": reason if rc not in (0, 124, 125) else "",
+        "changed": changed_files(cwd, before_git, before), "cwd": str(cwd), "session": session or "",
+    })
+    return report
+
+
+REVIEW_PROMPT = """You are reviewing work another engineer just did in this directory. Do not change any file.
+
+The task they were given:
+---
+{task}
+---
+
+Check the result against every requirement of the task: read the code they wrote, run the tests or the verification
+the task names, and try the edge cases the task mentions. Then answer in one of two ways, with nothing else:
+
+- the single line `LGTM` when every requirement is met;
+- or a numbered list of concrete defects, one per line: the file, what is wrong, and what the task requires instead.
+  Only defects you verified. No style remarks, no suggestions beyond the task."""
+
+
+def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: str | None = "high", **kw) -> dict:
+    """The offline supervised variant: the model does the task, then a second conversation with no memory of the
+    first reviews the result against the task, and its list of defects goes back to the first. `rounds` reviews at most."""
+    session = kw.pop("session", None) or f"auto-{int(time.time())}-{os.getpid()}"
+    report = delegate(task, cwd, session=session, **kw)
+    report["reviews"] = []
+    total = report.get("wall_s", 0.0)
+    for _ in range(rounds):
+        if not report.get("ok"):
+            break
+        kw_review = {**kw, "thinking": review_thinking, "context_files": False, "exclude_tools": "edit,write"}
+        review = delegate(REVIEW_PROMPT.format(task=task), cwd, **kw_review)
+        total += review.get("wall_s", 0.0)
+        verdict = (review.get("final") or "").strip()
+        tampered = review.get("changed") or []
+        report["reviews"].append({"verdict": verdict[:4000], "wall_s": review.get("wall_s"), "ok": review.get("ok"),
+                                  "pi_output_tokens": review.get("pi_output_tokens", 0), "changed": tampered})
+        if not review.get("ok") or not verdict or verdict.splitlines()[0].strip().strip("`*. ").upper() == "LGTM":
+            break
+        fix = delegate("A reviewer checked your work against the task and found these defects. Fix each one, run the "
+                       "verification again, and report what you changed.\n\n" + verdict, cwd, session=session, **kw)
+        total += fix.get("wall_s", 0.0)
+        for k in ("turns", "tool_calls", "tool_errors", "pi_output_tokens", "pi_input_tokens", "pi_cached_tokens",
+                  "thinking_chars", "text_chars"):
+            report[k] = report.get(k, 0) + fix.get(k, 0)
+        report["max_repeat"] = max(report.get("max_repeat", 0), fix.get("max_repeat", 0))
+        report.update({k: fix[k] for k in ("ok", "exit", "stopped", "error", "final") if k in fix})
+        report["changed"] = sorted(set(report.get("changed", [])) | set(fix.get("changed", [])))
+    report["wall_s"] = round(total, 1)
+    return report
+
+
+def format_report(r: dict) -> str:
+    """The text a planner reads: short, the model's own summary first, then the facts it cannot fake."""
+    if r.get("error") and "turns" not in r:
+        return f"DELEGATE FAILED: {r['error']}"
+    head = "DELEGATE DONE" if r["ok"] else {"timeout": "DELEGATE STOPPED: time limit reached",
+                                            "loop": "DELEGATE STOPPED: the model's reasoning was looping"}.get(
+                                                r.get("stopped", ""), f"DELEGATE FAILED: pi exit {r.get('exit')} {r.get('error', '')}")
+    lines = [head, "", "## The local model's report", r.get("final") or "(no text answer)", "",
+             f"## Files changed ({len(r['changed'])})"]
+    lines += r["changed"][:60] or ["(none)"]
+    if len(r["changed"]) > 60:
+        lines.append(f"... and {len(r['changed']) - 60} more")
+    for i, rev in enumerate(r.get("reviews", []), 1):
+        lines += ["", f"## Review {i} (a second conversation of the same model)", rev["verdict"] or "(no verdict)"]
+    lines += ["", "## Run", f"{r['wall_s']} s, {r['turns']} turns, {r['tool_calls']} tool calls ({r['tool_errors']} failed), "
+              f"{r['pi_output_tokens']} tokens written, {r['thinking_chars']} characters of reasoning"
+              + (f", session {r['session']} (pass --session {r['session']} to continue it)" if r.get("session") else "")]
+    return "\n".join(lines)

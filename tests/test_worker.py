@@ -1,0 +1,101 @@
+"""dev86: `redlite delegate` (redlite/worker.py) without a model, a server or pi: the pieces that read and report."""
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from redlite import worker
+from redlite.cli import build_parser
+
+
+def event(kind, **kw):
+    return json.dumps({"type": kind, **kw})
+
+
+def assistant(*parts, output=10):
+    return event("message_end", message={"role": "assistant", "content": list(parts),
+                                         "usage": {"input": 100, "output": output, "cacheRead": 50}})
+
+
+class WorkerTests(unittest.TestCase):
+    def test_repeats_counts_the_most_frequent_run(self):
+        self.assertEqual(worker.repeats("too short"), 0)
+        self.assertEqual(worker.repeats(" ".join(f"w{i}" for i in range(40))), 1)
+        loop = "wait, hold on, let me reconsider this step once more because it may be wrong. "
+        self.assertGreaterEqual(worker.repeats("start of the reasoning " + loop * 7), 6)
+
+    def test_events_are_summed_and_the_last_text_is_the_report(self):
+        text = "\n".join([
+            "not json",
+            event("message_end", message={"role": "user", "content": [{"type": "text", "text": "task"}]}),
+            assistant({"type": "thinking", "thinking": "plan " * 30}, {"type": "toolCall", "name": "bash"}),
+            event("tool_execution_end", toolName="bash", isError=False),
+            event("tool_execution_end", toolName="edit", isError=True),
+            assistant({"type": "text", "text": "first note"}),
+            assistant({"type": "text", "text": "Done: fixed it."}, output=7),
+        ])
+        r = worker.read_pi_events(text)
+        self.assertEqual((r["turns"], r["tool_calls"], r["tool_errors"]), (3, 2, 1))
+        self.assertEqual(r["final"], "Done: fixed it.")
+        self.assertEqual(r["pi_output_tokens"], 27)
+        self.assertEqual(r["thinking_chars"], 150)
+        self.assertIn("first note", r["answer"])
+
+    def test_changed_files_with_and_without_git(self):
+        with tempfile.TemporaryDirectory() as d:
+            cwd = Path(d)
+            (cwd / "a.py").write_text("1\n")
+            (cwd / "gone.py").write_text("x\n")
+            before_git, before = worker.git_changes(cwd), worker.snapshot(cwd)
+            self.assertIsNone(before_git)
+            (cwd / "a.py").write_text("22\n")
+            (cwd / "sub").mkdir()
+            (cwd / "sub" / "b.py").write_text("3\n")
+            (cwd / "gone.py").unlink()
+            self.assertEqual(worker.changed_files(cwd, before_git, before), [" D gone.py", " M a.py", "?? sub/b.py"])
+        with tempfile.TemporaryDirectory() as d:
+            cwd = Path(d)
+            subprocess.run(["git", "init", "-q", str(cwd)], check=True)
+            (cwd / "old.py").write_text("already untracked\n")
+            before_git, before = worker.git_changes(cwd), worker.snapshot(cwd)
+            (cwd / "new.py").write_text("1\n")
+            # what was dirty before the run is not the model's doing
+            self.assertEqual(worker.changed_files(cwd, before_git, before), ["?? new.py"])
+
+    def test_pi_command(self):
+        cmd = worker.pi_command("qwen4-35b-a3b", "do it", "high", None, None, True)
+        self.assertEqual(cmd[-2:], ["-p", "do it"])
+        self.assertIn("--no-session", cmd)
+        self.assertNotIn("--no-context-files", cmd)
+        self.assertEqual(cmd[cmd.index("--thinking") + 1], "high")
+        cmd = worker.pi_command("m", "t", None, ("/s", "fix1"), "extra", False)
+        self.assertNotIn("--thinking", cmd)
+        self.assertEqual(cmd[cmd.index("--session-id") + 1], "fix1")
+        self.assertIn("--no-context-files", cmd)
+
+    def test_report_text(self):
+        base = {"ok": True, "exit": 0, "final": "All tests pass.", "changed": [" M a.py"], "wall_s": 6.7, "turns": 5,
+                "tool_calls": 4, "tool_errors": 0, "pi_output_tokens": 517, "thinking_chars": 45, "session": "", "stopped": ""}
+        text = worker.format_report(base)
+        self.assertTrue(text.startswith("DELEGATE DONE"))
+        self.assertIn(" M a.py", text)
+        self.assertIn("All tests pass.", text)
+        self.assertIn("looping", worker.format_report({**base, "ok": False, "exit": 125, "stopped": "loop"}))
+        self.assertIn("time limit", worker.format_report({**base, "ok": False, "exit": 124, "stopped": "timeout"}))
+        self.assertIn("--session s1", worker.format_report({**base, "session": "s1"}))
+        self.assertTrue(worker.format_report({"ok": False, "error": "no server"}).startswith("DELEGATE FAILED: no server"))
+
+    def test_cli_arguments(self):
+        args = build_parser().parse_args(["delegate", "--cwd", "/tmp/x", "--session", "s", "fix", "the", "bug"])
+        self.assertEqual((args.task, args.thinking, args.port, args.session), (["fix", "the", "bug"], "high", 8080, "s"))
+
+    def test_no_server_and_no_start_is_a_clear_failure(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = worker.delegate("task", Path(d), port=1, start_server=False)
+        self.assertFalse(r["ok"])
+        self.assertTrue("pi coding agent" in r["error"] or "no Qwen4 server" in r["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

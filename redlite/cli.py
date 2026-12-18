@@ -589,6 +589,45 @@ def _serve_qwen4(args) -> int:
         _die("llama.cpp for Qwen4 not built. Run: scripts/bootstrap_qwen4.sh")
 
 
+CLAUDE_SKILL = ROOT / "integrations" / "claude-code" / "redlite-worker" / "SKILL.md"
+
+
+def cmd_setup_claude_code(args) -> int:
+    """dev86: installs the redlite-worker skill for Claude Code (the planner and reviewer of `redlite delegate`)."""
+    if not CLAUDE_SKILL.is_file():
+        _die(f"skill source not found: {CLAUDE_SKILL}")
+    base = Path(args.project).expanduser() / ".claude" if args.project else Path.home() / ".claude"
+    target = base / "skills" / "redlite-worker" / "SKILL.md"
+    if args.dry_run:
+        print(f"[redlite] would write {target}")
+        return 0
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(CLAUDE_SKILL.read_text())
+    print(f"[redlite] wrote {target}")
+    print("in Claude Code: ask to use the local worker for a task, or type /redlite-worker")
+    if not shutil.which("pi"):
+        print("the worker needs the pi coding agent: npm install -g @earendil-works/pi-coding-agent")
+    return 0
+
+
+def cmd_delegate(args) -> int:
+    """dev86: one task for the local model (Qwen4 behind `redlite serve --qwen4`, driven by pi). See redlite/worker.py."""
+    from . import worker
+    task = " ".join(args.task).strip()
+    if args.task_file:
+        task = (sys.stdin.read() if args.task_file == "-" else Path(args.task_file).expanduser().read_text()).strip()
+    if not task:
+        _die("give the task as arguments, or --task-file FILE (- reads stdin)")
+    progress = None if args.quiet else (lambda line: print(f"[redlite] {line}", file=sys.stderr, flush=True))
+    kw = dict(port=args.port, context=args.context, thinking=None if args.thinking == "default" else args.thinking,
+              timeout=args.timeout, session=args.session, start_server=not args.no_start,
+              loop_guard=not args.no_loop_guard, context_files=not args.no_context_files, progress=progress)
+    cwd = Path(args.cwd).expanduser()
+    report = worker.delegate_reviewed(task, cwd, rounds=args.review, **kw) if args.review else worker.delegate(task, cwd, **kw)
+    print(json.dumps(report, indent=2) if args.json else worker.format_report(report))
+    return 0 if report.get("ok") else int(report.get("exit") or 1)
+
+
 def cmd_serve(args) -> int:
     if getattr(args, "qwen4", False):
         return _serve_qwen4(args)
@@ -809,6 +848,32 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dry-run", action="store_true")
     s.add_argument("--engine-args", dest="extra", nargs=argparse.REMAINDER, default=[])
     s.set_defaults(func=cmd_serve)
+
+    s = sub.add_parser("setup-claude-code", help="Install the Claude Code skill that delegates code writing to redlite delegate")
+    s.add_argument("--project", help="install into this project's .claude/ instead of ~/.claude/")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(func=cmd_setup_claude_code)
+
+    s = sub.add_parser("delegate", help="Hand one coding task to the local Qwen4 (sub-agent for a planner such as Claude Code)")
+    s.add_argument("task", nargs="*", help="the task, in plain words (or use --task-file)")
+    s.add_argument("--task-file", help="read the task from this file (- for stdin)")
+    s.add_argument("--cwd", default=".", help="the directory the model works in (default: here)")
+    s.add_argument("--thinking", choices=["default", "off", "low", "high", "xhigh"], default="high",
+                   help="reasoning effort (default high)")
+    s.add_argument("--timeout", type=float, default=3600, help="seconds before the run is stopped (default 3600)")
+    s.add_argument("--session", help="a name: the same name later continues this conversation (fixes after a review)")
+    s.add_argument("--review", type=int, default=0, metavar="N",
+                   help="after the task, a second conversation of the model reviews the result and its defects go back "
+                        "for a fix, up to N times (no stronger model needed; default 0)")
+    s.add_argument("--port", type=int, default=int(os.environ.get("REDLITE_PORT", "8080")),
+                   help="the server's port (default 8080, or REDLITE_PORT)")
+    s.add_argument("--context", type=int, default=131072, help="context of a server this command starts (default 131072)")
+    s.add_argument("--no-start", action="store_true", help="fail when no server answers instead of starting one")
+    s.add_argument("--no-loop-guard", action="store_true", help="do not stop a run whose reasoning repeats itself")
+    s.add_argument("--no-context-files", action="store_true", help="do not load AGENTS.md / CLAUDE.md of the directory")
+    s.add_argument("--json", action="store_true", help="print the report as JSON")
+    s.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
+    s.set_defaults(func=cmd_delegate)
 
     s = sub.add_parser("bench", help="Benchmark selected execution profile")
     _add_plan_args(s)

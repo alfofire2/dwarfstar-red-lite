@@ -1,0 +1,60 @@
+---
+name: redlite-worker
+description: Delegate code writing to the local Qwen4 model through `redlite delegate`, while you plan and review. Use when the user asks to use the local model, the local worker, Red Lite or Qwen4 for a coding task, or to save tokens by having the local model write the code.
+---
+
+# Local worker (Red Lite, Qwen4)
+
+A local model runs on this Mac behind `redlite delegate`. It writes code quickly and at no cost per token, but it is
+less reliable than you: left alone it sometimes misses a requirement or declares success too early. The division of
+work that gives the best result: **you plan and review, it writes.** You do not edit the code yourself unless the
+worker has failed the same point twice.
+
+## How to run it
+
+```bash
+redlite delegate --cwd /path/to/project --session NAME --task-file - <<'TASK'
+<the brief>
+TASK
+```
+
+- One task at a time: the server has one slot. A task usually takes 1 to 15 minutes; run the command in the
+  background when you expect more than a couple of minutes, and do not start a second one meanwhile.
+- `--session NAME` keeps the worker's conversation: use the same name for every follow-up on the same piece of work
+  (it remembers what it read and wrote, and a correction costs seconds). Use a new name for unrelated work.
+- `--thinking high` is the default. `low` for mechanical edits (renames, formatting, boilerplate); `xhigh` for
+  algorithms and hard bugs.
+- The command prints `DELEGATE DONE`, or `DELEGATE STOPPED` (time limit, or the model's reasoning was looping: its
+  partial work stays in the directory), or `DELEGATE FAILED`. Then the worker's own summary, the files changed, and
+  the run's numbers. If no server is running it starts one (about 15 seconds).
+
+## The brief
+
+The worker sees only the brief and the directory. Write it as you would for a capable contractor who has never seen
+the project:
+
+1. The goal in one or two sentences, and why it matters if that changes a choice.
+2. The files to touch and the files it must not change.
+3. The acceptance criteria, concretely: behaviours, edge cases, error messages, names of public functions.
+4. The conventions to follow that it cannot guess (style, existing helpers to reuse, no new dependencies).
+5. How to verify: the exact command to run, and that it must run it and fix what fails before finishing.
+
+Split work that has independent parts into separate briefs; give each a part small enough to review in one read.
+Do the design yourself first: data structures, interfaces and the order of the steps are yours to decide.
+
+## After every run: review, do not trust
+
+The worker's summary is a claim. Before accepting:
+
+- read the diff (`git diff`, and new files in full);
+- run the tests or the verification command yourself;
+- check each acceptance criterion against the code, edge cases first.
+
+Send corrections with the same `--session`: name the file, quote the wrong lines, state what is expected, one point
+per line. Up to three rounds per piece of work. If a point survives two corrections, fix that point yourself and say
+so in your report to the user.
+
+## What stays with you
+
+Requirements, design decisions, anything touching secrets, credentials, deployment or data outside the project
+directory, git history (commits, pushes), and the final judgement on whether the work is done.
