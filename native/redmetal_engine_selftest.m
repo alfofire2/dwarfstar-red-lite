@@ -25,6 +25,7 @@
 #include "redlite_native_iq2_xxs.h"
 #include "redlite_native_quant_cpu.h"
 #include "redlite_native_iq3.h"
+#include "redlite_native_reference.h"
 #include "redlite_native_router_exec.h"
 #include "redlite_native_tables.h"
 #include "redmetal_topk.h"
@@ -60,6 +61,8 @@ static size_t st_row_bytes(uint32_t type, uint32_t cols) {
         case 13: return (size_t)cols / 256u * 176u;
         case 14: return (size_t)cols / 256u * 210u;
         case 16: return (size_t)cols / 256u * 66u;
+        case 17: return (size_t)cols / 256u * 74u;   /* dev86: IQ2_XS and IQ1_M beside the IQ3 family (ISTA-DASLab's Qwen4 files) */
+        case 29: return (size_t)cols / 256u * 56u;
         default: return rl_iq3_row_bytes(type, cols);   /* dev31: IQ3_XXS, IQ3_S, IQ2_S, IQ4_XS */
     }
 }
@@ -74,6 +77,11 @@ static void st_fill_row(uint32_t type, uint32_t cols, uint8_t *row) {
         if (type == 12u) { uint8_t *bp = row + (size_t)b * 144u; st_put_half(bp, 0.002f + 0.01f * fabsf(st_uniform())); st_put_half(bp + 2, 0.001f + 0.01f * fabsf(st_uniform())); }
         if (type == 14u) { uint8_t *bp = row + (size_t)b * 210u; st_put_half(bp + 208, 0.001f + 0.004f * fabsf(st_uniform())); }
         if (type == 16u) { uint8_t *bp = row + (size_t)b * 66u; st_put_half(bp, 0.01f + 0.05f * fabsf(st_uniform())); }
+        if (type == 17u) { uint8_t *bp = row + (size_t)b * 74u; st_put_half(bp, 0.01f + 0.05f * fabsf(st_uniform())); }
+        if (type == 29u) {   /* IQ1_M keeps its half scale in the top nibbles of four 16-bit words: 0x2400 = 2^-6 */
+            uint8_t *sc = row + (size_t)b * 56u + 48u;
+            sc[1] &= 0x0fu; sc[3] &= 0x0fu; sc[5] = (uint8_t)((sc[5] & 0x0fu) | 0x40u); sc[7] = (uint8_t)((sc[7] & 0x0fu) | 0x20u);
+        }
         if (type == 13u) { uint8_t *bp = row + (size_t)b * 176u; st_put_half(bp, 0.002f + 0.01f * fabsf(st_uniform())); st_put_half(bp + 2, 0.001f + 0.01f * fabsf(st_uniform())); }
         if (rl_iq3_supported(type)) { uint8_t *bp = row + (size_t)b * rl_iq3_block_bytes(type); st_put_half(bp, 0.002f + 0.01f * fabsf(st_uniform())); }
     }
@@ -296,12 +304,23 @@ static int st_attention(rl_metal_engine *m, uint32_t *cases, double *worst, char
 
 /* dev33 (development): effective bandwidth of the decode GEMV per weight type at the shapes of the two GGUFs.
  * 16 copies of each matrix (beyond the system cache), 256 dispatches per command buffer, best of 5 after a warm-up. */
+/* dev86: the CPU row dot of every routed-expert type: the group decoder, or for IQ2_XS / IQ1_M the dev10 reference */
+static int st_cpu_row_dot(uint32_t type, const uint8_t *row, const float *x, uint32_t cols, const rl_native_quant_tables *t, double *out) {
+    if (type != 17u && type != 29u) return rl_iq3_row_dot(type, row, x, cols, out);
+    char err[128];
+    return rl_native_quant_row_dot(row, st_row_bytes(type, cols), type, x, cols, type == 17u ? t->iq2_xs : t->iq1_m,
+                                   type == 17u ? RL_IQ2_XS_GRID_COUNT : RL_IQ1_M_GRID_COUNT, out, err, sizeof(err));
+}
+
 /* dev86: the routed-expert executor (redmetal_topk.m) on synthetic experts of every K-quant and IQ3 pairing the
  * supported files use, against the CPU decoder: out = sum_e w_e * down_e(silu(gate_e x) * up_e x). The experts are
  * written to a scratch file because the pool loads them by file offset. */
 static int st_experts(uint32_t *cases, double *worst, char *error, size_t cap) {
     enum { H = 512, F = 256, K = 3 };
-    static const uint32_t pairs[][2] = { {12u, 12u}, {12u, 13u}, {12u, 14u}, {13u, 13u}, {13u, 14u}, {14u, 14u}, {8u, 8u}, {18u, 21u}, {18u, 12u}, {21u, 23u}, {23u, 12u} };
+    static const uint32_t pairs[][2] = { {12u, 12u}, {12u, 13u}, {12u, 14u}, {13u, 13u}, {13u, 14u}, {14u, 14u}, {8u, 8u}, {18u, 21u}, {18u, 12u}, {21u, 23u}, {23u, 12u},
+        /* the gate/up and down pairs of ISTA-DASLab's GSQ-RCO IQ3_XXS and IQ3_S builds of Qwen4 */
+        {21u, 21u}, {22u, 21u}, {16u, 21u}, {22u, 22u}, {17u, 21u}, {22u, 18u}, {18u, 18u}, {29u, 16u}, {16u, 17u}, {17u, 22u},
+        {17u, 18u}, {21u, 22u}, {21u, 18u}, {29u, 21u}, {16u, 22u} };
     rl_native_quant_tables tables;
     if (!rl_native_quant_tables_init(&tables, error, cap)) return 0;
     char path[512];
@@ -342,12 +361,12 @@ static int st_experts(uint32_t *cases, double *worst, char *error, size_t cap) {
             float h[F];
             for (uint32_t r = 0; ok && r < F; ++r) {
                 double g = 0.0, u = 0.0;
-                ok = rl_iq3_row_dot(gt, b + (size_t)r * g_row, x, H, &g) && rl_iq3_row_dot(gt, b + g_bytes + (size_t)r * g_row, x, H, &u);
+                ok = st_cpu_row_dot(gt, b + (size_t)r * g_row, x, H, &tables, &g) && st_cpu_row_dot(gt, b + g_bytes + (size_t)r * g_row, x, H, &tables, &u);
                 h[r] = (float)(g / (1.0 + exp(-g)) * u);
             }
             for (uint32_t r = 0; ok && r < H; ++r) {
                 double d = 0.0;
-                ok = rl_iq3_row_dot(dt, b + 2u * g_bytes + (size_t)r * d_row, h, F, &d);
+                ok = st_cpu_row_dot(dt, b + 2u * g_bytes + (size_t)r * d_row, h, F, &tables, &d);
                 ref[r] += (double)w[e] * d;
             }
             if (!ok) snprintf(error, cap, "expert self-test: CPU decoder refused type %u or %u", gt, dt);
@@ -591,7 +610,7 @@ int rl_metal_kernel_selftest(char *report, size_t report_cap, char *error, size_
                 "rl_copy_f32           : OK\n"
                 "rl_route vs CPU router: %u cases OK (ids, weights, slots, ties, miss -> early-out flag)\n"
                 "decode attention      : %u lengths x 4 kernels OK vs double GQA (split-K + merge, single group; worst abs %.2e)\n"
-                "routed-expert executor: %u gate/down type pairs OK vs the CPU decoder (Q4_K, Q5_K, Q6_K, Q8_0, IQ3_XXS, IQ3_S, IQ4_XS; worst relative %.2e)",
+                "routed-expert executor: %u gate/down type pairs OK vs the CPU decoder (Q4_K, Q5_K, Q6_K, Q8_0, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS; worst relative %.2e)",
                 shapes, worst[0], worst[1], worst[2], worst[3], worst[4], worst[5], worst[6], worst[7], worst[8], route_cases, attn_cases, attn_worst,
                 expert_cases, expert_worst);
         }

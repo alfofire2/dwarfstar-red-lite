@@ -295,6 +295,8 @@ int rl_quant_row_dot(uint32_t ggml_type, const uint8_t *row, const float *x, uin
         case 30: for (uint32_t i = 0; i < ncols; ++i) acc += (double)bf16_to_f32(rd16(row + 2u * i)) * x[i]; *out = acc; return 1;
         case 14:
         case 16: {
+            /* dev86: IQ2_XXS without a caller's codebook (the Qwen4 reference): the expert decoder builds its own */
+            if (ggml_type == 16u && !iq2_xxs_grid) return rl_iq3_row_dot(ggml_type, row, x, ncols, out);
             /* Reuse the field-validated shared-expert reference for Q6_K / IQ2_XXS. */
             const size_t rb = rl_native_shared_row_bytes(ggml_type, ncols);
             if (!rb) return 0;

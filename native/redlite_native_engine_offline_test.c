@@ -263,6 +263,30 @@ int main(int argc, char **argv) {
         }
         printf("%s expert decoder   : OK (bit-identical to the dense %s dequantizer, 64 random blocks)\n", pass ? "Q6_K" : "Q5_K", pass ? "Q6_K" : "Q5_K");
     }
+    {   /* dev86: the IQ2_XXS expert decoder (ISTA-DASLab's Qwen4 files) equals the dense dequantizer bit for bit, and the
+         * row dot without a caller's codebook equals the one with it */
+        uint8_t grid[RL_IQ2_XXS_GRID_COUNT];
+        if (!rl_native_iq2_xxs_build_grid(grid, error, sizeof(error))) { fprintf(stderr, "IQ2_XXS grid: %s\n", error); return 1; }
+        float ref[256], v[8], x[256];
+        for (uint32_t i = 0; i < 256u; ++i) x[i] = (float)((int)(i * 37u % 101u) - 50) / 64.0f;
+        for (uint32_t trial = 0; trial < 64u; ++trial) {
+            uint8_t blk[66];
+            uint32_t st = 9001u + trial * 7919u;
+            for (uint32_t i = 0; i < 66u; ++i) { st = st * 1103515245u + 12345u; blk[i] = (uint8_t)(st >> 16); }
+            blk[0] = 0x00; blk[1] = 0x20;   /* finite block scale */
+            if (!rl_quant_dequant_row(16u, blk, 256u, grid, ref)) { fprintf(stderr, "dense IQ2_XXS dequant failed\n"); return 1; }
+            for (uint32_t g = 0; g < 32u; ++g) {
+                rl_iq3_group8(16u, blk, g, v);
+                if (memcmp(v, ref + 8u * g, sizeof(v)) != 0) { fprintf(stderr, "IQ2_XXS expert group %u differs from the dense dequantizer\n", g); return 1; }
+            }
+            double a = 0.0, b = 0.0;
+            if (!rl_quant_row_dot(16u, blk, x, 256u, NULL, &a) || !rl_iq3_row_dot(16u, blk, x, 256u, &b) || a != b) {
+                fprintf(stderr, "IQ2_XXS row dot without a codebook differs (%.9g vs %.9g)\n", a, b); return 1;
+            }
+        }
+        if (rl_iq3_block_bytes(16u) != 66u || !rl_iq3_group8_supported(16u) || rl_iq3_supported(16u)) { fprintf(stderr, "IQ2_XXS expert type not registered\n"); return 1; }
+        printf("IQ2_XXS expert decoder: OK (bit-identical to the dense IQ2_XXS dequantizer, 64 random blocks)\n");
+    }
     if (!synthetic_gguf_test(error, sizeof(error))) { fprintf(stderr, "synthetic GGUF test failed: %s\n", error); return 1; }
     printf("synthetic GGUF parse  : OK (token_type length mismatch rejected)\n");
     if (!sampler_selftest(error, sizeof(error))) { fprintf(stderr, "sampler selftest failed: %s\n", error); return 1; }

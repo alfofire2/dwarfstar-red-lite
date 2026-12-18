@@ -21,6 +21,7 @@ xcrun --sdk "${REDLITE_SDK:-macosx}" clang \
   "$ROOT/native/redmetal_ffn.m" \
   "$ROOT/native/redmetal_topk.m" \
   "$ROOT/native/redlite_native_iq3.c" \
+  "$ROOT/native/redlite_native_iq2_xxs.c" \
   -framework Foundation \
   -framework Metal \
   -o "$OUT/libredmetal.dylib"
