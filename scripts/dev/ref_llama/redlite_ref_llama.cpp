@@ -221,7 +221,22 @@ int main(int argc, char **argv) {
      * the GPU working set (kIOGPUCommandBufferCallbackErrorOutOfMemory); regress_m4.sh offloads part of it (dev51). */
     const char *ngl = getenv("REDLITE_REF_NGL");
     mp.n_gpu_layers = ngl ? atoi(ngl) : 999;
-    llama_model *model = llama_model_load_from_file(model_path, mp);
+    /* REDLITE_REF_SHARDS (dev86): further shards of the model, comma separated, in order (llama-server's --ple):
+     * a Qwen4 build whose second part, the n-gram table, is another build's file. */
+    llama_model *model = nullptr;
+    if (const char *shards = getenv("REDLITE_REF_SHARDS")) {
+        std::vector<std::string> parts{model_path};
+        for (std::string rest = shards; !rest.empty();) {
+            const size_t comma = rest.find(',');
+            parts.push_back(rest.substr(0, comma));
+            rest = comma == std::string::npos ? "" : rest.substr(comma + 1);
+        }
+        std::vector<const char *> paths;
+        for (const std::string &part : parts) paths.push_back(part.c_str());
+        model = llama_model_load_from_splits(paths.data(), paths.size(), mp);
+    } else {
+        model = llama_model_load_from_file(model_path, mp);
+    }
     if (!model) { fprintf(stderr, "model load failed\n"); return 1; }
     const llama_vocab *vocab = llama_model_get_vocab(model);
     const int n_vocab = llama_vocab_n_tokens(vocab);

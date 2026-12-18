@@ -370,6 +370,20 @@ def select_qwen4_model(models_dir: str | Path, ram_bytes: int) -> Path | None:
     return next((f for f in (qwen4_file(models_dir, q) for q in order) if f.is_file()), None)
 
 
+def qwen4_table(model: str | Path, models_dir: str | Path) -> Path | None:
+    """dev86: the file to pass as --ple, or None when llama.cpp finds the n-gram table by itself.
+
+    A Qwen4 GGUF is two parts: the layers, and one tensor of 160 M rows (the n-gram table, 11 to 41 GB by type).
+    Builds such as ISTA-DASLab's are worth downloading without their own table (BF16, 41 GB): any other build's
+    second part holds the same tensor. The smallest one in the Qwen4 folder is taken.
+    """
+    model = Path(model)
+    if "-00001-of-00002" not in model.name or model.with_name(model.name.replace("-00001-of-00002", "-00002-of-00002")).is_file():
+        return None
+    tables = [f for f in (Path(models_dir) / QWEN4_DIR).glob("*/*-00002-of-00002.gguf") if f.is_file()]
+    return min(tables, key=lambda f: f.stat().st_size) if tables else None
+
+
 def qwen4_context(model: str | Path) -> int:
     return next((c for q, c in QWEN4_CONTEXT.items() if q in Path(model).name), 32768)
 

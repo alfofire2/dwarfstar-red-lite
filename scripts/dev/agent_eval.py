@@ -348,6 +348,90 @@ def write_agent_dir(path: Path, port: int, model_id: str, context: int, temperat
                     "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}]}}}, indent=2))
 
 
+SUPERVISOR_PROMPT = """You are supervising a local coding model. The task below must be done in the current
+directory, and every change to a file must be made by the local model through `redlite delegate` as your
+instructions describe: you never create or edit a file yourself (no editor tools, no shell redirection, no sed -i).
+You plan, write the brief, review what the worker did (read the code, run the tests) and send corrections, at most
+three rounds. Finish with a short report of the result.
+
+The task:
+---
+{task}
+---"""
+
+
+def drive_delegate(prompts: list, work: Path, args) -> tuple:
+    """dev86: the task through `redlite delegate` (pi behind it, loop guard), optionally with its self-review."""
+    from redlite.worker import delegate, delegate_reviewed
+    kw = dict(port=args.port, context=args.context, thinking=args.thinking or "high", start_server=False, context_files=False)
+    t0 = time.monotonic()
+    report: dict = {}
+    for k, prompt in enumerate(prompts):
+        left = max(1.0, args.timeout - (time.monotonic() - t0))
+        session = f"eval-{os.getpid()}-{int(time.time())}" if len(prompts) > 1 and k == 0 else report.get("session") or None
+        if args.driver == "review" and k == len(prompts) - 1:
+            report = delegate_reviewed(prompt, work, rounds=args.review_rounds, timeout=left, session=session, **kw)
+        else:
+            report = delegate(prompt, work, timeout=left, session=session, **kw)
+        if not report.get("ok"):
+            break
+    rc = 0 if report.get("ok") else -1 if report.get("stopped") == "timeout" else report.get("exit") or 1
+    events = {k: report.get(k, 0) for k in ("turns", "tool_calls", "tool_errors", "thinking_chars", "text_chars", "max_repeat",
+                                            "pi_output_tokens", "pi_input_tokens", "pi_cached_tokens")}
+    events["stopped"] = report.get("stopped", "")
+    if "reviews" in report:
+        events["reviews"] = [{"lgtm": r["verdict"].strip().upper().startswith("LGTM"), "wall_s": r["wall_s"],
+                              "changed": r["changed"]} for r in report["reviews"]]
+    return report.get("final") or "", rc, report.get("error") or report.get("stopped") or "", events
+
+
+def drive_claude(prompts: list, work: Path, args) -> tuple:
+    """dev86: Claude Code headless as the supervisor (the redlite-worker skill as its instructions): it plans and
+    reviews, the local model writes through `redlite delegate`. Edit and Write are withheld; the transcript keeps
+    every shell command so a run where the supervisor wrote code itself can be found."""
+    skill = (ROOT / "integrations" / "claude-code" / "redlite-worker" / "SKILL.md").read_text().split("---", 2)[2]
+    env = {**os.environ, "REDLITE_PORT": str(args.port), "PATH": f"{ROOT / 'bin'}:{os.environ['PATH']}"}
+    task = "\n\nThen, in the same directory:\n\n".join(prompts)
+    cmd = ["claude", "-p", SUPERVISOR_PROMPT.format(task=task), "--model", args.supervisor_model,
+           "--append-system-prompt", skill, "--tools", "Bash,Read,Grep,Glob", "--allowedTools", "Bash", "Read", "Grep", "Glob",
+           "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
+           "--no-session-persistence", "--output-format", "stream-json", "--verbose"]
+    try:
+        out = subprocess.run(cmd, cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=args.timeout)
+        text, rc, err = out.stdout, out.returncode, out.stderr
+    except subprocess.TimeoutExpired as e:
+        text = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        rc, err = -1, "timeout"
+    if args.keep:
+        Path(args.keep).mkdir(parents=True, exist_ok=True)
+        (Path(args.keep) / f"claude.{int(time.time() * 1000)}.jsonl").write_text(text)
+    answer, events = "", {"delegations": 0, "supervisor_shell": 0, "supervisor_writes": []}
+    for line in text.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if ev.get("type") == "assistant":
+            for part in ev.get("message", {}).get("content", []):
+                if part.get("type") == "tool_use" and part.get("name") == "Bash":
+                    c = str(part.get("input", {}).get("command", ""))
+                    events["supervisor_shell"] += 1
+                    if "redlite delegate" in c:
+                        events["delegations"] += 1
+                    elif re.search(r"(^|[^<>0-9])>{1,2}\s*[\w./~-]|\bsed\s+-i|\btee\b|\bpatch\b|open\([^)]*['\"]w", c):
+                        events["supervisor_writes"].append(c[:200])
+        elif ev.get("type") == "result":
+            answer = ev.get("result") or ""
+            u = ev.get("usage") or {}
+            events.update({"supervisor_turns": ev.get("num_turns", 0), "supervisor_cost_usd": round(ev.get("total_cost_usd") or 0.0, 4),
+                           "supervisor_input_tokens": u.get("input_tokens", 0) + u.get("cache_creation_input_tokens", 0),
+                           "supervisor_cached_tokens": u.get("cache_read_input_tokens", 0),
+                           "supervisor_output_tokens": u.get("output_tokens", 0)})
+            if ev.get("is_error"):
+                rc = rc or 1
+    return answer, rc, err, events
+
+
 def run_task(task: dict, args) -> dict:
     with tempfile.TemporaryDirectory() as d:
         work = Path(d)
@@ -372,6 +456,10 @@ def run_task(task: dict, args) -> dict:
         answer, rc, err = "", 0, ""
         prompts = task.get("prompts") or [task["prompt"]]
         session = ["--no-session"] if len(prompts) == 1 else ["--session-dir", str(work / ".pi-sessions"), "--session-id", "eval"]
+        driven = None
+        if args.driver != "pi":
+            answer, rc, err, driven = (drive_claude if args.driver == "claude" else drive_delegate)(prompts, work, args)
+            prompts = []
         for k, prompt in enumerate(prompts):   # several prompts: one pi session, continued
             try:
                 extra = ["--append-system-prompt", args.append_system] if args.append_system else []
@@ -392,8 +480,8 @@ def run_task(task: dict, args) -> dict:
                 break
         wall = time.monotonic() - t0
         m1 = read_metrics(args.port)
-        events = None
-        if args.qwen4:
+        events = driven
+        if args.qwen4 and driven is None:
             if args.keep:
                 Path(args.keep).mkdir(parents=True, exist_ok=True)
                 (Path(args.keep) / f"{task['id']}.{int(time.time())}.jsonl").write_text(answer)
@@ -468,8 +556,17 @@ def main() -> int:
     ap.add_argument("--thinking", help="dev86: pi's --thinking level (Qwen4: off, low, high, xhigh)")
     ap.add_argument("--keep", help="dev86: with --qwen4, keep every run's pi event stream in this directory")
     ap.add_argument("--runs", type=int, default=1, help="dev86: repeat every task this many times (sampling moves the result)")
+    ap.add_argument("--driver", choices=["pi", "delegate", "review", "claude"], default="pi",
+                    help="dev86: who does the task. pi: the model alone through pi (default). delegate: `redlite delegate` "
+                    "(the same, with its loop guard). review: delegate, then the model reviews its own work in a second "
+                    "conversation and fixes what the review found. claude: Claude Code headless plans and reviews, the "
+                    "model writes through `redlite delegate` (uses the Claude account of this machine)")
+    ap.add_argument("--review-rounds", type=int, default=1, help="dev86: reviews at most with --driver review")
+    ap.add_argument("--supervisor-model", default="sonnet", help="dev86: the model of --driver claude")
     ap.add_argument("--json", help="write the results here")
     args = ap.parse_args()
+    if args.driver != "pi" and not args.qwen4:
+        ap.error("--driver delegate, review and claude need --qwen4")
     tmp = None
     if args.qwen4 and args.model_id == ap.get_default("model_id"):
         args.model_id = "qwen4-35b-a3b"

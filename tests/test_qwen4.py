@@ -8,7 +8,7 @@ from redlite import runner
 from redlite.cli import pi_provider_qwen4
 from redlite.hardware import GIB
 from redlite.model_catalog import resolve_variant
-from redlite.planner import qwen4_context, qwen4_file, select_qwen4_model
+from redlite.planner import qwen4_context, qwen4_file, qwen4_table, select_qwen4_model
 
 
 class Qwen4Tests(unittest.TestCase):
@@ -34,6 +34,26 @@ class Qwen4Tests(unittest.TestCase):
         self.assertEqual(qwen4_context("x/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"), 262144)
         self.assertEqual(qwen4_context("x/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf"), 131072)
         self.assertEqual(qwen4_context("other.gguf"), 32768)
+
+    def test_a_build_without_its_table_borrows_the_smallest_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            own = qwen4_file(d, "UD-Q4_K_XL")
+            own.parent.mkdir(parents=True)
+            own.write_bytes(b"x")
+            other = Path(d) / "qwen4" / "ISTA-IQ3_S" / "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf"
+            other.parent.mkdir(parents=True)
+            other.write_bytes(b"x")
+            self.assertIsNone(qwen4_table(other, d))             # nothing to borrow yet
+            big = Path(d) / "qwen4" / "UD-Q6_K_XL" / "Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf"
+            big.parent.mkdir(parents=True)
+            big.write_bytes(b"xxxx")
+            part2 = own.with_name(own.name.replace("00001-of", "00002-of"))
+            part2.write_bytes(b"xx")
+            self.assertEqual(qwen4_table(other, d), part2)       # the smaller of the two tables
+            self.assertIsNone(qwen4_table(own, d))               # its own second part is next to it
+            self.assertIsNone(qwen4_table(Path(d) / "single.gguf", d))
+        with mock.patch.object(runner, "_first_existing", return_value=Path("/x/llama-server")):
+            self.assertIn("--ple t.gguf", " ".join(runner.qwen4_server_cmd("m.gguf", "127.0.0.1", 8080, 4096, ple="t.gguf")))
 
     def test_server_command(self):
         with mock.patch.object(runner, "_first_existing", return_value=Path("/x/llama-server")):

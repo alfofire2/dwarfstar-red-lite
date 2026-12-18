@@ -13,7 +13,7 @@ from . import __version__
 from .hardware import GIB, _sysctl, detect, gpu_wired_limit_mib
 from .model_catalog import VARIANTS, resolve_variant
 from .planner import (QWEN4_DIR, QWEN4_MTP_FILE, native_defaults, native_mtp_max_context, native_plan_context, plan_for,
-                      qwen4_context, select_coder_model, select_native_model, select_qwen4_model)
+                      qwen4_context, qwen4_table, select_coder_model, select_native_model, select_qwen4_model)
 from .runner import (QWEN4_MODEL_ID, ROOT, engine_status, qwen4_server_cmd, run_bench, run_completion, run_native_chat,
                      run_native_server, run_qwen4_server, run_server)
 from .telemetry import snapshot
@@ -573,6 +573,10 @@ def _serve_qwen4(args) -> int:
         _die(f"No Qwen4 model found in {NATIVE_MODELS_DIR / QWEN4_DIR}. Download one: redlite download qwen4 "
              "(48 GiB) or qwen4-24gb, and redlite download qwen4-mtp")
     context = args.context or qwen4_context(model)
+    ple = qwen4_table(model, NATIVE_MODELS_DIR)
+    if ple is None and "-00001-of-00002" in model.name and not model.with_name(model.name.replace("-00001-of-00002", "-00002-of-00002")).is_file():
+        _die(f"{model.name} has no second part (the n-gram table) next to it, and no other Qwen4 build in "
+             f"{NATIVE_MODELS_DIR / QWEN4_DIR} has one to lend. Download a build with its table: redlite download qwen4")
     mtp = NATIVE_MODELS_DIR / QWEN4_DIR / QWEN4_MTP_FILE
     mtp = str(mtp) if mtp.is_file() and not args.no_mtp else None
     if mtp and "UD-Q6_K_XL" in model.name and context > 131072 and hw.ram_bytes / GIB < 60:
@@ -584,7 +588,8 @@ def _serve_qwen4(args) -> int:
     if hw.ram_bytes / GIB < 40:
         print("[redlite] note: Qwen4 is measured on a 48 GiB Mac only; on this Mac start with a short context")
     try:
-        return run_qwen4_server(qwen4_server_cmd(str(model), args.host, args.port, context, mtp, args.extra), args.dry_run)
+        return run_qwen4_server(qwen4_server_cmd(str(model), args.host, args.port, context, mtp, args.extra,
+                                                 str(ple) if ple else None), args.dry_run)
     except FileNotFoundError:
         _die("llama.cpp for Qwen4 not built. Run: scripts/bootstrap_qwen4.sh")
 
