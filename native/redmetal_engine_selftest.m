@@ -308,8 +308,10 @@ static int st_attention(rl_metal_engine *m, uint32_t *cases, double *worst, char
 static int st_cpu_row_dot(uint32_t type, const uint8_t *row, const float *x, uint32_t cols, const rl_native_quant_tables *t, double *out) {
     if (type != 17u && type != 29u) return rl_iq3_row_dot(type, row, x, cols, out);
     char err[128];
-    return rl_native_quant_row_dot(row, st_row_bytes(type, cols), type, x, cols, type == 17u ? t->iq2_xs : t->iq1_m,
-                                   type == 17u ? RL_IQ2_XS_GRID_COUNT : RL_IQ1_M_GRID_COUNT, out, err, sizeof(err));
+    double q = 0.0;   /* rl_quant_row_dot (the Qwen4 CPU reference) must agree with the dev10 reference on the same row */
+    if (!rl_native_quant_row_dot(row, st_row_bytes(type, cols), type, x, cols, type == 17u ? t->iq2_xs : t->iq1_m,
+                                 type == 17u ? RL_IQ2_XS_GRID_COUNT : RL_IQ1_M_GRID_COUNT, out, err, sizeof(err))) return 0;
+    return rl_quant_row_dot(type, row, x, cols, NULL, &q) && fabs(q - *out) <= 1e-5 * (fabs(*out) + 1e-3);
 }
 
 /* dev86: the routed-expert executor (redmetal_topk.m) on synthetic experts of every K-quant and IQ3 pairing the

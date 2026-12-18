@@ -2,8 +2,10 @@
 #include "redlite_native_iq2_xxs.h"
 #include "redlite_native_iq3.h"
 #include "redlite_native_shared_exec.h"
+#include "redlite_native_tables.h"
 
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -169,6 +171,43 @@ static void dequant_q6_k(const uint8_t *row, uint32_t ncols, float *out) {
     }
 }
 
+/* dev86: IQ2_XS and IQ1_M (routed experts of ISTA-DASLab's Qwen4 builds), one 256-value block in the arithmetic of
+ * ggml's dequantize_row_iq2_xs / dequantize_row_iq1_m; the codebooks are those of redlite_native_tables.c */
+static rl_native_quant_tables g_legacy;
+static int g_legacy_ok;
+static pthread_once_t g_legacy_once = PTHREAD_ONCE_INIT;
+static void legacy_build(void) { char err[128]; g_legacy_ok = rl_native_quant_tables_init(&g_legacy, err, sizeof(err)); }
+
+static int legacy_block(uint32_t type, const uint8_t *bp, float *y) {
+    pthread_once(&g_legacy_once, legacy_build);
+    if (!g_legacy_ok) return 0;
+    if (type == 17u) {
+        const float d = rl_quant_f16_to_f32(rd16(bp));
+        const uint8_t *scales = bp + 66u;
+        for (uint32_t g = 0; g < 32u; ++g) {   /* group g: 8 values, one 9-bit index and 7 sign bits */
+            const uint32_t half = g >> 1;      /* 16 values share a 4-bit scale */
+            const float db = d * (0.5f + (float)((scales[half >> 1] >> (4u * (half & 1u))) & 15u)) * 0.25f;
+            const uint32_t q = rd16(bp + 2u + 2u * g), s7 = q >> 9;
+            const uint32_t s8 = s7 | (((uint32_t)__builtin_popcount(s7) & 1u) << 7);
+            const int8_t *gv = g_legacy.iq2_xs + (size_t)(q & 511u) * 8u;
+            for (uint32_t j = 0; j < 8u; ++j) y[g * 8u + j] = db * (float)gv[j] * ((s8 & (1u << j)) ? -1.0f : 1.0f);
+        }
+        return 1;
+    }
+    const uint8_t *qs = bp, *qh = bp + 32u;
+    uint16_t sc[4];
+    for (uint32_t i = 0; i < 4u; ++i) sc[i] = rd16(bp + 48u + 2u * i);
+    const float d = rl_quant_f16_to_f32((uint16_t)((sc[0] >> 12) | ((sc[1] >> 8) & 0x00f0u) | ((sc[2] >> 4) & 0x0f00u) | (sc[3] & 0xf000u)));
+    for (uint32_t g = 0; g < 32u; ++g) {
+        const uint32_t nibble = (qh[g >> 1] >> (4u * (g & 1u))) & 15u, si = g >> 1;
+        const float dl = d * (float)(2u * ((sc[si >> 2] >> (3u * (si & 3u))) & 7u) + 1u);
+        const float delta = (nibble & 8u) ? -0.125f : 0.125f;
+        const int8_t *gv = g_legacy.iq1_m + (size_t)((uint32_t)qs[g] | ((nibble & 7u) << 8)) * 8u;
+        for (uint32_t j = 0; j < 8u; ++j) y[g * 8u + j] = dl * ((float)gv[j] + delta);
+    }
+    return 1;
+}
+
 int rl_quant_dequant_row(uint32_t ggml_type, const uint8_t *row, uint32_t ncols,
                          const uint8_t *iq2_xxs_grid, float *out) {
     if (!row || !out || !ncols) return 0;
@@ -182,6 +221,13 @@ int rl_quant_dequant_row(uint32_t ggml_type, const uint8_t *row, uint32_t ncols,
         case 14: if (ncols % QK_K) return 0; dequant_q6_k(row, ncols, out); return 1;
         case 20: if (ncols % 32u) return 0; dequant_iq4_nl(row, ncols, out); return 1;                          /* dev86 */
         case 30: for (uint32_t i = 0; i < ncols; ++i) out[i] = bf16_to_f32(rd16(row + 2u * i)); return 1;   /* dev86 */
+        case 17:
+        case 29: {   /* dev86 */
+            const size_t bb = ggml_type == 17u ? 74u : 56u;
+            if (ncols % QK_K) return 0;
+            for (uint32_t ib = 0; ib < ncols / QK_K; ++ib) if (!legacy_block(ggml_type, row + (size_t)ib * bb, out + (size_t)ib * QK_K)) return 0;
+            return 1;
+        }
         case 16: {
             /* Dequantize by probing the validated IQ2_XXS dot with unit vectors is too slow;
              * decode directly following the pinned reference. */
@@ -293,6 +339,17 @@ int rl_quant_row_dot(uint32_t ggml_type, const uint8_t *row, const float *x, uin
             *out = acc; return 1;
         }
         case 30: for (uint32_t i = 0; i < ncols; ++i) acc += (double)bf16_to_f32(rd16(row + 2u * i)) * x[i]; *out = acc; return 1;
+        case 17:
+        case 29: {   /* dev86: the dequantized float weights, summed in double */
+            const size_t bb = ggml_type == 17u ? 74u : 56u;
+            float w[QK_K];
+            if (ncols % QK_K) return 0;
+            for (uint32_t ib = 0; ib < ncols / QK_K; ++ib) {
+                if (!legacy_block(ggml_type, row + (size_t)ib * bb, w)) return 0;
+                for (uint32_t j = 0; j < QK_K; ++j) acc += (double)w[j] * x[ib * QK_K + j];
+            }
+            *out = acc; return 1;
+        }
         case 14:
         case 16: {
             /* dev86: IQ2_XXS without a caller's codebook (the Qwen4 reference): the expert decoder builds its own */

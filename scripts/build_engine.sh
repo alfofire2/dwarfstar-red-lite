@@ -7,7 +7,7 @@ mkdir -p "$OUT"
 
 CC_BIN="${CC:-cc}"
 VERSION_FLAG=(-DREDLITE_VERSION="\"$(cat "$ROOT/VERSION")\"")   # dev51: printed by --help / --version
-FLAGS=(-O2 -std=c11 -D_FILE_OFFSET_BITS=64 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Wpedantic -I"$ROOT/native")
+FLAGS=(-O2 -std=c11 -D_FILE_OFFSET_BITS=64 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Wpedantic -Wno-overlength-strings -I"$ROOT/native")
 OFFLINE=(
   "$ROOT/native/redlite_native_engine_offline_test.c"
   "$ROOT/native/redlite_native_gguf_dir.c"
@@ -15,6 +15,7 @@ OFFLINE=(
   "$ROOT/native/redlite_native_iq3.c"
   "$ROOT/native/redlite_native_shared_exec.c"
   "$ROOT/native/redlite_native_iq2_xxs.c"
+  "$ROOT/native/redlite_native_tables.c"
   "$ROOT/native/redlite_native_sampler.c"
 )
 ENGINE=(
@@ -71,7 +72,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     -o "$OUT/redlite-generate"
   "$OUT/redlite-generate" --help >/dev/null
 else
-  "$CC_BIN" "${FLAGS[@]}" -march=native "${OFFLINE[@]}" -lm -o "$OUT/redlite-engine-offline-test"
+  "$CC_BIN" "${FLAGS[@]}" -march=native "${OFFLINE[@]}" -lm -lpthread -o "$OUT/redlite-engine-offline-test"
 fi
 
 "$OUT/redlite-engine-offline-test"

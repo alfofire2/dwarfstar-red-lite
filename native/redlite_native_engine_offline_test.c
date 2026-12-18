@@ -287,6 +287,30 @@ int main(int argc, char **argv) {
         if (rl_iq3_block_bytes(16u) != 66u || !rl_iq3_group8_supported(16u) || rl_iq3_supported(16u)) { fprintf(stderr, "IQ2_XXS expert type not registered\n"); return 1; }
         printf("IQ2_XXS expert decoder: OK (bit-identical to the dense IQ2_XXS dequantizer, 64 random blocks)\n");
     }
+    {   /* dev86: IQ2_XS and IQ1_M rows in the CPU reference, known blocks.
+         * IQ2_XS: d = 1, index 0 (eight magnitudes 8), scale 0 -> 0.125 * 8 = 1; scale nibble 3 and sign field 1 -> -7, 7...
+         * IQ1_M: d = 1 (nibbles 0x3c00 spread over the scale words), index 0 (eight -1), delta +1/8, scale 0 -> -0.875 */
+        uint8_t xs[74] = {0}, m[56] = {0};
+        float v[256];
+        float x[256];
+        for (uint32_t i = 0; i < 256u; ++i) x[i] = 1.0f;
+        double dot = 0.0;
+        xs[1] = 0x3c;
+        int ok = rl_quant_dequant_row(17u, xs, 256u, NULL, v);
+        for (uint32_t i = 0; ok && i < 256u; ++i) ok = v[i] == 1.0f;
+        xs[66] = 0x03; xs[3] = 0x02;   /* first 16 values: scale 3; group 0: sign field 1 -> bit 0 and (odd parity) bit 7 */
+        ok = ok && rl_quant_dequant_row(17u, xs, 256u, NULL, v) && v[0] == -7.0f && v[1] == 7.0f && v[7] == -7.0f && v[8] == 7.0f && v[16] == 1.0f;
+        ok = ok && rl_quant_row_dot(17u, xs, x, 256u, NULL, &dot) && dot == 240.0 + 16.0 * 7.0 - 4.0 * 7.0;
+        if (!ok) { fprintf(stderr, "IQ2_XS CPU row decode wrong (%g %g %g, dot %g)\n", (double)v[0], (double)v[1], (double)v[16], dot); return 1; }
+        m[53] = 0xc0; m[55] = 0x30;
+        ok = rl_quant_dequant_row(29u, m, 256u, NULL, v);
+        for (uint32_t i = 0; ok && i < 256u; ++i) ok = v[i] == -0.875f;
+        m[32] = 0x08; m[48] = 0x01;    /* group 0: delta -1/8; groups 0 and 1: scale 1 -> 3 * (-1 - 0.125), 3 * (-1 + 0.125) */
+        ok = ok && rl_quant_dequant_row(29u, m, 256u, NULL, v) && v[0] == -3.375f && v[8] == -2.625f && v[16] == -0.875f;
+        ok = ok && rl_quant_row_dot(29u, m, x, 256u, NULL, &dot) && dot == 8.0 * -3.375 + 8.0 * -2.625 + 240.0 * -0.875;
+        if (!ok) { fprintf(stderr, "IQ1_M CPU row decode wrong (%g %g %g, dot %g)\n", (double)v[0], (double)v[8], (double)v[16], dot); return 1; }
+        printf("IQ2_XS / IQ1_M rows   : OK (known blocks, dequantized row and row dot)\n");
+    }
     if (!synthetic_gguf_test(error, sizeof(error))) { fprintf(stderr, "synthetic GGUF test failed: %s\n", error); return 1; }
     printf("synthetic GGUF parse  : OK (token_type length mismatch rejected)\n");
     if (!sampler_selftest(error, sizeof(error))) { fprintf(stderr, "sampler selftest failed: %s\n", error); return 1; }

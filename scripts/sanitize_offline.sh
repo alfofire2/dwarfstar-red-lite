@@ -21,12 +21,12 @@ FLAGS=(-O1 -g -std=c11 -D_FILE_OFFSET_BITS=64 -D_POSIX_C_SOURCE=200809L
 
 build() {
   local name="$1"; shift
-  "${CC_CMD[@]}" "${FLAGS[@]}" "$@" -lm -o "$OUT/$name"
+  "${CC_CMD[@]}" "${FLAGS[@]}" "$@" -lm -lpthread -o "$OUT/$name"
 }
 
 NATIVE_MAIN=("$N/redlite_native_main.c" "$N/redlite_native_gguf.c" "$N/redlite_native_cache.c"
   "$N/redlite_native_model.c" "$N/redlite_native_tables.c" "$N/redlite_native_reference.c" "$N/redlite_native_iq3.c"
-  "$N/redlite_native_router.c")
+  "$N/redlite_native_iq2_xxs.c" "$N/redlite_native_router.c")
 if [[ "$(uname -s)" == "Darwin" ]]; then
   # the macOS redlite-native also carries the Metal top-k path (as in build_native.sh)
   "${CC_CMD[@]}" "${FLAGS[@]}" -Wno-gnu-conditional-omitted-operand -Wno-nullability-extension \
@@ -47,13 +47,13 @@ build redlite-shared-exec-offline-test \
 build redlite-engine-offline-test \
   "$N/redlite_native_engine_offline_test.c" "$N/redlite_native_gguf_dir.c" \
   "$N/redlite_native_quant_cpu.c" "$N/redlite_native_iq3.c" "$N/redlite_native_shared_exec.c" \
-  "$N/redlite_native_iq2_xxs.c" "$N/redlite_native_sampler.c"
+  "$N/redlite_native_iq2_xxs.c" "$N/redlite_native_tables.c" "$N/redlite_native_sampler.c"
 build redlite-server-fake \
   "$N/redlite_native_server.c" "$N/redlite_native_server_fake.c" -pthread
 build redlite-sampler-dist \
   "$N/redlite_native_sampler_dist_cli.c" "$N/redlite_native_sampler.c"
 QWEN4=("$N/redlite_native_qwen4.c" "$N/redlite_native_gguf_dir.c" "$N/redlite_native_quant_cpu.c" "$N/redlite_native_iq3.c"
-  "$N/redlite_native_shared_exec.c" "$N/redlite_native_iq2_xxs.c")
+  "$N/redlite_native_shared_exec.c" "$N/redlite_native_iq2_xxs.c" "$N/redlite_native_tables.c")
 build redlite-qwen4 "$N/redlite_native_qwen4_cli.c" "${QWEN4[@]}" -pthread   # dev86
 build redlite-qwen4-offline-test "$N/redlite_native_qwen4_offline_test.c" "${QWEN4[@]}" -pthread
 build redlite-gguf-fuzz \
