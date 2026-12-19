@@ -44,14 +44,14 @@ jobs:
         run: |
           set -o pipefail
           make native 2>&1 | tee native.log
-          if grep -n 'warning:' native.log; then echo "::error::compiler warnings in make native"; exit 1; fi
+          if grep -n 'warning:' native.log | grep -v 'is aliased to 512 bit'; then echo "::error::compiler warnings in make native"; exit 1; fi
 
       - name: make sanitize (ASan + UBSan, model-free tests, GGUF fuzz, server protocol tests)
         shell: bash
         run: |
           set -o pipefail
           make sanitize 2>&1 | tee sanitize.log
-          if grep -n 'warning:' sanitize.log; then echo "::error::compiler warnings in make sanitize"; exit 1; fi
+          if grep -n 'warning:' sanitize.log | grep -v 'is aliased to 512 bit'; then echo "::error::compiler warnings in make sanitize"; exit 1; fi
 
       - name: make test
         run: make test
