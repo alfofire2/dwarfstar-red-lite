@@ -269,5 +269,27 @@
    ],
    "kept": false
   }
+ },
+ "final_checks_2ae7f65": {
+  "ISTA-IQ3_S_cache_17408_long": "all OK; metal_long_2545: OK (2551 tokens, argmax mismatches 0, worst logit abs 1.154e-04, worst layer rel 1.10e-04, router near-ties 1, expert set mismatches 0, block near-ties 3, block set mismatches 0)",
+  "UD-Q4_K_XL_cache_4096": {
+   "decode_24": [
+    1.6e-06,
+    1.109e-05
+   ],
+   "prefill_16_then_4": [
+    3.26e-06,
+    4.065e-05
+   ],
+   "prefill_5_then_4": [
+    1.93e-06,
+    1.335e-05
+   ],
+   "prefill_512_then_8": [
+    3.59e-06,
+    3.524e-05
+   ],
+   "greedy_chat": "same text as the CPU reference"
+  }
  }
 }

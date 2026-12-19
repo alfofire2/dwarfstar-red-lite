@@ -216,6 +216,12 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
         third pair fell in a charger swap and is not counted): no gain beyond run-to-run noise. Reverted
         (`docs/WHAT_DID_NOT_WORK.md`).
 
+     Checks on the kept code (2ae7f65): `qwen4_metal_check.sh --long` on ISTA IQ3_S with a 17408 MiB cache
+     (GPU-routed): the four short runs, the 600-id run and `OK (2551 tokens, argmax mismatches 0, worst logit abs
+     1.154e-04, worst layer rel 1.10e-04, router near-ties 1, expert set mismatches 0, block near-ties 3, block set
+     mismatches 0)`, chat answer identical; `qwen4_metal_check.sh` on UD-Q4_K_XL with 4096 MiB (CPU router): the four
+     runs OK (worst layer 3.59e-06, logits 4.065e-05, every mismatch count 0), chat answer identical.
+
      After attempt 2 the step is GPU-bound: 15.1 of 15.7 ms. **Next step, not started:** the kernels themselves.
      The Gated DeltaNet is the largest stage left (2.19 + 2.02 ms); its recurrence runs one thread per state row,
      where the engine's decode has dev74's `dn_state_sg` (a SIMD group per row, 128-wide states). Then the Q8_0 and
