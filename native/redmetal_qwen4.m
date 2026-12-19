@@ -41,6 +41,7 @@
 #include "redlite_native_metal.h"
 #include "redlite_native_model.h"
 #include "redlite_native_quant_cpu.h"
+#include "redmetal_topk.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -582,6 +583,13 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
         if (!g->map.all_slice_safe) { snprintf(error, cap, "the routed expert tensors cannot be sliced per expert"); goto fail; }   /* the rest: rl_qwen4_metal_check */
         g->experts = rl_native_metal_create(m->gguf.path, &g->map, (uint64_t)(cache_mib ? cache_mib : 4096u) * 1024ull * 1024ull, 64u, error, cap);
         if (!g->experts) goto fail;
+        /* the batched expert encoder makes no slab resident when a plan spans more than three: on macOS 15+ it counts
+         * on the pool's residency set being attached to the queue (as redmetal_engine.m does). Without it the second
+         * prefill chunk read experts from a new slab as zeros (dev86, docs/WHAT_DID_NOT_WORK.md). */
+        if (@available(macOS 15.0, *)) {
+            id<MTLResidencySet> rs = (__bridge id<MTLResidencySet>)redmetal_topk_pool_slab_residency_set(rl_native_metal_pool_handle(g->experts));
+            if (rs) [e->queue addResidencySet:rs];
+        }
         rl_qwen4_metal_reset(m);
         return 1;
     fail:
