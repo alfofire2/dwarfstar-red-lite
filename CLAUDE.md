@@ -46,6 +46,7 @@ bash scripts/build_qwen4.sh     # dev86: redlite-qwen4 (Qwen4 CPU reference: aud
 scripts/dev/qwen4_parity.sh MODEL [--long]   # dev86: redlite-qwen4 vs llama.cpp at the Qwen4 pin (oracle: REDLITE_LLAMA_DIR=.deps/llama.cpp-qwen4 REDLITE_REF_NAME=redlite-ref-llama-qwen4 bash scripts/dev/build_ref_llama.sh)
 bash scripts/build_qwen4_metal.sh   # dev86: redlite-qwen4-metal-test (Qwen4 Metal decode vs the CPU reference on a synthetic GGUF; model-free, in make native)
 .deps/redmetal/redlite-qwen4 metal-parity MODEL --tokens IDS [--cache-mib N] [--max-tokens N]   # dev86: Qwen4 Metal decode vs the CPU reference on a real model (not run yet)
+scripts/dev/qwen4_metal_check.sh MODEL   # dev86: Qwen4 Metal decode and batched prefill vs the CPU reference on a real model, plus one greedy chat answer (not run yet; REDLITE_QWEN4_PLE, REDLITE_QWEN4_CACHE_MIB)
 .deps/redmetal/redlite-qwen4 tokenize MODEL --text "..." | --file F [--no-special] [--chat]   # dev86: native Qwen4 tokenizer, ids as the oracle prints them
 .deps/redmetal/redlite-qwen4 generate MODEL --prompt "..." [--chat] [--metal] [--max-tokens N]   # dev86: greedy text on the CPU reference (--metal: the Metal decode, not run on a real model yet)
 scripts/dev/qwen4_tokenizer_check.sh MODEL   # dev86: native tokenizer vs llama.cpp at the Qwen4 pin, 71 lines in three modes (REDLITE_QWEN4_PLE=FILE for a build without its part 2)

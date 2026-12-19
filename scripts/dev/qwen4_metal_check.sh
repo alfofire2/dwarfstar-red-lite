@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# dev86: the Qwen4 Metal decode and batched prefill (redmetal_qwen4.m) against the CPU reference, on a real model file.
+#   scripts/dev/qwen4_metal_check.sh MODEL      (REDLITE_QWEN4_PLE=FILE: the n-gram table, when part 2 is not on disk;
+#                                                REDLITE_QWEN4_CACHE_MIB=N: the expert cache, default 4096)
+# Three parity runs (token by token, prefill in chunks of 16, one chunk of 512 then 8 decoded tokens) and one chat
+# answer written twice, by the CPU reference and by Metal: the text must be the same.
+# These are Red Lite's own Metal kernels on a real model. On the M4 Max under macOS 27.0.1 such runs have panicked the
+# GPU driver (IOGPUFamily): run it with no other GPU work and nothing unsaved.
+# Needs: bash scripts/build_qwen4.sh
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+MODEL="${1:?usage: qwen4_metal_check.sh MODEL}"
+BIN="$ROOT/.deps/redmetal/redlite-qwen4"
+OUT="$ROOT/.deps/regress-qwen4"
+CACHE="${REDLITE_QWEN4_CACHE_MIB:-4096}"
+THREADS="${REDLITE_QWEN4_THREADS:-12}"
+DOC="$(cut -d, -f1-24 "$ROOT/tests/fixtures/qwen4_parity_ids.txt")"
+CHAT="$(cat "$ROOT/tests/fixtures/qwen4_parity_chat_ids.txt")"
+PROMPT="Name the three primary colors of light, one per line."
+mkdir -p "$OUT"
+PLE=()
+if [[ -n "${REDLITE_QWEN4_PLE:-}" ]]; then PLE=(--ple "$REDLITE_QWEN4_PLE"); fi
+fail=0
+
+parity() {   # name, ids, extra arguments
+  local name="$1" ids="$2"; shift 2
+  "$BIN" metal-parity "$MODEL" --tokens "$ids" --cache-mib "$CACHE" --threads "$THREADS" ${PLE[@]+"${PLE[@]}"} "$@" > "$OUT/$name.log" 2>&1
+  local rc=$? line
+  line="$(grep '^metal-parity:' "$OUT/$name.log" | tail -1)"
+  echo "qwen4.$name: ${line:-no result (exit $rc): $(tail -1 "$OUT/$name.log")}"
+  grep -E '^(ms per token|expert cache)' "$OUT/$name.log" | sed 's/^/  /'
+  [[ $rc -eq 0 && "$line" == "metal-parity: OK"* ]] || fail=1
+}
+
+parity metal_decode_24 "$DOC"
+parity metal_prefill_16 "$CHAT" --batch 16 --max-tokens 4
+parity metal_prefill_512 "$CHAT" --batch 512 --max-tokens 8
+
+gen() {   # name, extra arguments: the answer on stdout, the run's own numbers in the log
+  "$BIN" generate "$MODEL" --prompt "$PROMPT" --chat --max-tokens 32 --threads "$THREADS" ${PLE[@]+"${PLE[@]}"} "${@:2}" \
+    > "$OUT/$1.txt" 2> "$OUT/$1.err" || { echo "qwen4.$1: generate failed: $(tail -1 "$OUT/$1.err")"; fail=1; }
+  sed 's/^/  /' "$OUT/$1.err"
+}
+gen gen_cpu
+gen gen_metal --metal --batch 512 --cache-mib "$CACHE"
+if [[ -s "$OUT/gen_cpu.txt" ]] && cmp -s "$OUT/gen_cpu.txt" "$OUT/gen_metal.txt"; then
+  echo "qwen4.metal_greedy_chat: OK (the same text as the CPU reference: $(tr '\n' ' ' < "$OUT/gen_metal.txt"))"
+else
+  echo "qwen4.metal_greedy_chat: DIFFERENT"; echo "  CPU   $(tr '\n' ' ' < "$OUT/gen_cpu.txt")"; echo "  Metal $(tr '\n' ' ' < "$OUT/gen_metal.txt")"; fail=1
+fi
+exit $fail
