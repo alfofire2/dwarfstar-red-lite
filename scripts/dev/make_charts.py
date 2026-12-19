@@ -25,7 +25,7 @@ def render(chart):
     ref = chart.get("reference")
     top = max([v for b in bars for v in b["values"]] + ([ref["value"]] if ref else []))
     label_w, plot_w, row_h = 230, 470, 18 * len(series) + 10
-    width = label_w + plot_w + 110
+    width = label_w + plot_w + (170 if any("texts" in b for b in bars) else 110)
     y0 = 58 + (18 if len(series) > 1 else 0)
     note = textwrap.wrap(f'{chart["unit"]}. {chart["note"]}', 125)
     height = y0 + row_h * len(bars) + 34 + 15 * len(note)
@@ -42,7 +42,7 @@ def render(chart):
         out.append(f'<text class="l" x="{label_w - 8}" y="{y + 9 * len(series) + 4}" text-anchor="end">{escape(bar["label"])}</text>')
         for i, v in enumerate(bar["values"]):
             by, w = y + 18 * i, max(v * scale, 1)
-            text = bar["text"] if i == 0 and "text" in bar else f"{v:g}"
+            text = bar["texts"][i] if "texts" in bar else bar["text"] if i == 0 and "text" in bar else f"{v:g}"
             color = MUTED if bar.get("muted") else COLORS[i]
             out.append(f'<rect x="{label_w}" y="{by}" width="{w:.1f}" height="15" rx="2" fill="{color}"/>'
                        f'<text class="v" x="{label_w + w + 5:.1f}" y="{by + 12}">{escape(text)}</text>')
@@ -68,6 +68,8 @@ def main(root=ROOT, out_dir=None):
         for bar in chart["bars"]:
             if len(bar["values"]) != len(chart["series"]):
                 sys.exit(f"{chart['id']}: bar {bar['label']!r} needs one value per series")
+            if len(bar.get("texts", chart["series"])) != len(chart["series"]):
+                sys.exit(f"{chart['id']}: bar {bar['label']!r} needs one text per series")
         (out_dir / f"{chart['id']}.svg").write_text(render(chart))
         print(f"docs/img/{chart['id']}.svg")
 

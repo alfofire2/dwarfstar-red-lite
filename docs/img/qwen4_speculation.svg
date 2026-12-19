@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="870" height="523" viewBox="0 0 870 523">
+<style>.bg{fill:#ffffff}text{font-family:-apple-system,Helvetica,Arial,sans-serif;fill:#24292f}.t{font-size:15px;font-weight:600}.n{font-size:11px;fill:#57606a}.l{font-size:12px}.v{font-size:12px;font-weight:600}.g{stroke:#d0d7de}@media (prefers-color-scheme:dark){.bg{fill:#0d1117}text{fill:#e6edf3}.n{fill:#8d96a0}.g{stroke:#30363d}}</style>
+<rect class="bg" width="870" height="523"/>
+<text class="t" x="10" y="24">Qwen4-35B-A3B, MTP draft depth (UD-Q4_K_XL, M4 Max 48 GiB, llama.cpp)</text>
+<rect x="230" y="38" width="12" height="12" fill="#d64545"/><text class="l" x="247" y="48">code</text>
+<rect x="340" y="38" width="12" height="12" fill="#3b7dd8"/><text class="l" x="357" y="48">prose</text>
+<text class="l" x="222" y="98" text-anchor="end">no MTP</text>
+<rect x="230" y="76" width="320.0" height="15" rx="2" fill="#d64545"/><text class="v" x="555.0" y="88">75.1 (0.415 J)</text>
+<rect x="230" y="94" width="319.2" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="554.2" y="106">74.9 (0.430 J)</text>
+<text class="l" x="222" y="144" text-anchor="end">depth 1</text>
+<rect x="230" y="122" width="412.0" height="15" rx="2" fill="#d64545"/><text class="v" x="647.0" y="134">96.7 (0.345 J)</text>
+<rect x="230" y="140" width="367.7" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="602.7" y="152">86.3 (0.398 J)</text>
+<text class="l" x="222" y="190" text-anchor="end">depth 2 (default)</text>
+<rect x="230" y="168" width="451.3" height="15" rx="2" fill="#d64545"/><text class="v" x="686.3" y="180">105.9 (0.362 J)</text>
+<rect x="230" y="186" width="375.0" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="610.0" y="198">88.0 (0.437 J)</text>
+<text class="l" x="222" y="236" text-anchor="end">depth 3</text>
+<rect x="230" y="214" width="465.7" height="15" rx="2" fill="#d64545"/><text class="v" x="700.7" y="226">109.3 (0.364 J)</text>
+<rect x="230" y="232" width="365.6" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="600.6" y="244">85.8 (0.465 J)</text>
+<text class="l" x="222" y="282" text-anchor="end">depth 4</text>
+<rect x="230" y="260" width="470.0" height="15" rx="2" fill="#d64545"/><text class="v" x="705.0" y="272">110.3 (0.350 J)</text>
+<rect x="230" y="278" width="338.8" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="573.8" y="290">79.5 (0.489 J)</text>
+<text class="l" x="222" y="328" text-anchor="end">depth 3, p-min 0.6</text>
+<rect x="230" y="306" width="443.2" height="15" rx="2" fill="#d64545"/><text class="v" x="678.2" y="318">104.0 (0.326 J)</text>
+<rect x="230" y="324" width="343.4" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="578.4" y="336">80.6 (0.378 J)</text>
+<text class="l" x="222" y="374" text-anchor="end">depth 4, p-min 0.6</text>
+<rect x="230" y="352" width="458.1" height="15" rx="2" fill="#d64545"/><text class="v" x="693.1" y="364">107.5 (0.307 J)</text>
+<rect x="230" y="370" width="332.8" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="567.8" y="382">78.1 (0.397 J)</text>
+<text class="l" x="222" y="420" text-anchor="end">depth 2 + ngram-mod</text>
+<rect x="230" y="398" width="429.5" height="15" rx="2" fill="#d64545"/><text class="v" x="664.5" y="410">100.8 (0.366 J)</text>
+<rect x="230" y="416" width="383.5" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="618.5" y="428">90.0 (0.400 J)</text>
+<text class="n" x="10" y="483">tok/s, GPU joules per token in brackets. qwen4_bench.py: 400 tokens, greedy, thinking off, median of three runs; GPU energy</text>
+<text class="n" x="10" y="498">only (IOReport). llama.cpp 3a4d304 on Metal behind redlite serve --qwen4, context 65536, one sweep on 2026-12-18 (dev86).</text>
+<text class="n" x="10" y="513">p-min 0.6: drafts below that probability are not proposed. Nothing measured on 24 GiB.</text>
+</svg>

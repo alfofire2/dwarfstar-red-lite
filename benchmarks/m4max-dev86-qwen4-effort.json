@@ -1,0 +1,69 @@
+{
+ "id": "dev86-qwen4-effort",
+ "machine": "Apple M4 Max 48 GiB",
+ "os": "macOS 27.0.1",
+ "engine": "llama.cpp 3a4d304, Metal, behind redlite serve --qwen4",
+ "model": "Qwen4-35B-A3B",
+ "source": "docs/REDLITE_DEV86_SUBAGENT.md, section 4",
+ "date": "2026-12-18",
+ "time": "21:43 to 22:03",
+ "file": "UD-Q4_K_XL",
+ "settings": "context 65536, MTP depth 2, pi alone, sampling at temperature 1.0, one run per effort",
+ "command": ".deps/weekend/effort_sweep.sh UD-Q4_K_XL: python3 scripts/dev/agent_eval.py --qwen4 --suite hard --thinking EFFORT --port 8091 --context 65536 --server-log server.log --json effort_UD-Q4_K_XL_EFFORT.json",
+ "decode_prompt_note": "decode_tok_s and prompt_tok_s are llama-server's /metrics over the whole run (completion tokens over completion seconds, prompt tokens over prompt seconds)",
+ "reading": "every effort passes 6 of 6: the suite no longer separates efforts for Qwen4",
+ "efforts": {
+  "off": {
+   "passed": 6,
+   "of": 6,
+   "wall_s": 244.1,
+   "completion_tokens": 7439,
+   "prompt_tokens": 86810,
+   "thinking_chars": 0,
+   "tool_errors": 4,
+   "drafts_accepted": 4781,
+   "drafts": 5234,
+   "decode_tok_s": 87.9,
+   "prompt_tok_s": 737
+  },
+  "low": {
+   "passed": 6,
+   "of": 6,
+   "wall_s": 166.8,
+   "completion_tokens": 7795,
+   "prompt_tokens": 40441,
+   "thinking_chars": 6801,
+   "tool_errors": 1,
+   "drafts_accepted": 4806,
+   "drafts": 5918,
+   "decode_tok_s": 92.1,
+   "prompt_tok_s": 740
+  },
+  "high": {
+   "passed": 6,
+   "of": 6,
+   "wall_s": 198.4,
+   "completion_tokens": 10031,
+   "prompt_tokens": 43190,
+   "thinking_chars": 10152,
+   "tool_errors": 0,
+   "drafts_accepted": 6207,
+   "drafts": 7584,
+   "decode_tok_s": 90.3,
+   "prompt_tok_s": 755
+  },
+  "xhigh": {
+   "passed": 6,
+   "of": 6,
+   "wall_s": 522.2,
+   "completion_tokens": 30965,
+   "prompt_tokens": 121463,
+   "thinking_chars": 43758,
+   "tool_errors": 4,
+   "drafts_accepted": 19030,
+   "drafts": 23760,
+   "decode_tok_s": 96.7,
+   "prompt_tok_s": 737
+  }
+ }
+}

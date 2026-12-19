@@ -327,6 +327,12 @@ In short:
   36–38.
 - **Long prompts** (M4 Max, Red Lite CF2): ingestion / decode 513 / 48 tok/s at 62K tokens, 318 / 33 at 127K,
   174 / 22 at 256K (dev66). On the 24 GiB M4 Pro with the 4 GiB cache: 168 / 15 at 62K, 96 / 10.5 at 127K (0.8.0).
+- **Qwen4-35B-A3B as a sub-agent** (dev86, M4 Max, llama.cpp behind `redlite serve --qwen4`, not Red Lite's Metal
+  code; one run per setting, nothing on 24 GiB): ISTA-DASLab's IQ3_S (16.61 GB) decodes 110.7 / 91.3 tok/s on code /
+  prose with 24.6 GiB resident, as fast as UD-Q4_K_XL (24.72 GB, 97.8 to 105.9 / 81.4 to 88.0), at a KL divergence
+  of 0.074 against 0.030. The MTP head at depth 2 adds 41 % on code and 17 % on prose. The six-task agent suite
+  passes at every effort and on almost every file, so it no longer ranks them
+  ([FINDINGS, section 11](docs/FINDINGS.md#11-qwen4-as-a-local-sub-agent)).
 - Why, and what did not work: [docs/FINDINGS.md](docs/FINDINGS.md). The charts are drawn from
   `benchmarks/charts.json` by `scripts/dev/make_charts.py`.
 

@@ -72,6 +72,10 @@
   `agent_eval.py --driver pi|delegate|review|claude` chooses who does each task, and `--energy` records its GPU
   Joules (`scripts/dev/energy.c`). `scripts/dev/qwen4_bench.py` measures speed, draft acceptance, memory and GPU
   energy of a running `redlite serve --qwen4`.
+- **Results pages** (dev86): `docs/FINDINGS.md` (section 11), the README's measured performance and three charts
+  (`qwen4_files_decode`, `qwen4_files_kld`, `qwen4_speculation`) gained the Qwen4 rows: the six builds, the
+  reasoning-effort sweep and the speculation sweep on the M4 Max, recorded in `benchmarks/m4max-dev86-qwen4-*.json`.
+  `make_charts.py` takes a text per series (`texts`).
 
 ## 0.9.8 — 2026-10-21
 

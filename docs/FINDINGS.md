@@ -428,7 +428,52 @@ files apart (CF2 and Bartowski's IQ3_XXS both passed 16 of 18), so dev85 measure
 
 <p align="center"><img src="img/polyglot_coder.svg" alt="Aider polyglot pass rate of the Qwen3-Coder-Next files on the M4 Max"></p>
 
-## 11. What did not work
+## 11. Qwen4 as a local sub-agent
+
+dev86 serves Qwen4-35B-A3B as a worker for other tools: a stronger model or a script plans and reviews, and the
+local model writes the code (`redlite delegate`, [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md)). The
+question is which file, which reasoning effort and which speculation setting give the best mix of quality, speed
+and energy. One weekend on the M4 Max 48 GiB compared:
+- **six builds:** unsloth's UD-Q4_K_XL and UD-IQ3_XXS, ISTA-DASLab's IQ3_S and IQ3_XXS, and two builds of Swift, a
+  fine-tune of Qwen4 trained to think less;
+- **four reasoning efforts** (off, low, high, xhigh) on UD-Q4_K_XL;
+- **eight speculation settings** of the MTP head on UD-Q4_K_XL.
+
+Every number here is llama.cpp 3a4d304 on Metal behind `redlite serve --qwen4`, not Red Lite's own Metal code, and
+nothing was run on a 24 GiB Mac. Each setting ran once. Decode is the median of three 400-token greedy runs; energy is
+the GPU counter alone, because the CPU counters do not move without root on macOS 27.
+
+<p align="center"><img src="img/qwen4_files_decode.svg" alt="Decode speed on code and prose of the Qwen4 builds on the M4 Max"></p>
+<p align="center"><img src="img/qwen4_files_kld.svg" alt="KL divergence of the Qwen4 builds from UD-Q6_K_XL"></p>
+
+**A 16.6 GB file decodes as fast as the 24.7 GB one.** ISTA-DASLab's IQ3_S (16.61 GB part 1) decoded 110.7 tok/s
+on code and 91.3 on prose with 24.6 GiB resident. UD-Q4_K_XL (24.72 GB) gave 97.8 / 81.4 in one run and
+105.9 / 88.0 in another the same evening, with 28.5 to 29.5 GiB resident. The price is distance from the 6-bit
+file: a mean KL divergence of 0.074 against 0.030, and the same top token 90.7 % of the time against 93.9 %.
+- The gap between the two UD-Q4_K_XL runs is larger than most gaps between builds, so the speed ranking is loose.
+- The Swift builds' KL divergence measures fine-tuning and quantization together. It says how far they are from the
+  base model, not how much the quantization lost.
+- Which file to use waits for the long-task (xhard) results, which are not in yet.
+
+<p align="center"><img src="img/qwen4_speculation.svg" alt="Qwen4 decode speed and GPU energy per token by MTP draft depth"></p>
+
+**The MTP head pays at depth 2, and deeper drafts lose on prose.** Against no speculation, depth 2 decoded 41 % faster
+on code (105.9 against 75.1 tok/s) and 17 % faster on prose (88.0 against 74.9). The GPU energy per token fell on
+code (0.362 against 0.415 J) and barely moved on prose (0.437 against 0.430 J).
+- Depths 3 and 4 add 3 to 4 % on code and lose 3 to 10 % on prose, which also costs more energy per token.
+- A probability floor of 0.6 on the drafts, against the same depth without it, gives up 2 to 6 % of speed for 10
+  to 19 % less GPU energy per token.
+- llama.cpp's n-gram lookup on top of the MTP head gave nothing. The launcher keeps depth 2.
+- One sweep, one run per setting, on UD-Q4_K_XL only.
+
+**The agent suite written for the 2-bit model no longer separates anything.** At every reasoning effort UD-Q4_K_XL
+passed the six hard tasks (`low` in 167 s, `xhigh` in 522 s), and at `low` three of the four other builds that ran
+them did too (Swift Q4_K_XL passed five). The few failures in these runs were one task (`two_bugs`) wandering to the
+time limit, three times, and one hung tool call. These runs do not rank efforts or files on quality; the xhard suite
+(ten self-contained tasks graded by hidden tests) was written for that. Records: `benchmarks/m4max-dev86-qwen4-files.json`, `-effort.json` and
+`-speculation.json`.
+
+## 12. What did not work
 
 [WHAT_DID_NOT_WORK.md](WHAT_DID_NOT_WORK.md) lists every reverted attempt with its measurement. Highlights:
 
