@@ -8,7 +8,8 @@ from redlite import runner
 from redlite.cli import pi_provider_qwen4
 from redlite.hardware import GIB
 from redlite.model_catalog import resolve_variant
-from redlite.planner import qwen4_context, qwen4_file, qwen4_table, select_qwen4_model
+from redlite.planner import (qwen4_context, qwen4_file, qwen4_models, qwen4_table, resolve_qwen4_model,
+                             select_qwen4_model)
 
 
 class Qwen4Tests(unittest.TestCase):
@@ -54,6 +55,49 @@ class Qwen4Tests(unittest.TestCase):
             self.assertIsNone(qwen4_table(Path(d) / "single.gguf", d))
         with mock.patch.object(runner, "_first_existing", return_value=Path("/x/llama-server")):
             self.assertIn("--ple t.gguf", " ".join(runner.qwen4_server_cmd("m.gguf", "127.0.0.1", 8080, 4096, ple="t.gguf")))
+
+    def test_part1_only_builds_land_one_per_folder(self):
+        expected = {
+            "qwen4-ista-iq3s": "qwen4/ISTA-IQ3_S/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+            "qwen4-ista-iq3xxs": "qwen4/ISTA-IQ3_XXS/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+            "qwen4-swift-iq3s": "qwen4/SWIFT-ISTA-IQ3_S/Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+            "qwen4-swift-q4": "qwen4/SWIFT-Q4_K_XL/Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf",
+            "qwen4-table": "qwen4/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+        }
+        for alias, path in expected.items():
+            v = resolve_variant(alias)
+            self.assertEqual(f"{v.subdir}/{v.filename}", path)
+            self.assertEqual((v.extra_files, v.recommended_mode), ((), "llama-qwen4"))
+        self.assertEqual(resolve_variant("qwen4").subdir, "qwen4")   # the unsloth builds do not move
+        self.assertEqual(qwen4_context("x/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf"), 131072)
+        self.assertEqual(qwen4_context("x/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf"), 131072)
+
+    def test_names_resolve_in_both_layouts_and_find_the_downloaded_table(self):
+        with tempfile.TemporaryDirectory() as d:
+            files = {   # the catalog's layout, and the hand-made one with the extra Q4_K_XL level
+                "ista-iq3s": "qwen4/ISTA-IQ3_S/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+                "swift-q4": "qwen4/SWIFT-Q4_K_XL/Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf",
+                "q4": "qwen4/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+            }
+            for rel in files.values():
+                (Path(d) / rel).parent.mkdir(parents=True, exist_ok=True)
+                (Path(d) / rel).write_bytes(b"x")
+            for name, rel in files.items():
+                self.assertEqual(resolve_qwen4_model(d, name), Path(d) / rel)
+            self.assertEqual(resolve_qwen4_model(d, "qwen4-swift-q4"), Path(d) / files["swift-q4"])
+            self.assertEqual(resolve_qwen4_model(d, "ISTA-IQ3_S"), Path(d) / files["ista-iq3s"])   # a folder
+            self.assertEqual(len(qwen4_models(d)), 3)
+            with self.assertRaises(ValueError) as e:
+                resolve_qwen4_model(d, "ista-iq3xxs")
+            self.assertIn("SWIFT-Q4_K_XL/Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf", str(e.exception))
+            model = Path(d) / files["swift-q4"]
+            self.assertIsNone(qwen4_table(model, d))
+            v = resolve_variant("qwen4-table")
+            table = Path(d) / v.subdir / v.filename   # where `redlite download qwen4-table` puts it
+            table.write_bytes(b"xx")
+            self.assertEqual(qwen4_table(model, d), table)
+            self.assertIn("UD-Q4_K_XL", select_qwen4_model(d, 48 * GIB).name)   # the default order is unchanged
+            self.assertIsNone(select_qwen4_model(d, 24 * GIB))
 
     def test_server_command(self):
         with mock.patch.object(runner, "_first_existing", return_value=Path("/x/llama-server")):

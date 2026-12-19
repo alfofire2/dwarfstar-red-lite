@@ -9,7 +9,7 @@ class ModelVariant:
     quality: str
     recommended_mode: str
     extra_files: tuple[str, ...] = ()   # dev86: the other files of a split GGUF, downloaded with it
-    subdir: str = ""                    # dev86: folder under the models directory
+    subdir: str = ""                    # dev86: folder under the models directory (may be nested: qwen4/ISTA-IQ3_S)
 
 MODEL_ID = "qwen3-next-80b-a3b-instruct"
 
@@ -150,12 +150,43 @@ VARIANTS["qwen4_mtp"] = ModelVariant(
     key="qwen4_mtp", repo=_QWEN4_REPO, filename="MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf", nominal_gb=2.01,
     quality="draft-head", recommended_mode="llama-qwen4", subdir="qwen4")
 
+
+# dev86: builds downloaded without their own part 2 (a 41 GB BF16 n-gram table): `redlite serve --qwen4` lends them
+# another build's table (planner.qwen4_table), e.g. the one of qwen4_table below. Sizes are part 1 only.
+# Root-level files get a folder of their own under qwen4/, so that every build sits in one folder.
+def _qwen4_part1(key: str, repo: str, filename: str, gb: float, quality: str, folder: str) -> ModelVariant:
+    return ModelVariant(key=key, repo=repo, filename=filename, nominal_gb=gb, quality=quality,
+                        recommended_mode="llama-qwen4", subdir=f"qwen4/{folder}")
+
+
+VARIANTS["qwen4_ista_iq3s"] = _qwen4_part1(
+    "qwen4_ista_iq3s", "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF", "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+    16.61, "medium", "ISTA-IQ3_S")
+VARIANTS["qwen4_ista_iq3xxs"] = _qwen4_part1(
+    "qwen4_ista_iq3xxs", "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF", "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+    15.54, "medium", "ISTA-IQ3_XXS")
+VARIANTS["qwen4_swift_ista_iq3s"] = _qwen4_part1(
+    "qwen4_swift_ista_iq3s", "ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF",
+    "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf", 16.61, "medium", "SWIFT-ISTA-IQ3_S")
+VARIANTS["qwen4_swift_q4"] = _qwen4_part1(
+    "qwen4_swift_q4", "ukisai/Swift-Qwen4-35B-A3B-GGUF", "Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf",
+    24.72, "high", "SWIFT-Q4_K_XL")
+# the n-gram table alone (UD-Q4_K_XL's part 2, IQ4_NL): lands where qwen4_q4 puts it
+VARIANTS["qwen4_table"] = ModelVariant(
+    key="qwen4_table", repo=_QWEN4_REPO, filename="UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+    nominal_gb=11.52, quality="ngram-table", recommended_mode="llama-qwen4", subdir="qwen4")
+
 ALIASES = {
     "qwen4": "qwen4_q4",
     "qwen4-48gb": "qwen4_q4",
     "qwen4-24gb": "qwen4_iq3",
     "qwen4-q6": "qwen4_q6",
     "qwen4-mtp": "qwen4_mtp",
+    "qwen4-ista-iq3s": "qwen4_ista_iq3s",
+    "qwen4-ista-iq3xxs": "qwen4_ista_iq3xxs",
+    "qwen4-swift-iq3s": "qwen4_swift_ista_iq3s",
+    "qwen4-swift-q4": "qwen4_swift_q4",
+    "qwen4-table": "qwen4_table",
     "24gb": "redlite_f2",
     "f2": "redlite_f2",
     "e3": "redlite_e3",

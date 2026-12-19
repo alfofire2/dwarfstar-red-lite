@@ -13,7 +13,8 @@ from . import __version__
 from .hardware import GIB, _sysctl, detect, gpu_wired_limit_mib
 from .model_catalog import VARIANTS, resolve_variant
 from .planner import (QWEN4_DIR, QWEN4_MTP_FILE, native_defaults, native_mtp_max_context, native_plan_context, plan_for,
-                      qwen4_context, qwen4_table, select_coder_model, select_native_model, select_qwen4_model)
+                      qwen4_context, qwen4_table, resolve_qwen4_model, select_coder_model, select_native_model,
+                      select_qwen4_model)
 from .runner import (QWEN4_MODEL_ID, ROOT, engine_status, qwen4_server_cmd, run_bench, run_completion, run_native_chat,
                      run_native_server, run_qwen4_server, run_server)
 from .telemetry import snapshot
@@ -233,6 +234,9 @@ def cmd_download(args) -> int:
     cmd = [*_hf_binary(), v.repo, v.filename, *v.extra_files, "--local-dir", str(dest)]
     print(f"variant : {v.key} ({v.nominal_gb:.1f} GB, quality={v.quality})")
     print("command :", " ".join(cmd))
+    if (v.filename.endswith("-00001-of-00002.gguf") and not v.extra_files
+            and qwen4_table(dest / v.filename, Path(args.dir).expanduser()) is None):
+        print("note    : this build comes without its n-gram table (part 2); get one with: redlite download qwen4-table")
     if args.dry_run:
         return 0
     try:
@@ -566,9 +570,15 @@ def cmd_chat(args) -> int:
 
 def _serve_qwen4(args) -> int:
     """dev86: Qwen4-35B-A3B through the llama.cpp of scripts/bootstrap_qwen4.sh (the native engine does not run it yet)."""
-    hw = detect(Path(args.model).parent if args.model else NATIVE_MODELS_DIR)
+    model = Path(args.model).expanduser() if args.model else None
+    if model and not model.is_file():   # a name: ista-iq3s, swift-q4, qwen4-swift-q4, a build's folder
+        try:
+            model = resolve_qwen4_model(NATIVE_MODELS_DIR, args.model)
+        except ValueError as e:
+            _die(str(e))
+    hw = detect(model.parent if model else NATIVE_MODELS_DIR)
     _require_apple(hw)
-    model = Path(args.model).expanduser() if args.model else select_qwen4_model(NATIVE_MODELS_DIR, hw.ram_bytes)
+    model = model or select_qwen4_model(NATIVE_MODELS_DIR, hw.ram_bytes)
     if model is None or not model.is_file():
         _die(f"No Qwen4 model found in {NATIVE_MODELS_DIR / QWEN4_DIR}. Download one: redlite download qwen4 "
              "(48 GiB) or qwen4-24gb, and redlite download qwen4-mtp")
@@ -576,7 +586,7 @@ def _serve_qwen4(args) -> int:
     ple = qwen4_table(model, NATIVE_MODELS_DIR)
     if ple is None and "-00001-of-00002" in model.name and not model.with_name(model.name.replace("-00001-of-00002", "-00002-of-00002")).is_file():
         _die(f"{model.name} has no second part (the n-gram table) next to it, and no other Qwen4 build in "
-             f"{NATIVE_MODELS_DIR / QWEN4_DIR} has one to lend. Download a build with its table: redlite download qwen4")
+             f"{NATIVE_MODELS_DIR / QWEN4_DIR} has one to lend. Download one: redlite download qwen4-table")
     mtp = NATIVE_MODELS_DIR / QWEN4_DIR / QWEN4_MTP_FILE
     mtp = str(mtp) if mtp.is_file() and not args.no_mtp else None
     if mtp and "UD-Q6_K_XL" in model.name and context > 131072 and hw.ram_bytes / GIB < 60:

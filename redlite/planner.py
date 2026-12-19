@@ -356,7 +356,9 @@ def select_coder_model(models_dir: str | Path, ram_bytes: int, wired_mib: int = 
 # Nothing is measured below 40 GiB: there the 3-bit file and a 32K context are an untested starting point.
 QWEN4_DIR = "qwen4"
 QWEN4_MTP_FILE = "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"
-QWEN4_CONTEXT = {"UD-Q4_K_XL": 262144, "UD-Q6_K_XL": 131072, "UD-IQ3_XXS": 32768}
+QWEN4_CONTEXT = {"UD-Q4_K_XL": 262144, "UD-Q6_K_XL": 131072, "UD-IQ3_XXS": 32768,
+                 # ISTA-DASLab GSQ-RCO and Swift builds: not measured yet, a conservative 131072 until they are
+                 "GSQ-RCO": 131072, "Swift-": 131072}
 
 
 def qwen4_file(models_dir: str | Path, quant: str) -> Path:
@@ -380,8 +382,36 @@ def qwen4_table(model: str | Path, models_dir: str | Path) -> Path | None:
     model = Path(model)
     if "-00001-of-00002" not in model.name or model.with_name(model.name.replace("-00001-of-00002", "-00002-of-00002")).is_file():
         return None
-    tables = [f for f in (Path(models_dir) / QWEN4_DIR).glob("*/*-00002-of-00002.gguf") if f.is_file()]
+    tables = _qwen4_glob(models_dir, "*-00002-of-00002.gguf")
     return min(tables, key=lambda f: f.stat().st_size) if tables else None
+
+
+def _qwen4_glob(models_dir: str | Path, pattern: str) -> list[Path]:
+    """Files under models/qwen4/ one or two folders deep (qwen4/BUILD/file, qwen4/BUILD/QUANT/file)."""
+    root = Path(models_dir) / QWEN4_DIR
+    return sorted(f for p in (f"*/{pattern}", f"*/*/{pattern}") for f in root.glob(p) if f.is_file())
+
+
+def qwen4_models(models_dir: str | Path) -> list[Path]:
+    """Every Qwen4 part 1 (the layers) present under models/qwen4/."""
+    return _qwen4_glob(models_dir, "*-00001-of-00002.gguf")
+
+
+def resolve_qwen4_model(models_dir: str | Path, name: str) -> Path:
+    """`redlite serve --qwen4 NAME`: a catalog alias or key (qwen4-swift-q4, with or without `qwen4-`) or the folder
+    of a build (ISTA-IQ3_S) to the part 1 on disk. ValueError lists what is present."""
+    from .model_catalog import ALIASES, VARIANTS
+    present = qwen4_models(models_dir)
+    n = name.lower()
+    keys = [ALIASES.get(k, k.replace("-", "_")) for k in (f"qwen4-{n}", n)]
+    wanted = {Path(VARIANTS[k].filename).name for k in keys if k in VARIANTS}
+    root = Path(models_dir) / QWEN4_DIR
+    for f in present:
+        if f.name in wanted or n in (p.lower() for p in f.relative_to(root).parent.parts):
+            return f
+    listing = "\n  ".join(str(f.relative_to(root)) for f in present) or "(none)"
+    raise ValueError(f"No Qwen4 model '{name}' in {root}. Pass a path, a catalog name (redlite models) or a folder. "
+                     f"Present:\n  {listing}")
 
 
 def qwen4_context(model: str | Path) -> int:
