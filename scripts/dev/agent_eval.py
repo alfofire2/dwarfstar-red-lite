@@ -363,7 +363,8 @@ The task:
 def drive_delegate(prompts: list, work: Path, args) -> tuple:
     """dev86: the task through `redlite delegate` (pi behind it, loop guard), optionally with its self-review."""
     from redlite.worker import delegate, delegate_reviewed
-    kw = dict(port=args.port, context=args.context, thinking=args.thinking or "high", start_server=False, context_files=False)
+    kw = dict(port=args.port, context=args.context, thinking=args.thinking or "high", start_server=False, context_files=False,
+              retries=args.retries, log_dir=args.keep or None)
     t0 = time.monotonic()
     report: dict = {}
     for k, prompt in enumerate(prompts):
@@ -379,6 +380,7 @@ def drive_delegate(prompts: list, work: Path, args) -> tuple:
     events = {k: report.get(k, 0) for k in ("turns", "tool_calls", "tool_errors", "thinking_chars", "text_chars", "max_repeat",
                                             "pi_output_tokens", "pi_input_tokens", "pi_cached_tokens")}
     events["stopped"] = report.get("stopped", "")
+    events["retried"], events["logs"] = report.get("retried", []), [Path(p).name for p in report.get("logs", [])]
     if "reviews" in report:
         events["reviews"] = [{"lgtm": r["verdict"].strip().upper().startswith("LGTM"), "wall_s": r["wall_s"],
                               "changed": r["changed"]} for r in report["reviews"]]
@@ -560,6 +562,8 @@ def main() -> int:
                     "with reasoning, model id and, when the server runs with --metrics, token counts from /metrics")
     ap.add_argument("--thinking", help="dev86: pi's --thinking level (Qwen4: off, low, high, xhigh)")
     ap.add_argument("--keep", help="dev86: with --qwen4, keep every run's pi event stream in this directory")
+    ap.add_argument("--retries", type=int, default=0,
+                    help="dev86: drivers delegate and review: start a task again after a loop or hung-tool stop (default 0)")
     ap.add_argument("--runs", type=int, default=1, help="dev86: repeat every task this many times (sampling moves the result)")
     ap.add_argument("--driver", choices=["pi", "delegate", "review", "claude"], default="pi",
                     help="dev86: who does the task. pi: the model alone through pi (default). delegate: `redlite delegate` "

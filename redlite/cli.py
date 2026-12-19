@@ -637,7 +637,7 @@ def cmd_delegate(args) -> int:
     kw = dict(port=args.port, context=args.context, thinking=None if args.thinking == "default" else args.thinking,
               timeout=args.timeout, session=args.session, start_server=not args.no_start,
               loop_guard=not args.no_loop_guard, context_files=not args.no_context_files, progress=progress,
-              tool_timeout=args.tool_timeout)
+              tool_timeout=args.tool_timeout, retries=args.retries)
     cwd = Path(args.cwd).expanduser()
     report = worker.delegate_reviewed(task, cwd, rounds=args.review, **kw) if args.review else worker.delegate(task, cwd, **kw)
     print(json.dumps(report, indent=2) if args.json else worker.format_report(report))
@@ -880,6 +880,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--tool-timeout", type=float, default=600, metavar="SECONDS",
                    help="kill a command the model started that is still running after this long, so the model can "
                         "go on (a server in the foreground, a prompt waiting on input); 0 never (default 600)")
+    s.add_argument("--retries", type=int, default=1, metavar="N",
+                   help="start the task again up to N times when the run was stopped by the loop guard or a hung "
+                        "tool call, within the same --timeout (default 1; 0 reports the stop at once)")
     s.add_argument("--session", help="a name: the same name later continues this conversation (fixes after a review)")
     s.add_argument("--review", type=int, default=0, metavar="N",
                    help="after the task, a second conversation of the model reviews the result and its defects go back "

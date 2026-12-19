@@ -27,8 +27,10 @@ TASK
 - The command prints `DELEGATE DONE`, or `DELEGATE STOPPED` (time limit, or the model's reasoning was looping: its
   partial work stays in the directory), or `DELEGATE FAILED`. A command the worker starts that never returns (a
   server in the foreground, a prompt waiting on input) is killed after `--tool-timeout` seconds (default 600) so the
-  worker can go on, and if its tool call still hangs the run ends with `DELEGATE STOPPED` (tool call hung). Then the worker's own summary, the files changed, and
-  the run's numbers. If no server is running it starts one (about 15 seconds).
+  worker can go on, and if its tool call still hangs the run ends with `DELEGATE STOPPED` (tool call hung). After a
+  loop or a hung tool call the command starts the task again once by itself (`--retries`, within the same
+  `--timeout`); a `DELEGATE STOPPED` you see is what was left after that. Then the worker's own summary, the files
+  changed, and the run's numbers. If no server is running it starts one (about 15 seconds).
 
 ## The brief
 

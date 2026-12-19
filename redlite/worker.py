@@ -21,6 +21,11 @@ LOOP_WORDS = 12        # a run of this many words...
 LOOP_REPEATS = 6       # ...seen this many times in one reasoning block is a loop (measured: docs/REDLITE_DEV86_SUBAGENT.md)
 TOOL_GRACE = 30.0      # seconds a tool call gets to return after its hung command was killed, before the run stops
 STATE_DIR = Path(os.environ.get("REDLITE_STATE_DIR", Path.home() / ".cache" / "redlite"))
+LOG_KEEP = 50          # event logs kept in the state folder (a folder the caller names is never pruned)
+COUNTERS = ("turns", "tool_calls", "tool_errors", "thinking_chars", "text_chars", "pi_output_tokens",
+            "pi_input_tokens", "pi_cached_tokens")
+RETRY_NOTE = ("A previous attempt at this task in this directory was stopped ({why}). Files may already be partly "
+              "changed: look at the current state first, then finish the task.\n\nThe task:\n")
 
 
 def repeats(text: str, words: int = LOOP_WORDS) -> int:
@@ -71,6 +76,18 @@ def read_pi_events(text: str) -> dict:
         out["answer"] += "".join(t + "\n" for t in texts)
     out["final"] = last_text.strip()      # the last message with text: the report the caller reads
     return out
+
+
+def save_log(text: str, log_dir: str | Path | None = None) -> str:
+    """Keeps a run's pi event stream, so that a stopped run can be looked at afterwards. Returns the file's path."""
+    d = Path(log_dir) if log_dir else STATE_DIR / "delegate-logs"
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}-{time.monotonic_ns() % 1000000:06d}.jsonl"
+    path.write_text(text)
+    if not log_dir:
+        for old in sorted(d.glob("*.jsonl"))[:-LOG_KEEP]:
+            old.unlink(missing_ok=True)
+    return str(path)
 
 
 def server_ok(port: int, host: str = "127.0.0.1") -> bool:
@@ -269,7 +286,7 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
     for pipe in (proc.stdout, proc.stderr):
         if pipe:
             pipe.close()
-    rc =STOP_CODES[reason] if reason else proc.returncode
+    rc = STOP_CODES[reason] if reason else proc.returncode
     return "".join(lines), rc, reason or err[-400:], tool_timeouts
 
 
@@ -294,8 +311,11 @@ def write_agent_dir(path: Path, port: int, context: int, host: str = "127.0.0.1"
 def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thinking: str | None = "high",
              timeout: float = 3600, session: str | None = None, start_server: bool = True, loop_guard: bool = True,
              context_files: bool = True, append_system: str | None = None, model_id: str = "qwen4-35b-a3b",
-             progress=None, exclude_tools: str | None = None, tool_timeout: float = 600) -> dict:
-    """One task for the local model. Returns the report dict (see `format_report`)."""
+             progress=None, exclude_tools: str | None = None, tool_timeout: float = 600, retries: int = 0,
+             log_dir: str | Path | None = None) -> dict:
+    """One task for the local model. Returns the report dict (see `format_report`). A run stopped by the loop guard
+    or by a hung tool call is started again up to `retries` times within the same `timeout`: at temperature 1.0 a
+    loop is one sampled run's bad luck, and the files it changed stay. Every run's event stream is kept (`logs`)."""
     if not shutil.which("pi"):
         return {"ok": False, "error": "the pi coding agent is not installed (npm install -g @earendil-works/pi-coding-agent)"}
     if not (server_ok(port) or (start_server and ensure_server(port, context))):
@@ -308,13 +328,30 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
         sdir.mkdir(parents=True, exist_ok=True)
         sess = (str(sdir), session)
     t0 = time.monotonic()
-    with tempfile.TemporaryDirectory() as agent_dir:
-        write_agent_dir(Path(agent_dir), port, context)
-        cmd = pi_command(model_id, task, thinking, sess, append_system, context_files, exclude_tools)
-        text, rc, reason, tool_timeouts = run_pi(cmd, cwd, agent_dir, timeout, loop_guard, progress, tool_timeout)
-    report = read_pi_events(text)
+    prompt, retried, logs, total, tool_timeouts, max_repeat = task, [], [], dict.fromkeys(COUNTERS, 0), 0, 0
+    while True:
+        left = max(1.0, timeout - (time.monotonic() - t0))
+        with tempfile.TemporaryDirectory() as agent_dir:
+            write_agent_dir(Path(agent_dir), port, context)
+            cmd = pi_command(model_id, prompt, thinking, sess, append_system, context_files, exclude_tools)
+            text, rc, reason, killed = run_pi(cmd, cwd, agent_dir, left, loop_guard, progress, tool_timeout)
+        logs.append(save_log(text, log_dir))
+        report = read_pi_events(text)
+        tool_timeouts += killed
+        max_repeat = max(max_repeat, report["max_repeat"])
+        for k in COUNTERS:
+            total[k] += report[k]
+        if (rc not in (STOP_CODES["loop"], STOP_CODES["tool call hung"]) or len(retried) >= retries
+                or timeout - (time.monotonic() - t0) < 60):
+            break
+        retried.append(reason)
+        prompt = RETRY_NOTE.format(why="its reasoning was looping" if reason == "loop" else "a command never returned") + task
+        if progress:
+            progress(f"{time.monotonic() - t0:6.0f} s  stopped ({reason}): starting again ({len(retried)} of {retries})")
     report.pop("answer")
+    report.update(total)
     report.update({
+        "max_repeat": max_repeat, "retried": retried, "logs": logs,
         "ok": rc == 0, "exit": rc, "wall_s": round(time.monotonic() - t0, 1),
         "stopped": reason if rc in STOP_CODES.values() else "",
         "error": reason if rc != 0 and rc not in STOP_CODES.values() else "", "tool_timeouts": tool_timeouts,
@@ -364,6 +401,8 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
                   "thinking_chars", "text_chars", "tool_timeouts"):
             report[k] = report.get(k, 0) + fix.get(k, 0)
         report["max_repeat"] = max(report.get("max_repeat", 0), fix.get("max_repeat", 0))
+        for k in ("retried", "logs"):
+            report[k] = report.get(k, []) + fix.get(k, [])
         report.update({k: fix[k] for k in ("ok", "exit", "stopped", "error", "final") if k in fix})
         report["changed"] = sorted(set(report.get("changed", [])) | set(fix.get("changed", [])))
     report["wall_s"] = round(total, 1)
@@ -389,5 +428,6 @@ def format_report(r: dict) -> str:
     lines += ["", "## Run", f"{r['wall_s']} s, {r['turns']} turns, {r['tool_calls']} tool calls ({r['tool_errors']} failed), "
               f"{r['pi_output_tokens']} tokens written, {r['thinking_chars']} characters of reasoning"
               + (f", {r['tool_timeouts']} tool call(s) killed after the tool timeout" if r.get("tool_timeouts") else "")
+              + (f", started again {len(r['retried'])} time(s) after a stop ({', '.join(r['retried'])})" if r.get("retried") else "")
               + (f", session {r['session']} (pass --session {r['session']} to continue it)" if r.get("session") else "")]
     return "\n".join(lines)

@@ -1,11 +1,13 @@
 """dev86: `redlite delegate` (redlite/worker.py) without a model, a server or pi: the pieces that read and report."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from redlite import worker
 from redlite.cli import build_parser
@@ -133,6 +135,50 @@ say(type="message_end", message={{"role": "assistant", "content": [{{"type": "te
         text = worker.format_report(base)
         self.assertIn("tool call hung", text)
         self.assertIn("1 tool call(s) killed", text)
+
+    def test_a_looping_run_is_started_again_and_its_events_are_kept(self):
+        fake = '''#!/usr/bin/env python3
+import json, os, sys, time
+with open("argv.txt", "a") as f:
+    f.write(" ".join(sys.argv[1:]).replace("\\n", " ") + "\\n")
+def out(**e):
+    print(json.dumps(e), flush=True)
+if not os.path.exists("second"):
+    open("second", "w").close()
+    out(type="message_start")
+    loop = "wait, hold on, let me reconsider this step once more because it may be wrong. "
+    for _ in range(60):
+        out(type="message_update", assistantMessageEvent={"type": "thinking_delta", "delta": loop})
+    time.sleep(60)
+else:
+    open("result.txt", "w").write("done")
+    out(type="message_end", message={"role": "assistant", "content": [{"type": "text", "text": "done on the second try"}],
+                                     "usage": {"input": 7, "output": 5, "cacheRead": 0}})
+'''
+        with tempfile.TemporaryDirectory() as d:
+            bin_dir, work, logs = Path(d) / "bin", Path(d) / "work", Path(d) / "logs"
+            bin_dir.mkdir(), work.mkdir()
+            (bin_dir / "pi").write_text(fake)
+            (bin_dir / "pi").chmod(0o755)
+            lines = []
+            with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}), \
+                    mock.patch.object(worker, "server_ok", return_value=True):
+                kw = dict(port=1, start_server=False, timeout=120, log_dir=logs, progress=lines.append)
+                r = worker.delegate("write result.txt", work, retries=1, **kw)
+                (work / "second").unlink()
+                alone = worker.delegate("write result.txt", work, **kw)    # retries defaults to 0: the stop is reported
+            argv = (work / "argv.txt").read_text().splitlines()
+            self.assertEqual((r["ok"], r["exit"], r["retried"], r["final"]), (True, 0, ["loop"], "done on the second try"))
+            self.assertEqual((r["turns"], r["pi_output_tokens"], len(r["logs"])), (1, 5, 2))
+            self.assertIn("thinking_delta", Path(r["logs"][0]).read_text())
+            self.assertTrue(any(c.endswith("result.txt") for c in r["changed"]))
+            self.assertNotIn("previous attempt", argv[0])
+            self.assertIn("previous attempt at this task", argv[1])
+            self.assertIn("write result.txt", argv[1])
+            self.assertTrue(any("starting again (1 of 1)" in line for line in lines))
+            self.assertIn("started again 1 time(s) after a stop (loop)", worker.format_report(r))
+            self.assertEqual((alone["ok"], alone["exit"], alone["stopped"], alone["retried"]), (False, 125, "loop", []))
+            self.assertEqual(len(list(logs.glob("*.jsonl"))), 3)
 
     def test_no_server_and_no_start_is_a_clear_failure(self):
         with tempfile.TemporaryDirectory() as d:
