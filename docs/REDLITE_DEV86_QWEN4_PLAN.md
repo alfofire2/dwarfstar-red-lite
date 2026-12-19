@@ -137,7 +137,8 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
      loading them (11.1 GiB from the mapped file). llama.cpp on the same file and Mac
      (`benchmarks/m4max-dev86-qwen4-files.json`): 1101.7 tok/s on a 3440-token prompt and 110.7 tok/s decode on code
      with its MTP draft at depth 2; without MTP it was measured on UD-Q4_K_XL only, 75.1 tok/s
-     (`benchmarks/m4max-dev86-qwen4-speculation.json`). The native path is far from llama.cpp: about a tenth of its
+     (`benchmarks/m4max-dev86-qwen4-speculation.json`); this run's record: `benchmarks/m4max-dev86-qwen4-metal.json`.
+     The native path is far from llama.cpp: about a tenth of its
      prompt speed, 0.30 of its decode speed with drafts and 0.44 of its draft-free figure on the other file, with one
      GPU sync per layer and token.
    - Still planned: `rl_engine` learns the second architecture, so the server, the sampler, `redlite-generate` and
