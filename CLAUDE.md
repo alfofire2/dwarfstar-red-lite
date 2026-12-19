@@ -107,7 +107,8 @@ bash scripts/dev/build_ref_sampler.sh && python3 scripts/dev/compare_sampler.py 
 .deps/redmetal/redlite-layer-audit     MODEL --tensors
 ```
 
-There is no hosted CI: the GitHub CI of dev28 was removed on 2026-10-03 (hosted runners are paid). Before every
+Hosted CI is `.github/workflows/ci.yml` (removed on 2026-10-03, restored when the repository went public): a Linux
+job (portable native subset, sanitizers, tests, ruff) and a macOS job that runs `scripts/dev/local_ci.sh`. Before every
 merge run `scripts/dev/local_ci.sh` (ruff, compileall, `make native` and `make sanitize` with warnings as
 failures, `make test`; macOS or Linux), plus the model checks below for native changes.
 `scripts/package_release.sh` builds the arm64 release tarball (`-mcpu=apple-m1`,
