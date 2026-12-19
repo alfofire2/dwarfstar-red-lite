@@ -20,7 +20,7 @@
   "With --retries 1 no task was stopped, so the retry did not act: it is still untested in a real run.",
   "The review driver gives each conversation (task, review, fix) its own 1200 s limit: refactor_split ran 1714.9 s in all, its review alone reaching 1200 s, and is counted on its score (27 of 32).",
   "xhigh worker_pool passed 16 of 16 hidden tests but reached the 1200 s limit, so it counts as failed.",
-  "A fifth run, the claude driver (Claude Code headless as supervisor), is invalid: the supervisor's account had reached its usage limit and every task ended in under 2 s. Its scores are not recorded; the supervised comparison is not measured."
+  "A fifth run, the claude driver (Claude Code headless as supervisor), is invalid: the supervisor's account had reached its usage limit and every task ended in under 2 s. Its scores are not recorded; the supervised comparison is not measured. A later run of the claude driver on three tasks (runs.high_claude_3tasks) passed 3 of 3 with every hidden test: one run of three tasks, each of which plain delegate also passed in some run, so it ranks nothing."
  ],
  "build": {
   "name": "SWIFT-ISTA-IQ3_S",
@@ -643,6 +643,92 @@
      "completion_tokens": 13147,
      "gpu_j": 4627.5,
      "decode_tok_s": 103.3
+    }
+   }
+  },
+  "high_claude_3tasks": {
+   "time": "17:17:42 to 17:34:04",
+   "power": "the charger of the runs above (pmset reported a 70 W adapter at 17:14)",
+   "effort": "high",
+   "driver": "claude (headless Claude Code, supervisor model sonnet, plans and reviews; Qwen4 writes)",
+   "retries": 0,
+   "loop_rule": "back-to-back",
+   "tasks_run": "interp, refactor_split, db_migrate: the three that plain delegate at high failed at least once on this build; the other seven were not run with this driver",
+   "result_file": ".deps/weekend/xhard_SWIFT-ISTA-IQ3_S+3tasks_high_claude_r1.json",
+   "passed": 3,
+   "of": 3,
+   "hidden_passed": 140,
+   "hidden_total": 140,
+   "wall_s": 968.8,
+   "completion_tokens": 71832,
+   "prompt_tokens": 59854,
+   "gpu_j": 26514.3,
+   "supervisor_cost_usd": 0.6142,
+   "supervisor_output_tokens": 23698,
+   "note": "supervisor_writes counts shell commands of the supervisor that wrote files: the one in interp wrote a probe script into a temporary directory, not a task file",
+   "tasks": {
+    "interp": {
+     "score": [
+      79,
+      79
+     ],
+     "pass": true,
+     "wall_s": 368.4,
+     "completion_tokens": 29293,
+     "prompt_tokens": 19763,
+     "gpu_j": 10507.8,
+     "delegations": 1,
+     "supervisor_turns": 8,
+     "supervisor_shell": 5,
+     "supervisor_cost_usd": 0.1263,
+     "supervisor_input_tokens": 17099,
+     "supervisor_cached_tokens": 105272,
+     "supervisor_output_tokens": 4742,
+     "draft_tokens": 23680,
+     "draft_accepted": 17439,
+     "supervisor_writes": 1
+    },
+    "refactor_split": {
+     "score": [
+      32,
+      32
+     ],
+     "pass": true,
+     "wall_s": 468.2,
+     "completion_tokens": 33942,
+     "prompt_tokens": 19573,
+     "gpu_j": 12126.9,
+     "delegations": 2,
+     "supervisor_turns": 12,
+     "supervisor_shell": 11,
+     "supervisor_cost_usd": 0.3768,
+     "supervisor_input_tokens": 48358,
+     "supervisor_cached_tokens": 308794,
+     "supervisor_output_tokens": 15249,
+     "draft_tokens": 25394,
+     "draft_accepted": 21223,
+     "supervisor_writes": 0
+    },
+    "db_migrate": {
+     "score": [
+      29,
+      29
+     ],
+     "pass": true,
+     "wall_s": 132.2,
+     "completion_tokens": 8597,
+     "prompt_tokens": 20518,
+     "gpu_j": 3879.6,
+     "delegations": 2,
+     "supervisor_turns": 5,
+     "supervisor_shell": 4,
+     "supervisor_cost_usd": 0.1111,
+     "supervisor_input_tokens": 16962,
+     "supervisor_cached_tokens": 62497,
+     "supervisor_output_tokens": 3707,
+     "draft_tokens": 6298,
+     "draft_accepted": 5439,
+     "supervisor_writes": 0
     }
    }
   }
