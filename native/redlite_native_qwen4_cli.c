@@ -259,9 +259,9 @@ static int ids_are(const rl_tokenizer *tk, const char *text, int special, const 
  * itself by scripts/dev/qwen4_tokenizer_check.sh. */
 static int text_selftest(char *summary, size_t cap) {
     static const rl_qwen4_fixture fx = { 256u, 2u, 32u, 40u, 8u, 3u, 256u, 4u, 2u, 64u, 16u, 2u, 32u, 8u, 2u, 4u, 64u, 2u, 4u, 9u, 64u, 4u, 4u, 1u, 1 };
-    char path[256], err[512] = "", chat[256];
-#define FAIL(...) do { fprintf(stderr, "text selftest failed: " __VA_ARGS__); fprintf(stderr, "\n"); unlink(path); return 0; } while (0)
-    snprintf(path, sizeof(path), "/tmp/redlite-qwen4-selftest-%d.gguf", (int)getpid());
+    char path[256] = "", err[512] = "", chat[256];
+#define FAIL(...) do { fprintf(stderr, "text selftest failed: " __VA_ARGS__); fprintf(stderr, "\n"); rl_qwen4_fixture_temp_remove(path); return 0; } while (0)
+    if (!rl_qwen4_fixture_temp_path(path, sizeof(path))) { path[0] = '\0'; FAIL("cannot create a private temporary directory"); }
     /* what the GGUF chat template renders for one user message with thinking off, generation prompt included */
     if (!rl_tokenizer_qwen4_chat_prompt("Hi", chat, sizeof(chat)) ||
         strcmp(chat, "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think></think>") != 0 ||
@@ -322,7 +322,7 @@ static int text_selftest(char *summary, size_t cap) {
     if (!ok) FAIL("qwen2 reading of the synthetic vocabulary, or an unknown pre-tokenizer was accepted");
     if (!gen_ok) FAIL("generate on the synthetic model: %s", err);
 #undef FAIL
-    unlink(path);
+    rl_qwen4_fixture_temp_remove(path);
     snprintf(summary, cap, "synthetic qwen4exp GGUF: qwen4 and qwen2 splits, ignore_merges, special tokens, chat prefix; generate %u prompt + %u new tokens%s, CPU reference twice%s",
              n_prompt, ra.n_new, ra.eos ? " to the end token" : "", metal_note);
     return 1;

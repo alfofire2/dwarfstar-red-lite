@@ -26,3 +26,6 @@ typedef struct {
 int rl_qwen4_fixture_write(const char *path, const char *arch, const rl_qwen4_fixture *f, size_t cut);
 /* The routed-expert type pair of a layer of a quant fixture: gate/up, down. */
 void rl_qwen4_fixture_expert_types(uint32_t layer, uint32_t *gate_up, uint32_t *down);
+/* A path for a fixture inside a new private directory (mkdtemp: mode 0700, an unpredictable name), and its removal. */
+int rl_qwen4_fixture_temp_path(char *path, size_t cap);
+void rl_qwen4_fixture_temp_remove(const char *path);

@@ -28,7 +28,7 @@ static int write_fixture(const char *path, const char *arch, size_t cut) { retur
 
 int main(void) {
     char path[256], err[256] = "";
-    snprintf(path, sizeof(path), "/tmp/redlite-qwen4-offline-%d.gguf", (int)getpid());
+    CHECK(rl_qwen4_fixture_temp_path(path, sizeof(path)), "cannot create a private temporary directory");
     CHECK(write_fixture(path, "qwen4exp", 0u), "cannot write %s", path);
 
     /* metadata arrays */
@@ -81,7 +81,7 @@ int main(void) {
         CHECK(write_fixture(path, "qwen4exp", (size_t)full * (size_t)i / 16u), "rewrite");
         CHECK(!rl_qwen4_open(path, NULL, STEPS, 1, &m, err, sizeof(err)), "a file cut at %d/16 must be refused", i);
     }
-    unlink(path);
+    rl_qwen4_fixture_temp_remove(path);
     printf("redlite-qwen4 offline test: OK (synthetic qwen4exp GGUF: reader, %d steps twice, selection counts, rejections)\n", STEPS);
     return 0;
 }

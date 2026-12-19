@@ -1,9 +1,11 @@
+#define _DARWIN_C_SOURCE 1   /* mkdtemp */
 #include "redlite_native_qwen4_fixture.h"
 #include "redlite_native_gguf_dir.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 typedef struct { uint8_t *p; size_t len, cap; } buf;
 
@@ -252,4 +254,21 @@ int rl_qwen4_fixture_write(const char *path, const char *arch, const rl_qwen4_fi
     free(meta.p); free(dir.p); free(data.p);
     memset(&meta, 0, sizeof(meta)); memset(&dir, 0, sizeof(dir)); memset(&data, 0, sizeof(data));
     return ok;
+}
+
+int rl_qwen4_fixture_temp_path(char *path, size_t cap) {
+    char dir[] = "/tmp/redlite-qwen4-XXXXXX";
+    if (!path || cap < sizeof(dir) + 16u || !mkdtemp(dir)) return 0;
+    snprintf(path, cap, "%s/fixture.gguf", dir);
+    return 1;
+}
+
+void rl_qwen4_fixture_temp_remove(const char *path) {
+    char dir[256];
+    const char *slash = path ? strrchr(path, '/') : NULL;
+    if (!slash || (size_t)(slash - path) >= sizeof(dir)) return;
+    unlink(path);
+    memcpy(dir, path, (size_t)(slash - path));
+    dir[slash - path] = '\0';
+    rmdir(dir);
 }

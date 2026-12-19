@@ -58,7 +58,7 @@ int main(int argc, char **argv) {
         printf("wrote %s (vocabulary %d)\n", argv[2], VOCAB);
         return 0;
     }
-    snprintf(path, sizeof(path), "/tmp/redlite-qwen4-metal-%d.gguf", (int)getpid());
+    CHECK(rl_qwen4_fixture_temp_path(path, sizeof(path)), "cannot create a private temporary directory");
     CHECK(rl_qwen4_fixture_write(path, "qwen4exp", &fixture, 0u), "cannot write %s", path);
     rl_qwen4 *m = NULL;
     CHECK(rl_qwen4_open(path, NULL, STEPS, 4, &m, err, sizeof(err)), "open: %s", err);
@@ -125,7 +125,7 @@ int main(int argc, char **argv) {
     CHECK(rl_qwen4_open(path, NULL, STEPS, 1, &m, err, sizeof(err)), "open F32: %s", err);
     CHECK(!rl_qwen4_metal_open(m, 64u, err, sizeof(err)), "F32 routed experts must be refused by the Metal backend");
     rl_qwen4_close(m);
-    unlink(path);
+    rl_qwen4_fixture_temp_remove(path);
 
     printf("redlite-qwen4 Metal test: OK (synthetic qwen4exp GGUF, %d layers RRRA x 4 with the real files' tensor types; %d tokens CPU vs Metal,\n"
            "  %u of them past the indexer's top-k: router ids and kept blocks equal on every layer and token;\n"
