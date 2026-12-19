@@ -423,6 +423,15 @@ them.
   first try. That run was discarded; a single unnamed block now goes to the only solution file, and
   `tests/test_polyglot_eval.py` covers the formats.
 
+- **A loop guard that counts repeated runs of words (dev86): it stopped a run that was working.** `redlite
+  delegate` first stopped a run when any run of 12 words occurred 6 times in the last 20,000 characters of the
+  reasoning. On the M4 Max, xhard r1 with ISTA-DASLab's IQ3_XXS: in `refactor_split` the model drafted the code in
+  its reasoning and wrote the same argument check 8 times in 70,000 characters; the run was stopped at 6 of 32
+  hidden tests. Over the 47 kept reasoning blocks of 4000 characters or more this was the rule's only stop, and
+  blocks of runs that passed reach 4 and 5 repeats. Two `config_parser` stops (0 of 75 each) left no log. The guard
+  now wants 6 copies of one passage back to back: it fires on none of the 47 blocks, and no real loop was recorded
+  to test it on.
+
 ## Not reached, blocked or not attempted
 
 - **GitHub CI green (dev28): not reached, then removed (2026-10-03).** GitHub refused to start hosted jobs on
@@ -527,7 +536,7 @@ them.
   109.3 and 110.3 tok/s against 105.9 at depth 2, but prose at 85.8 and 79.5 against 88.0, and prose costs 0.465
   and 0.489 GPU J/token against 0.437 (drafts accepted on prose: 238 of 482 and 244 of 618). An agent mixes both;
   the launcher keeps depth 2. A probability floor of 0.6 on the drafts lowers the energy (depth 4: 0.307 J/token on
-  code, 0.397 on prose) at 2 to 8 % of speed; it is not a default.
+  code, 0.397 on prose) at 2 to 6 % of speed against the same depth without the floor; it is not a default.
 - **Thinking off as the fast setting for the Qwen4 worker (dev86).** In the hard suite (UD-Q4_K_XL, pi alone, one
   run each) thinking off took 244 s against 167 s at low: more turns, 86,810 prompt tokens evaluated against 40,441,
   and 4 tool errors against 1. In that run, turning the reasoning off did not save time.

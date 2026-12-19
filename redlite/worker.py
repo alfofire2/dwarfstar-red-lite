@@ -17,8 +17,9 @@ import tempfile
 import time
 import urllib.request
 
-LOOP_WORDS = 12        # a run of this many words...
-LOOP_REPEATS = 6       # ...seen this many times in one reasoning block is a loop (measured: docs/REDLITE_DEV86_SUBAGENT.md)
+LOOP_WORDS = 12        # a passage is found again by its last run of this many words...
+LOOP_REPEATS = 6       # ...and this many copies of it back to back at the end of the reasoning are a loop
+LOOP_MATCH = 0.9       # share of equal words that makes two copies the same (a counter may change between them)
 TOOL_GRACE = 30.0      # seconds a tool call gets to return after its hung command was killed, before the run stops
 STATE_DIR = Path(os.environ.get("REDLITE_STATE_DIR", Path.home() / ".cache" / "redlite"))
 LOG_KEEP = 50          # event logs kept in the state folder (a folder the caller names is never pruned)
@@ -38,6 +39,25 @@ def repeats(text: str, words: int = LOOP_WORDS) -> int:
         k = tuple(w[i:i + words])
         counts[k] = counts.get(k, 0) + 1
     return max(counts.values())
+
+
+def looping(text: str, words: int = LOOP_WORDS, copies: int = LOOP_REPEATS) -> bool:
+    """True when the text ends in `copies` copies of one passage, back to back. A run of words that only comes back
+    here and there (an idiom of the code the model drafts in its reasoning) is not a loop: counting those stopped a
+    run that was working (docs/WHAT_DID_NOT_WORK.md)."""
+    w = text.split()
+    n = len(w)
+    key = w[n - words:]
+    for j in range(n - words - 1, -1, -1):            # earlier places of the last run, the nearest first
+        if w[j:j + words] != key:
+            continue
+        period = n - words - j
+        span = (copies - 1) * max(period, words)
+        if span + period > n:
+            return False
+        if sum(w[i] == w[i - period] for i in range(n - span, n)) >= LOOP_MATCH * span:
+            return True
+    return False
 
 
 def read_pi_events(text: str) -> dict:
@@ -201,7 +221,7 @@ def kill_descendants(pid: int) -> int:
 def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard: bool = True,
            progress=None, tool_timeout: float = 600, grace: float | None = None) -> tuple[str, int, str, int]:
     """Runs pi, reading its event stream as it comes. Returns (events text, exit code, reason, tool timeouts): reason
-    is "" or "timeout" or "loop" (the reasoning repeated itself LOOP_REPEATS times: the run is stopped, pi's work so
+    is "" or "timeout" or "loop" (the reasoning ended in LOOP_REPEATS copies of one passage: the run is stopped, pi's work so
     far stays) or "tool call hung". A tool call still running after `tool_timeout` seconds (0: never) has the
     processes below pi killed, so that the call returns an error the model can react to; when it still does not end
     within `grace` seconds (TOOL_GRACE) the run is stopped."""
@@ -276,7 +296,7 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
                 if d.get("type") == "thinking_delta":
                     thinking += d.get("delta", "")
                     # the check costs a pass over the block: run it every ~2000 characters of new reasoning
-                    if len(thinking) % 2000 < len(d.get("delta", "")) and repeats(thinking[-20000:]) >= LOOP_REPEATS:
+                    if len(thinking) % 2000 < len(d.get("delta", "")) and looping(thinking[-20000:]):
                         stop("loop")
         proc.wait()
     finally:

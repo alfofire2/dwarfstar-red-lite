@@ -212,9 +212,21 @@ per setting is not enough to rank anything on pass rate.
 ## 6. The guards
 
 **Loop guard.** While pi streams, the worker reads the reasoning of the current message. About every 2000 new
-characters it looks at the last 20,000: when any run of 12 words occurs 6 times, it stops the run (exit 125) and
-the files stay as they are. `--no-loop-guard` turns it off. What is measured: in an xhard run it stopped a task, which
-is why the event logs are now kept. It reads only the reasoning, so it does not catch an agent that wanders over
+characters it looks at the last 20,000: when they end in 6 copies of one passage back to back, it stops the run
+(exit 125) and the files stay as they are. The passage is found by its last 12 words, and two copies are the same
+when 90 % of their words are equal, so a counter may change between them. `--no-loop-guard` turns it off.
+
+The first rule counted any run of 12 words that occurred 6 times in those 20,000 characters. Measured on the event
+logs kept from the evaluation runs (47 reasoning blocks of 4000 characters or more: xhard r1 of three files and the
+earlier sweeps), that rule fired once and it was wrong. In `refactor_split` with ISTA IQ3_XXS the model drafted the
+new module in its reasoning, 70,000 characters in one block, and wrote the same argument check in each branch of a
+command table, 8 times. The run was stopped while it was working and scored 6 of 32. Blocks of runs that passed
+reach 4 and 5 such repeats. The back-to-back rule fires on none of the 47 blocks. Two more stops of the first rule
+(`config_parser` with UD-Q4_K_XL and with ISTA IQ3_S, 0 of 75 each) happened before the logs were kept, so nothing
+says what they were. No kept log holds a real loop: the rule in use is tested on written examples only
+(`tests/test_worker.py`).
+
+The guard reads only the reasoning, so it does not catch an agent that wanders over
 many turns: the two `two_bugs` runs that reached the time limit in the speculation sweep (pi alone, no guard) had
 no reasoning text at all.
 
@@ -272,7 +284,7 @@ python3 scripts/dev/qwen4_bench.py --port 8091 --json out.json --energy .deps/re
 - The sweeps (reasoning effort, speculation) ran once per setting, and the quick pass ran the hard suite once per
   file. That suite is saturated; none of these runs ranks efforts or files on quality.
 - The loop guard, the tool-call timeout and the retries are tested with fake pi scripts only. The tool-call timeout
-  and the retries have not acted in a real run.
+  and the retries have not acted in a real run, and the loop guard's rule has not met a real loop.
 - The `claude` driver was smoke-tested on one task, the `delegate` driver on one task; the `review` driver has no
   recorded run here.
 - GPU energy is the GPU counter only; the CPU and memory counters do not move without root on macOS 27.

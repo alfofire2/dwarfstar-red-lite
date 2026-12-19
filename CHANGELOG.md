@@ -31,7 +31,8 @@
   `docs/REDLITE_DEV86_SUBAGENT.md`.
   - `--session NAME` continues a conversation; `--review N` has a second conversation of the model review the
     result and send its defects back.
-  - A loop guard stops a run whose reasoning repeats itself. `--tool-timeout` (600 s) kills a command that never
+  - A loop guard stops a run whose reasoning ends in one passage six times back to back (the first rule, any run
+    of 12 words seen 6 times, stopped a run that was working: `docs/WHAT_DID_NOT_WORK.md`). `--tool-timeout` (600 s) kills a command that never
     returns so the model can go on; `--retries` (1) starts the task again after either stop. Every run's event
     stream is kept in `~/.cache/redlite/delegate-logs`. The guards and the retries are tested with fake pi
     scripts only.

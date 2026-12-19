@@ -29,6 +29,24 @@ class WorkerTests(unittest.TestCase):
         loop = "wait, hold on, let me reconsider this step once more because it may be wrong. "
         self.assertGreaterEqual(worker.repeats("start of the reasoning " + loop * 7), 6)
 
+    def test_a_loop_is_one_passage_back_to_back_not_an_idiom_that_comes_back(self):
+        loop = "wait, hold on, let me reconsider this step once more because it may be wrong. "
+        self.assertTrue(worker.looping("start of the reasoning " + loop * 7))
+        self.assertFalse(worker.looping("start of the reasoning " + loop * 4))
+        self.assertTrue(worker.looping("so " + "no " * 80))
+        counted = "".join(f"attempt {i}: the parser still fails on the third line of the fixture, so try it again. "
+                          for i in range(8))
+        self.assertTrue(worker.looping(counted))
+        # the stop this replaces: a model that drafts code in its reasoning writes the same guard in every branch
+        idiom = 'if len(p) != 3: return "ERR args" try: q = int(p[2]) except ValueError: return "ERR parse" '
+        draft = "".join(f"branch {i} of the command table takes its own {i * 7} arguments and returns case {i} here. "
+                        + idiom + f"then it calls handler number {i} and formats the answer as the old code did. "
+                        for i in range(9))
+        self.assertGreaterEqual(worker.repeats(draft), 6)
+        self.assertFalse(worker.looping(draft))
+        self.assertFalse(worker.looping("too short"))
+        self.assertFalse(worker.looping(" ".join(f"w{i}" for i in range(400))))
+
     def test_events_are_summed_and_the_last_text_is_the_report(self):
         text = "\n".join([
             "not json",
