@@ -164,6 +164,9 @@ scripts/bootstrap_qwen4.sh                 # once: the llama.cpp that knows Qwen
 redlite download qwen4 && redlite download qwen4-mtp     # 36.2 GB + 2 GB
 redlite serve --qwen4 --port 8080          # thinking on, MTP, 262144 context on a 48 GiB Mac
 redlite setup-pi --qwen4 --port 8080 && pi --provider redlite-qwen4 --model qwen4-35b-a3b
+# the local model as a sub-agent that writes code (docs/REDLITE_DEV86_SUBAGENT.md):
+redlite delegate --cwd PROJECT --session NAME "the task, with how to verify it"
+redlite setup-claude-code                  # Claude Code plans and reviews, Qwen4 writes through redlite delegate
 ```
 
 **Steering** (dev52). Turn the model's style or topic with a vector added to its residual stream:

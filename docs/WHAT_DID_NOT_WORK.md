@@ -512,3 +512,34 @@ them.
   as mismatches (gaps up to 5.1e-4). The scores there are dense and the two implementations' inputs differ by up
   to 4e-5 after 2000 float32 steps. Measured against the best block's score the gaps are 6.6e-6 to 1.1e-4; the
   tool now uses 5e-4 of the best score, a threshold chosen after the measurement.
+- **The hard agent suite as a ranking of reasoning efforts or Qwen4 files (dev86): saturated.** On the M4 Max through
+  llama.cpp (UD-Q4_K_XL, pi alone, one run each) the six tasks passed 6 of 6 at every effort, off, low, high and
+  xhigh; only time and tokens moved (167 s at low, 522 s at xhigh). In the quick pass of four more builds three
+  passed 6 of 6 and Swift Q4_K_XL 5 of 6. In the speculation sweep one task (`two_bugs`) wandered to the time limit
+  in 2 of 8 runs at thinking low, so one run per setting moves the result by a task, which is the whole difference
+  being looked for. The xhard suite (ten longer tasks with hidden tests and partial credit) was written for this.
+- **llama.cpp's n-gram lookup beside the MTP head for Qwen4 (dev86): no gain.** UD-Q4_K_XL, M4 Max, context 65536,
+  depth 2 with `ngram-mod` on top against depth 2 alone (`qwen4_bench.py`, median of 3): code 100.8 against
+  105.9 tok/s, prose 90.0 against 88.0 tok/s, GPU 0.366 against 0.362 J/token on code; 254 of 469 drafts accepted
+  on code against 245 of 308. In the hard suite (one run) decode was 101.2 against 99.8 tok/s with 67 % of the
+  drafts accepted against 85 %. Not kept.
+- **Deeper MTP drafts for Qwen4 (dev86): faster on code, slower on prose.** Same setup. Depth 3 and 4 decode code at
+  109.3 and 110.3 tok/s against 105.9 at depth 2, but prose at 85.8 and 79.5 against 88.0, and prose costs 0.465
+  and 0.489 GPU J/token against 0.437 (drafts accepted on prose: 238 of 482 and 244 of 618). An agent mixes both;
+  the launcher keeps depth 2. A probability floor of 0.6 on the drafts lowers the energy (depth 4: 0.307 J/token on
+  code, 0.397 on prose) at 2 to 8 % of speed; it is not a default.
+- **Thinking off as the fast setting for the Qwen4 worker (dev86).** In the hard suite (UD-Q4_K_XL, pi alone, one
+  run each) thinking off took 244 s against 167 s at low: more turns, 86,810 prompt tokens evaluated against 40,441,
+  and 4 tool errors against 1. In that run, turning the reasoning off did not save time.
+- **llama.cpp's CPU backend as the parity oracle for Qwen4 (dev86): a trap.** `REDLITE_REF_NGL=0
+  scripts/dev/qwen4_parity.sh` on ISTA-DASLab's IQ3_S "failed": 48 tokens, 228 expert-set mismatches, worst layer
+  6.7e-2, logits 0.58. Nothing in the reference was wrong: (1) the error is already there at layer 0 of token 0,
+  with an identical embedding; (2) `scripts/dev/dequant_check.sh` on that file finds the IQ4_XS, IQ2_XXS, IQ1_M,
+  IQ2_XS, IQ2_S, IQ3_S, BF16, Q8_0 and Q6_K rows bit-identical to ggml; (3) UD-IQ3_XXS, which matches the Metal
+  oracle to 4.0e-5, fails the same way against the CPU oracle (4 tokens, worst layer 3.1e-2, 28 expert-set
+  mismatches). ggml's CPU matrix product with quantized weights quantizes the activations too (Q8_K or Q8_0), where
+  Metal dequantizes the weights and multiplies in float. The parity oracle must run on Metal.
+- **A text older than the model for Qwen4's KL divergence (dev86).** The first text tried for
+  `llama-perplexity --kl-divergence`, older files of this repository, was partly memorized (perplexity 1.14 on the
+  first file). The measurement uses dev86 files written after the model's release instead (reference perplexity
+  3.8681 +/- 0.068 with UD-Q6_K_XL).

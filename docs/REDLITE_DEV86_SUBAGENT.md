@@ -1,0 +1,284 @@
+# Red Lite dev86: the local Qwen4 as a sub-agent
+
+Status: implemented and used on one machine, an Apple M4 Max 48 GiB (macOS 27.0.1), with Qwen4-35B-A3B served by
+llama.cpp 3a4d304 on Metal behind `redlite serve --qwen4`. The loop guard, the tool-call timeout and the retries are
+synthetically tested (fake pi scripts in `tests/test_worker.py`); the tool-call timeout and the retries have not
+acted in a real run yet. Nothing here was measured on a 24 GiB Mac. None of it uses Red Lite's own Metal code: the
+native Metal decode of Qwen4 (`native/redmetal_qwen4.m`) has passed only a model-free parity test.
+
+The aim: the local model as a worker that writes code for the owner's other tools (Claude Code, an agent on another
+machine, the pi coding agent, any OpenAI client), with the best ratio of quality, speed and energy that one Mac can
+give. A stronger model or a script plans and reviews; the local model writes. Background and the port's numbers:
+[REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md); open tests:
+[REDLITE_DEV86_QWEN4_TESTPLAN.md](REDLITE_DEV86_QWEN4_TESTPLAN.md).
+
+## 1. `redlite delegate`
+
+```bash
+redlite delegate --cwd PROJECT "Add a --dry-run flag to tool.py and a test for it; run the tests"
+redlite delegate --cwd PROJECT --session NAME --task-file - <<'TASK'
+<the brief>
+TASK
+redlite delegate --cwd PROJECT --review 1 --task-file brief.txt     # the model reviews its own work once
+```
+
+One task for Qwen4, run by the pi coding agent (`npm install -g @earendil-works/pi-coding-agent`) in the working
+directory, over the server's OpenAI endpoint (`redlite/worker.py`; nothing in it talks to the model directly). When
+nothing answers `/health` on the port, it starts `redlite serve --qwen4 --port PORT --context CONTEXT` detached,
+logs to `~/.cache/redlite/qwen4-server-PORT.log` and waits up to 600 s for it. pi runs with a provider written to a
+temporary directory, without extensions or skills, offline.
+
+| Option | Default | What it does |
+|---|---|---|
+| `TASK...` / `--task-file FILE` | | the task in plain words, or read from a file (`-` for stdin) |
+| `--cwd DIR` | `.` | the directory the model works in |
+| `--thinking` | `high` | reasoning effort: `off`, `low`, `high`, `xhigh` (`default` passes none) |
+| `--timeout S` | 3600 | the whole task, retries included |
+| `--tool-timeout S` | 600 | a tool call still running after this long has its commands killed; 0 never (section 5) |
+| `--retries N` | 1 | starts the task again after a loop stop or a hung tool call (section 5) |
+| `--session NAME` | none | keeps the conversation; the same name later continues it |
+| `--review N` | 0 | up to N rounds of self-review in a second conversation |
+| `--port P` | 8080, or `REDLITE_PORT` | the server's port |
+| `--context N` | 131072 | the context of a server this command starts |
+| `--no-start` | | fail when no server answers instead of starting one |
+| `--no-loop-guard` | | do not stop a run whose reasoning repeats itself |
+| `--no-context-files` | | do not load the directory's `AGENTS.md` / `CLAUDE.md` |
+| `--json` / `--quiet` | | the report as JSON / no progress lines on stderr |
+
+**Exit codes.** 0: the task ended normally (`DELEGATE DONE`). 124: the time limit was reached. 125: the loop guard
+stopped the run. 126: a tool call hung and did not return after its command was killed. Any other code is pi's own
+exit code, or 1 when no run could start (pi missing, no server); the report then begins `DELEGATE FAILED`. A stop
+leaves the files the model changed in place.
+
+**The report** is short and written for the planner that reads it:
+
+- a head line: `DELEGATE DONE`, `DELEGATE STOPPED: ...` (time limit, looping reasoning, hung tool call) or
+  `DELEGATE FAILED: ...`;
+- `## The local model's report`: the model's last text message, its own summary;
+- `## Files changed (N)`: the `git status --porcelain` lines that are new since the start, or, outside a git work
+  tree, the files whose modification time or size changed (hidden folders skipped); at most 60 listed;
+- `## Review i` for each self-review;
+- `## Run`: wall time, turns, tool calls and how many failed, tokens written, characters of reasoning, tool calls
+  killed by the timeout, retries and why, and the session name to continue.
+
+`--json` prints the whole record, which also holds pi's input and cached token counts, the longest repetition seen
+in the reasoning (`max_repeat`) and the paths of the event logs.
+
+**Sessions.** `--session NAME` stores pi's conversation in `~/.cache/redlite/delegate-sessions` (`REDLITE_STATE_DIR`
+moves `~/.cache/redlite`). A follow-up with the same name continues it: the model remembers what it read and wrote,
+and llama-server re-reads only the new tokens. Without a name every task starts a fresh conversation.
+
+**`--review N`** (`worker.delegate_reviewed`) is the offline form of supervision: after the task, a second
+conversation of the same model with no memory of the first, reasoning `high`, no context files and without pi's
+`edit` and `write` tools, checks the result against the task and answers `LGTM` or a numbered list of verified
+defects. The list goes back to the first conversation, which fixes them; at most N rounds. Files the reviewer
+changed anyway are recorded.
+
+**Event logs.** Every run's pi event stream (JSON lines) is written to `~/.cache/redlite/delegate-logs` (the newest
+50 are kept) and the report lists the files. The reason: in an xhard run the loop guard stopped a task and nothing
+was left to say why.
+
+## 2. Callers
+
+**Claude Code.** `redlite setup-claude-code` copies `integrations/claude-code/redlite-worker/SKILL.md` to
+`~/.claude/skills/redlite-worker/` (`--project DIR` installs it into that project's `.claude/`; `--dry-run` shows
+the path). In Claude Code: ask for the local worker, or type `/redlite-worker`. The skill tells the planner:
+
+- you plan and review, the local model writes; you edit code yourself only for a point the worker failed twice;
+- one task at a time (the server has one slot), in the background when it is long; one `--session` per piece of
+  work, a new name for unrelated work;
+- `--thinking high` by default, `low` for mechanical edits, `xhigh` for algorithms and hard bugs;
+- a brief states the goal, the files to touch and not to touch, concrete acceptance criteria, the conventions it
+  cannot guess, and the exact verification command it must run;
+- after every run: read the diff, run the tests yourself, check each criterion; send corrections in the same
+  session, up to three rounds;
+- requirements, design, secrets, deployment, git history and the final judgement stay with the planner.
+
+**pi.** `redlite setup-pi --qwen4 [--port P] [--context N]` adds the provider `redlite-qwen4` to pi's
+`models.json` (other providers are kept; a new file is created with mode 0600). Then
+`pi --provider redlite-qwen4 --model qwen4-35b-a3b`. The provider maps pi's thinking levels to the four efforts the
+template knows and sends Qwen's sampling: temperature 1.0, top-p 0.95, top-k 20 with thinking; temperature 0.7,
+top-p 0.8, presence penalty 1.5 with thinking off.
+
+**Any OpenAI client.** Endpoint `http://HOST:PORT/v1`, model id `qwen4-35b-a3b`, `reasoning_effort` one of `off`,
+`low`, `high`, `xhigh` (llama-server answers 400 to `minimal`, `medium` and `max`). `GET /health` answers once the
+model is loaded; `redlite delegate` uses it to find a running server.
+
+**An agent on another machine.** The server listens on 127.0.0.1 unless told otherwise. For the network:
+
+```bash
+redlite serve --qwen4 --host 0.0.0.0 --port 8080 --engine-args --api-key-file FILE
+```
+
+`--engine-args` passes the rest to llama-server; the client sends the key as a bearer token. The Hermes agent is one
+such caller: its configuration was not changed in this milestone, and no run over the network is recorded here.
+
+## 3. Which file
+
+`redlite serve --qwen4 NAME` takes a path, a download alias (`ista-iq3s`, `qwen4-swift-q4`), a catalog key or a
+build's folder name, and lists the builds on disk when the name is unknown. The default file per RAM class is
+unchanged: UD-Q4_K_XL from 40 GiB, UD-IQ3_XXS below. New downloads (part 1 only, decimal GB):
+
+| Alias | Build | Part 1 |
+|---|---|---:|
+| `qwen4-ista-iq3s` | ISTA-DASLab GSQ-RCO IQ3_S | 16.61 GB |
+| `qwen4-ista-iq3xxs` | ISTA-DASLab GSQ-RCO IQ3_XXS | 15.54 GB |
+| `qwen4-swift-iq3s` | Swift (a fine-tune of Qwen4 trained to think less) on ISTA-DASLab's IQ3_S allocation | 16.61 GB |
+| `qwen4-swift-q4` | Swift Q4_K_XL | 24.72 GB |
+| `qwen4-table` | the n-gram table alone (unsloth's UD-Q4_K_XL part 2, IQ4_NL) | 11.52 GB |
+
+The catalog fetches part 1 only: ISTA-DASLab ships its n-gram table as BF16 (41.0 GB) or Q8_0 (21.8 GB), and
+Swift's Q4_K_XL part 2 is the same file as unsloth's (below). When part 2 is not next to part 1,
+the launcher passes the smallest `*-00002-of-00002.gguf` under `models/qwen4/` to llama-server as `--ple`, and stops
+with a message when there is none. They get a 131072 context until measured.
+
+**The lent table is the same tensor.** Swift's published sha256 of its Q4_K_XL part 2 equals unsloth's UD-Q4_K_XL
+part 2 (11,520,258,240 bytes): the fine-tune did not change the table. On the M4 Max, unsloth's UD-Q4_K_XL and
+UD-IQ3_XXS part 2 files are byte-identical (`cmp`). llama.cpp 3a4d304 loads an ISTA-DASLab part 1 with `--ple`
+pointing at unsloth's part 2, and every row below that is not an unsloth file ran that way.
+
+**Quick pass** (M4 Max 48 GiB, llama.cpp 3a4d304 on Metal, context 65536, MTP depth 2, 2026-12-18 and 19):
+
+- KL divergence from UD-Q6_K_XL of the base model: `llama-perplexity --kl-divergence`, 72 chunks of 512 tokens of
+  dev86 files written after the model's release (reference perplexity 3.8681 +/- 0.068). For the two Swift builds
+  the number mixes quantization and fine-tuning: it is a distance from the base model, not a quantization error.
+- Speed and memory: `scripts/dev/qwen4_bench.py` (greedy, thinking off): a fresh prompt of 3.4K and 25.6K tokens,
+  400 tokens of code and of prose. GPU J/token: the GPU energy counter of IOReport over the decode runs
+  (`scripts/dev/energy.c`); without root on macOS 27 only the GPU counter moves, so it is the GPU alone.
+- Hard suite: the existing six tasks, thinking low, one run.
+
+| File | Part 1 | Mean KLD | Median | 99 % | Same top token | PPL | Prompt 3.4K / 25.6K | Decode code / prose | GPU J/token code / prose | Resident | Hard suite | Wall |
+|---|---:|---:|---:|---:|---:|---:|---|---|---|---:|---|---:|
+| UD-Q4_K_XL | 24.72 GB | 0.030267 | 0.006061 | 0.299400 | 93.943 % | 3.874754 | 1054 / 959 tok/s | 97.8 / 81.4 tok/s | 0.41 / 0.50 | 28.5 GiB | 6/6 | 167 s |
+| UD-IQ3_XXS | | 0.057323 | 0.013125 | 0.540276 | 91.373 % | 3.804609 | | | | | | |
+| ISTA-IQ3_S | 16.61 GB | 0.074287 | 0.014908 | 0.792127 | 90.675 % | 3.900434 | 1102 / 1002 tok/s | 110.7 / 91.3 tok/s | 0.357 / 0.431 | 24.6 GiB | 6/6 | 236 s |
+| ISTA-IQ3_XXS | 15.54 GB | 0.092866 | 0.019261 | 0.955068 | 89.646 % | 3.917062 | 1162 / 1071 tok/s | 108.2 / 85.8 tok/s | 0.344 / 0.427 | 23.6 GiB | 6/6 | 264 s |
+| SWIFT-ISTA-IQ3_S | 16.61 GB | 0.076974 | 0.015999 | 0.797755 | 90.458 % | 3.870358 | 1139 / 1073 tok/s | 109.2 / 89.1 tok/s | 0.345 / 0.417 | 24.5 GiB | 6/6 | 127 s |
+| SWIFT-Q4_K_XL | 24.72 GB | 0.033225 | 0.007017 | 0.318851 | 93.164 % | 3.847336 | 1164 / 1083 tok/s | 108.9 / 85.7 tok/s | 0.343 / 0.430 | 32.0 GiB | 5/6 | 975 s |
+
+- The UD-Q4_K_XL speed, energy and memory come from an earlier run of the same script that evening (GPU 40 W); its
+  hard-suite row is the `low` run of section 4. The quick pass's own bench of UD-Q4_K_XL and UD-IQ3_XXS failed in
+  the script (a missing key, a missing output file), so UD-IQ3_XXS has no speed row.
+- The same UD-Q4_K_XL configuration in the speculation sweep (section 5, median of three) gave 105.9 / 88.0 tok/s
+  and 0.362 / 0.437 J/token: the gap between the two runs is larger than most gaps between files in this table.
+- The two Q4_K_XL builds have the same part 1 size and resident sets of 28.5 and 32.0 GiB; these runs do not
+  explain the difference.
+- By KL divergence the order is UD-Q4_K_XL, Swift Q4_K_XL, UD-IQ3_XXS, ISTA IQ3_S, Swift IQ3_S, ISTA IQ3_XXS. The
+  hard suite does not separate them (section 4); the file choice waits for the xhard results.
+
+## 4. Reasoning effort
+
+The existing hard suite (6 tasks), pi alone, UD-Q4_K_XL, context 65536, MTP 2 drafts, one run per effort,
+2026-12-18 21:43 to 22:03 on the M4 Max. Decode and prompt speed are llama-server's `/metrics` over the whole run
+(sampling at temperature 1.0, real agent turns).
+
+| Effort | Pass | Wall | Completion tokens | Prompt tokens evaluated | Decode | Prompt | Drafts accepted | Thinking chars | Tool errors |
+|---|---|---:|---:|---:|---:|---:|---|---:|---:|
+| off | 6/6 | 244 s | 7439 | 86810 | 87.9 tok/s | 737 tok/s | 4781/5234 (91 %) | 0 | 4 |
+| low | 6/6 | 167 s | 7795 | 40441 | 92.1 tok/s | 740 tok/s | 4806/5918 (81 %) | 6801 | 1 |
+| high | 6/6 | 198 s | 10031 | 43190 | 90.3 tok/s | 755 tok/s | 6207/7584 (82 %) | 10152 | 0 |
+| xhigh | 6/6 | 522 s | 30965 | 121463 | 96.7 tok/s | 737 tok/s | 19030/23760 (80 %) | 43758 | 2 |
+
+Every effort passes 6 of 6: this suite no longer separates anything for Qwen4. Thinking off is not the fastest: it
+took more turns and evaluated about twice the prompt tokens of `low`. `low` was the fastest, and `xhigh` took 2.6
+times the time of `high` for the same result. Because the pass rate does not move, this sweep does not settle the
+default effort (`high` in `redlite delegate`).
+
+## 5. Speculation
+
+UD-Q4_K_XL, context 65536, M4 Max, 2026-12-18 22:11 to 23:28. Bench: `qwen4_bench.py` (greedy, thinking off,
+400 tokens, median of 3), decode tok/s and GPU J/token. Agent: the hard suite at thinking low with pi alone
+(temperature 1.0), decode tok/s from `/metrics` over the run, a different token mix in every run; one run each.
+
+| Setting | Bench code | J/token | Bench prose | J/token | Drafts accepted code / prose | Agent decode | Agent drafts accepted | Hard suite |
+|---|---:|---:|---:|---:|---|---:|---|---|
+| no MTP | 75.1 | 0.415 | 74.9 | 0.430 | | 70.9 | | 5/6 (a tool call hung to the 900 s limit) |
+| depth 1 | 96.7 | 0.345 | 86.3 | 0.398 | 189/209, 164/235 | 92.4 | 88 % | 6/6 |
+| depth 2 (default) | 105.9 | 0.362 | 88.0 | 0.437 | 245/308, 214/370 | 99.8 | 85 % | 5/6 (37 turns, time limit) |
+| depth 3 | 109.3 | 0.364 | 85.8 | 0.465 | 273/378, 238/482 | 111.9 | 83 % | 5/6 (82 turns, time limit) |
+| depth 4 | 110.3 | 0.350 | 79.5 | 0.489 | 287/447, 244/618 | 117.9 | 74 % | 6/6 |
+| depth 3, p-min 0.6 | 104.0 | 0.326 | 80.6 | 0.378 | 259/326, 204/313 | 111.1 | 91 % | 6/6 |
+| depth 4, p-min 0.6 | 107.5 | 0.307 | 78.1 | 0.397 | 272/327, 218/385 | 101.7 | 80 % | 6/6 |
+| depth 2 + ngram-mod | 100.8 | 0.366 | 90.0 | 0.400 | 254/469, 218/359 | 101.2 | 67 % | 6/6 |
+
+(Speeds in tok/s.) The MTP head gives +29 % on code and +15 % on prose at depth 1, +41 % and +17 % at depth 2, for
+the same or less GPU energy per token. Depths 3 and 4 add 3 to 4 % on code and lose 3 to 10 % on prose, with more
+energy per prose token. A probability floor of 0.6 on the drafts (`--spec-draft-p-min 0.6`) trades 2 to 8 % of
+speed for 10 to 15 % less GPU energy per token; it is not a default, and whether to offer it is open. llama.cpp's
+n-gram lookup (`ngram-mod`) on top of the MTP head gave no gain. The launcher keeps depth 2. The failures in the
+last column are one task (`two_bugs`) wandering to the time limit in 2 of 8 runs, and one hung tool call: one run
+per setting is not enough to rank anything on pass rate.
+
+## 6. The guards
+
+**Loop guard.** While pi streams, the worker reads the reasoning of the current message. About every 2000 new
+characters it looks at the last 20,000: when any run of 12 words occurs 6 times, it stops the run (exit 125) and
+the files stay as they are. `--no-loop-guard` turns it off. What is measured: in an xhard run it stopped a task, which
+is why the event logs are now kept. It reads only the reasoning, so it does not catch an agent that wanders over
+many turns: the two `two_bugs` runs that reached the time limit in the speculation sweep (pi alone, no guard) had
+no reasoning text at all.
+
+**Tool-call timeout.** pi 1.3.0 has no default timeout for its bash tool (the model may pass one per call; no
+setting or environment variable sets a default). In the speculation sweep's no-MTP run one task sat at the 900 s
+limit after a single tool call whose command never returned. The worker follows pi's `tool_execution_start` and
+`tool_execution_end` events: a call still open after `--tool-timeout` seconds (default 600) has every process below
+pi killed with its process group (pi starts each command in a group of its own), so the call returns an error and
+the model goes on; the report counts it. If the call has not ended 30 s after the kill, the run stops with exit 126.
+Known limit: the kill takes every process below pi, not only the timed-out call's. Tested with fake pi scripts
+only.
+
+**Retries.** After a loop stop or a hung tool call, `redlite delegate` starts the task again, up to `--retries`
+times (CLI default 1; the function's default is 0, so evaluations keep their earlier behaviour), within the same
+`--timeout` and only when at least 60 s are left. The new prompt says that a previous attempt was stopped and that
+files may be partly changed. Tested with a fake pi (`tests/test_worker.py`); it has not run with a real pi yet.
+
+## 7. Evaluation tools
+
+```bash
+python3 scripts/dev/agent_eval.py --qwen4 --port 8080 --context 65536 --server-log LOG --suite hard \
+    --thinking low --driver pi --json out.json [--runs N] [--energy .deps/redmetal/redlite-energy]
+python3 scripts/dev/agent_eval.py --qwen4 ... --suite xhard --driver delegate --retries 1 --keep DIR
+python3 scripts/dev/agent_tasks_xhard.py --selftest [--tasks a,b]
+python3 scripts/dev/agent_tasks_xhard.py --extract ID DIR [--solved]
+python3 scripts/dev/xhard_report.py xhard_NAME_EFFORT_DRIVER_rRUN.json ...
+cc -O2 -o .deps/redmetal/redlite-energy scripts/dev/energy.c -framework CoreFoundation -lIOReport
+python3 scripts/dev/qwen4_bench.py --port 8091 --json out.json --energy .deps/redmetal/redlite-energy
+```
+
+- `agent_eval.py --qwen4` drives a `redlite serve --qwen4` server: pi's provider with reasoning, token counts and
+  draft acceptance from `/metrics`, turns, tool errors and repetition from pi's event stream, partial scores.
+  `--driver` chooses who does each task: `pi` (the model alone), `delegate` (`redlite delegate`, with its guards),
+  `review` (delegate, then a self-review and a fix, `--review-rounds`), `claude` (Claude Code headless plans and
+  reviews with the `redlite-worker` skill as instructions, the model writes through `redlite delegate`; Edit and
+  Write are withheld from the supervisor and every shell command it runs is kept, so a run where it wrote code
+  itself can be found; the supervisor's tokens and cost are reported; `--supervisor-model`). `--energy` records the
+  GPU Joules of each task, `--keep` keeps pi's event streams, `--runs` repeats every task.
+- Smoke runs, one task each, M4 Max: `--driver delegate` on `rename` passed in 10.3 s; `--driver claude` (Sonnet 5.5
+  as supervisor) on `two_bugs` passed in 36.1 s wall with 1 delegation, 8 supervisor turns, 22.5K new and 102K
+  cached input tokens, 1775 output tokens and $0.118; the model alone took 91 s on that task.
+- The xhard suite (`scripts/dev/agent_tasks_xhard.py`): ten self-contained tasks of several minutes each (an
+  interpreter from a specification, a refactor that must keep behaviour, a stale report rebuilt from data, a C
+  port, a worker pool, a schema migration, a CLI report, a speed-up against a reference, a config parser, house
+  rules to follow), graded by hidden tests run in subprocesses with timeouts and partial credit (`SCORE
+  passed/total`). `--selftest` checks that every untouched fixture fails its check and that the reference solution
+  (`agent_tasks_xhard_solutions.py`, never copied into a work directory) passes it in full.
+- `xhard_report.py` turns the JSON files of xhard runs, named `xhard_NAME_EFFORT_DRIVER_rRUN.json`, into a summary
+  table (tasks passed, hidden-test score, wall time, tokens, GPU kJ, stops and retries per run) and a per-task table.
+
+## Scope boundary
+
+- Every number is from one Apple M4 Max 48 GiB (macOS 27.0.1) through llama.cpp 3a4d304 on Metal. Nothing was run
+  on a 24 GiB Mac (the M4 Pro is offline).
+- The sweeps (reasoning effort, speculation) ran once per setting, and the quick pass ran the hard suite once per
+  file. That suite is saturated; none of these runs ranks efforts or files on quality.
+- The loop guard, the tool-call timeout and the retries are tested with fake pi scripts only. The tool-call timeout
+  and the retries have not acted in a real run.
+- The `claude` driver was smoke-tested on one task, the `delegate` driver on one task; the `review` driver has no
+  recorded run here.
+- GPU energy is the GPU counter only; the CPU and memory counters do not move without root on macOS 27.
+- The KL divergence of the Swift builds is a distance from the base model, mixing quantization and fine-tuning.
+- No caller other than pi and the evaluation's headless Claude Code ran against the server in these notes; Hermes'
+  configuration was not changed, and no run over the network with an API key is recorded.
+- Red Lite's native Metal decode of Qwen4 passed only model-free parity on a synthetic GGUF. It has not run on a
+  real model, and no speed of it is claimed.
+- The xhard suite's results are not part of this document yet.

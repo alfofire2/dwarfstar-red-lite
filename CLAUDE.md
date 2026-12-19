@@ -44,6 +44,18 @@ bash scripts/dev/build_ref_llama.sh   # dev-only oracle linked against the boots
 scripts/bootstrap_qwen4.sh      # dev86: second pinned llama.cpp (.deps/llama.cpp-qwen4) for `redlite serve --qwen4` (Qwen4-35B-A3B, models/qwen4/)
 bash scripts/build_qwen4.sh     # dev86: redlite-qwen4 (Qwen4 CPU reference: audit, parity, greedy) + its model-free offline test
 scripts/dev/qwen4_parity.sh MODEL [--long]   # dev86: redlite-qwen4 vs llama.cpp at the Qwen4 pin (oracle: REDLITE_LLAMA_DIR=.deps/llama.cpp-qwen4 REDLITE_REF_NAME=redlite-ref-llama-qwen4 bash scripts/dev/build_ref_llama.sh)
+bash scripts/build_qwen4_metal.sh   # dev86: redlite-qwen4-metal-test (Qwen4 Metal decode vs the CPU reference on a synthetic GGUF; model-free, in make native)
+.deps/redmetal/redlite-qwen4 metal-parity MODEL --tokens IDS [--cache-mib N] [--max-tokens N]   # dev86: Qwen4 Metal decode vs the CPU reference on a real model (not run yet)
+.deps/redmetal/redlite-qwen4 tokenize MODEL --text "..." | --file F [--no-special] [--chat]   # dev86: native Qwen4 tokenizer, ids as the oracle prints them
+.deps/redmetal/redlite-qwen4 generate MODEL --prompt "..." [--chat] [--metal] [--max-tokens N]   # dev86: greedy text on the CPU reference (--metal: the Metal decode, not run on a real model yet)
+scripts/dev/qwen4_tokenizer_check.sh MODEL   # dev86: native tokenizer vs llama.cpp at the Qwen4 pin, 71 lines in three modes (REDLITE_QWEN4_PLE=FILE for a build without its part 2)
+redlite serve --qwen4 NAME      # dev86: a Qwen4 build by path, alias or folder (ista-iq3s, swift-q4, ISTA-IQ3_S); a build without its n-gram table borrows one (--ple)
+redlite download qwen4-ista-iq3s | qwen4-ista-iq3xxs | qwen4-swift-iq3s | qwen4-swift-q4 | qwen4-table   # dev86: part 1 of ISTA-DASLab's / Swift's builds, or the n-gram table alone (11.52 GB)
+redlite delegate --cwd DIR [--session NAME] [--review N] "TASK"   # dev86: one task for the local Qwen4 through pi; exit 0, 124 time limit, 125 loop, 126 hung tool call (docs/REDLITE_DEV86_SUBAGENT.md)
+redlite setup-claude-code [--project DIR]   # dev86: installs the redlite-worker skill (Claude Code plans and reviews, the local Qwen4 writes)
+python3 scripts/dev/agent_eval.py --qwen4 --port P --server-log LOG --suite hard|xhard --driver pi|delegate|review|claude [--thinking E] [--energy BIN] --json OUT   # dev86: agent suites against redlite serve --qwen4
+python3 scripts/dev/agent_tasks_xhard.py --selftest   # dev86: every xhard fixture fails its hidden check, every reference solution passes it
+python3 scripts/dev/xhard_report.py xhard_NAME_EFFORT_DRIVER_rRUN.json ...   # dev86: Markdown tables of xhard runs (summary and per task)
 make bootstrap                  # clone+build the pinned llama.cpp and oversized-moe-runtime into .deps/ (Apple Silicon only, slow)
 ```
 
@@ -171,6 +183,15 @@ router near-tie at position 1035 is documented in `docs/REDLITE_DEV18_ENGINE.md`
    (`rl_stop_scan`), and state reuse across requests only when the new prompt ids extend the
    held ids exactly (`rl_prefix_reuse`; `server.reuse_greedy` checks warm == cold greedy).
 
+6. **Qwen4 (dev86).** `redlite/worker.py` is the sub-agent layer behind `redlite delegate`: it runs the pi coding
+   agent against `redlite serve --qwen4` (llama.cpp), watches pi's event stream (loop guard, tool-call timeout,
+   retries), keeps the event logs and writes the report a planner reads; it never talks to the model itself. Its
+   tests use fake pi scripts (`tests/test_worker.py`). The native files are `redlite_native_qwen4.[ch]` (CPU
+   reference of the whole graph, the oracle), `redmetal_qwen4.m` (Metal decode behind `rl_qwen4`, model-free
+   parity only), `redlite_native_qwen4_private.h`, `redlite_native_qwen4_cli.c` (`redlite-qwen4`),
+   `redlite_native_qwen4_fixture.[ch]` (the synthetic `qwen4exp` GGUF shared by `redlite_native_qwen4_offline_test.c`
+   and `redlite_native_qwen4_metal_test.c`); `scripts/qwen4_metal_sources.sh` lists the Metal sources.
+
 ### Native source conventions
 
 File prefixes tell you what a file is:
@@ -238,7 +259,8 @@ executables, so ABI-visible changes there affect both layers.
 
 - **The pinned llama.cpp is an oracle only.** `scripts/dev/ref_llama/` dumps
   activations/logits/greedy tokens for comparison; it must never be linked into a
-  runtime binary, and Python stays development-only.
+  runtime binary, and Python stays development-only. The parity oracle must run on Metal: llama.cpp's CPU backend
+  quantizes the activations and differs by the order of 1e-2 (dev86, `docs/WHAT_DID_NOT_WORK.md`).
 - **Honesty about validation is a project rule.** Docs and CHANGELOG distinguish
   "implemented", "synthetically tested", and "field-validated" **naming the machine**:
   the dev18 record and the 24 GiB memory policy come from an Apple M4 Pro / 24 GiB;

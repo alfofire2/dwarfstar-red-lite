@@ -1,4 +1,4 @@
-# Red Lite dev86: Qwen4, state and test plan (2026-12-12)
+# Red Lite dev86: Qwen4, state and test plan (2026-12-12, state updated 2026-12-19)
 
 The working list for the Qwen4 work: where it stands, every test still to run, what to try, and what could be
 integrated afterwards. Nothing below the "State" section has been run unless a line says so. Background, numbers
@@ -11,31 +11,56 @@ no dependency on third-party engines.
 
 ## 1. State
 
-Branch `dev86/qwen4`, six commits ahead of `main`, local only (not pushed, no PR). `scripts/dev/local_ci.sh` passes
-on its tip (7b2b82c).
+Branch `dev86/qwen4`, 17 commits ahead of `main` at b7ec31b, local only (not pushed, no PR). `make test` passes
+on b7ec31b (154 tests); `scripts/dev/local_ci.sh` passed on 7b2b82c and is still to run on the tip.
 
 | Piece | State | Checked how |
 |---|---|---|
 | `redlite serve --qwen4` (llama.cpp 3a4d304 behind the launcher), `redlite download qwen4*`, `redlite setup-pi --qwen4` | usable today | M4 Max 48 GiB: 106 tok/s with MTP, 880 to 915 tok/s prompt, 3 of 3 needles at 251K, hard agent suite 12 of 12 |
+| `redlite serve --qwen4 NAME`, ISTA-DASLab and Swift builds in the catalog, a borrowed n-gram table (`--ple`) | usable today | M4 Max: the four builds served and measured ([REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md), section 3) |
+| `redlite delegate` (sub-agent through pi: loop guard, tool-call timeout, retries, `--review`), `redlite setup-claude-code` | implemented | used by the evaluation runs on the M4 Max; the guards and retries with fake pi scripts only (`tests/test_worker.py`) |
 | `redlite-qwen4`: CPU reference of the whole graph (about 2.6 tok/s, an oracle) | done | against llama.cpp on the M4 Max: UD-Q4_K_XL short and 2200-token checks, UD-IQ3_XXS and UD-Q6_K_XL short checks |
 | GGUF reader: `qwen4exp.*`, integer metadata arrays, IQ4_NL, BF16, split part 2 | done | offline test, fuzz, `make sanitize` |
-| Routed-expert decoder: Q5_K and Q6_K on CPU and Metal | done, model-free | bit-identical to the dense dequantizers; Metal executor on 11 type pairs, 2.1e-7 |
-| Metal decode of Qwen4 | not started | design notes in the plan, stage 3 |
-| Batched prefill, MTP block, tokenizer and template, server, checkpoints for Qwen4 | not started | |
+| Routed-expert decoder: Q5_K, Q6_K and IQ2_XXS on CPU and Metal; IQ2_XS and IQ1_M rows in the CPU quant reference | done, model-free | bit-identical to the dense dequantizers; Metal executor on 26 type pairs, 2.68e-7 |
+| Metal decode of Qwen4 (`native/redmetal_qwen4.m`, H1) | implemented, model-free parity only | synthetic 16-layer GGUF, 40 tokens CPU against Metal: router ids and kept blocks equal, logits 1.88e-5; not run on a real model |
+| Tokenizer (`qwen4` pre-tokenizer), `redlite-qwen4 tokenize` / `generate` (H7, tokenizer part) | done | 71 lines in three modes identical to llama.cpp on UD-Q4_K_XL and ISTA IQ3_XXS (M4 Max) |
+| Batched prefill, MTP block, chat template beyond one user turn, server, checkpoints for Qwen4 | not started | |
 | Anything on 24 GiB | not measured | the M4 Pro was offline |
 
-Files on disk (`models/qwen4/`, 111 GB): UD-Q4_K_XL, UD-Q6_K_XL, UD-IQ3_XXS, the MTP head. The Qwen3 Red Lite
+Files on disk (`models/qwen4/`, 111 GB on 2026-12-12): UD-Q4_K_XL, UD-Q6_K_XL, UD-IQ3_XXS, the MTP head. The Qwen3 Red Lite
 files (CF2, CG2, F2, G2; 98 GB) were deleted from this Mac on 2026-12-12 after checking that each is on Hugging
 Face with the same byte size (`redlite download` fetches them again). The Bartowski Instruct IQ2_XXS reference and
-the Qwen3 MTP file are still in `models/`. 150 GiB free after the deletion.
+the Qwen3 MTP file are still in `models/`. 150 GiB free after the deletion. Added on 2026-12-18/19: part 1 of
+ISTA-DASLab's IQ3_S and IQ3_XXS and of Swift's IQ3_S and Q4_K_XL (15.54 to 24.72 GB each).
 
-Open decisions that are the user's:
+Results so far of the numbered tests below (M4 Max 48 GiB; files and settings through llama.cpp 3a4d304 on Metal,
+one run each unless said). SUBAGENT is [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md), PLAN is
+[REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md), WHAT_DID_NOT_WORK is `docs/WHAT_DID_NOT_WORK.md`:
+
+| # | Result | Where |
+|---|---|---|
+| B1 | yes: llama.cpp 3a4d304 loads ISTA-DASLab's and Swift's part 1 with unsloth's table passed as `--ple` | SUBAGENT, section 3 |
+| B2 | partly: unsloth's IQ4_NL table serves every build (Swift's published table hash equals it; unsloth's two tables on disk are byte-identical). The comparison with the Q8_0 table was not run | SUBAGENT, section 3 |
+| B3 | done for six files against UD-Q6_K_XL, 72 chunks of 512 tokens (UD-Q4_K_XL 0.0303 to ISTA IQ3_XXS 0.0929 mean KLD); ISTA's IQ2_S and Q2_K_XL were not downloaded | SUBAGENT, section 3 |
+| B4 | the decoders the two GSQ-RCO builds need were added (model-free); `dequant_check.sh` on ISTA IQ3_S finds its types bit-identical to ggml. No `audit` output is recorded | PLAN, stage 3 |
+| B5 | done at a 65536 context with prompts of 3.4K and 25.6K tokens (not 8K and the longest context); UD-IQ3_XXS has no speed row | SUBAGENT, section 3 |
+| B6, B10 | the xhard runs are in progress; the hard suite saturates (Swift Q4_K_XL 5 of 6, the others 6 of 6) | SUBAGENT, section 3 |
+| C2 | on the existing hard suite, not the section 4 suite: 6 of 6 at every effort, 167 s at low to 522 s at xhigh | SUBAGENT, section 4 |
+| C8 | the drivers exist (`agent_eval.py --driver pi/delegate/review/claude`); smoke runs of one task each | SUBAGENT, section 7 |
+| C9 | a loop guard in `redlite delegate` (client side, not in the server); no count per file or effort yet | SUBAGENT, section 6 |
+| F1 | depths 1 to 4 and no MTP, with and without a draft probability floor, on code and prose with GPU J/token | SUBAGENT, section 5 |
+| F2 | partly: n-gram lookup beside MTP depth 2 gave no gain; lookup without MTP not measured | WHAT_DID_NOT_WORK |
+| H1 | done | PLAN, stage 3 |
+| H7 | the tokenizer part is done; the template byte for byte, every reasoning level and tools are not | PLAN, stage 3 |
+
+Open decisions that are the user's (approvals of 2026-12-18 noted):
 
 - Real-model runs of Red Lite's own Metal code on the M4 Max (macOS 27.0.1 has panicked in `IOGPUFamily` under
-  that kind of work): not yet allowed, asked on 2026-12-10.
-- Downloading ISTA-DASLab's files (section 3).
-- Push and PR of `dev86/qwen4`.
-- Whether and when Hermes moves to Qwen4 (the rule of the wiki page `modelli-e-instradamento` applies).
+  that kind of work): allowed on 2026-12-18 for this weekend, to run last, after the push; not run yet.
+- Downloading ISTA-DASLab's files (section 3): allowed and done (four builds, part 1 only).
+- Push and PR of `dev86/qwen4`: allowed at the end of the weekend run, without merge.
+- Whether and when Hermes moves to Qwen4 (the rule of the wiki page `modelli-e-instradamento` applies): its
+  configuration is left to the user and was not changed.
 
 ## 2. Tests owed by what is already written
 
@@ -293,3 +318,5 @@ from zero and not a fork, and names DwarfStar among the engines of the time.
 - This is a plan. Apart from section 1, nothing here is a result.
 - Numbers quoted from colibri or Strata are theirs, on their machines; none was reproduced.
 - Every Red Lite number in section 1 is from the Apple M4 Max 48 GiB.
+- The results in section 1 come from one run per setting unless a row says otherwise; files and settings were
+  measured through llama.cpp. The Metal decode of Qwen4 has passed model-free parity only. The xhard results are not in this document.

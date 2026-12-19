@@ -18,13 +18,54 @@
   - Against llama.cpp at the Qwen4 pin on the M4 Max (UD-Q4_K_XL): same argmax on 48 document tokens and 60 chat
     tokens, logits within 4.3e-5, the same on 160 tokens past position 2040 (where the attention keeps 512 blocks of 4 tokens: 1490 selections
     compared with llama.cpp's, 1477 identical and 13 near-ties), two 32-token greedy continuations identical.
-  - It is a development oracle (about 2.6 tok/s), not a runtime: there is no Metal path, MTP block or tokenizer
-    for Qwen4 yet.
+  - It is a development oracle (about 2.6 tok/s), not a runtime. A Metal decode and a tokenizer were added later
+    (below); there is no MTP block for Qwen4 yet.
   - The routed-expert executor reads Q5_K and Q6_K experts (the types of the 4-bit Qwen4 file besides Q4_K), and
     `redlite-engine kernel-selftest` checks it on synthetic experts of eleven type pairs against the CPU decoder.
   - The 3-bit and 6-bit files (UD-IQ3_XXS, UD-Q6_K_XL) pass the short checks against llama.cpp too.
   - `scripts/dev/qwen4_parity.sh MODEL [--long]` repeats the checks; `redlite-qwen4-offline-test` is the model-free
     test and runs under `make native` and `make sanitize`.
+- **`redlite delegate`: the local Qwen4 as a sub-agent** (dev86). One coding task for Qwen4 behind
+  `redlite serve --qwen4`, run by the pi coding agent in a directory; it prints the model's own summary, the files
+  changed and the run's numbers, and exits 0, 124 (time limit), 125 (loop guard) or 126 (hung tool call).
+  `docs/REDLITE_DEV86_SUBAGENT.md`.
+  - `--session NAME` continues a conversation; `--review N` has a second conversation of the model review the
+    result and send its defects back.
+  - A loop guard stops a run whose reasoning repeats itself. `--tool-timeout` (600 s) kills a command that never
+    returns so the model can go on; `--retries` (1) starts the task again after either stop. Every run's event
+    stream is kept in `~/.cache/redlite/delegate-logs`. The guards and the retries are tested with fake pi
+    scripts only.
+  - `redlite setup-claude-code` installs a Claude Code skill (`redlite-worker`): Claude Code plans and reviews, the
+    local model writes.
+- **More Qwen4 builds** (dev86). `redlite download qwen4-ista-iq3s`, `qwen4-ista-iq3xxs`, `qwen4-swift-iq3s` and
+  `qwen4-swift-q4` fetch part 1 of ISTA-DASLab's GSQ-RCO and Swift's builds (15.54 to 24.72 GB); `qwen4-table`
+  fetches the n-gram table alone (11.52 GB). `redlite serve --qwen4 NAME` takes an alias or a build's folder name.
+  - A build without its n-gram table borrows another build's: the launcher passes it to llama.cpp as `--ple`.
+    Swift's published hash of its table equals unsloth's, and unsloth's UD-Q4_K_XL and UD-IQ3_XXS tables are
+    byte-identical.
+  - M4 Max 48 GiB, context 65536, MTP depth 2: KL divergence from UD-Q6_K_XL 0.033 (Swift Q4_K_XL, where it
+    also measures the fine-tuning) to 0.093 (ISTA IQ3_XXS), against 0.030 for UD-Q4_K_XL; decode 108 to 111 tok/s on code; 23.6 to 32.0 GiB resident. The
+    default file per RAM class is unchanged.
+- **Routed-expert decoders for ISTA-DASLab's builds** (dev86, model-free). IQ2_XXS in the routed-expert decoder on
+  the CPU and in Metal, and IQ2_XS and IQ1_M rows in the CPU quant reference that `redlite-qwen4` reads. The Metal
+  expert executor test covers 26 gate/down type pairs, the 15 of the two GSQ-RCO builds among them: worst relative
+  error 2.68e-7 against the CPU decoder (M4 Max).
+- **Metal decode of Qwen4** (dev86, stage 3 of the port, `native/redmetal_qwen4.m`): one token at a time with
+  persistent state, every matrix product, the hyper-connections, the Gated DeltaNet, the attention with its indexer
+  and the experts on the GPU.
+  - Model-free parity only: on a synthetic 16-layer GGUF, 40 tokens CPU against Metal, router ids and kept blocks
+    equal, logits within 1.88e-5 (M4 Max; `redlite-qwen4-metal-test`, in `make native`).
+  - It has not run on a real model: nothing of it is field-validated and no speed is claimed.
+    `redlite-qwen4 metal-parity MODEL` is the real-model check, not yet run.
+- **Native tokenizer for Qwen4** (dev86): `redlite-qwen4 tokenize` and `redlite-qwen4 generate` (greedy text in, text
+  out on the CPU reference or with `--metal`). `scripts/dev/qwen4_tokenizer_check.sh` compares 71 lines with
+  llama.cpp in three modes: identical on UD-Q4_K_XL and ISTA-DASLab's IQ3_XXS (M4 Max). `generate --metal` has not
+  run on a real model.
+- **Evaluation** (dev86). `scripts/dev/agent_tasks_xhard.py`: ten self-contained coding tasks of several minutes,
+  graded by hidden tests with partial credit, with a self-test; `scripts/dev/xhard_report.py` tabulates the runs.
+  `agent_eval.py --driver pi|delegate|review|claude` chooses who does each task, and `--energy` records its GPU
+  Joules (`scripts/dev/energy.c`). `scripts/dev/qwen4_bench.py` measures speed, draft acceptance, memory and GPU
+  energy of a running `redlite serve --qwen4`.
 
 ## 0.9.8 — 2026-10-21
 
