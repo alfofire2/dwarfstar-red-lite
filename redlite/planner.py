@@ -357,7 +357,7 @@ def select_coder_model(models_dir: str | Path, ram_bytes: int, wired_mib: int = 
 QWEN4_DIR = "qwen4"
 QWEN4_MTP_FILE = "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"
 QWEN4_CONTEXT = {"UD-Q4_K_XL": 262144, "UD-Q6_K_XL": 131072, "UD-IQ3_XXS": 32768,
-                 # ISTA-DASLab GSQ-RCO and Swift builds: not measured yet, a conservative 131072 until they are
+                 # ISTA-DASLab GSQ-RCO and Swift builds: ran the xhard suite at 131072 on the M4 Max 48 GiB, 262144 not tried
                  "GSQ-RCO": 131072, "Swift-": 131072}
 
 

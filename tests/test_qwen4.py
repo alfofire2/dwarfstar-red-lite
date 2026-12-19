@@ -1,10 +1,11 @@
 """dev86: Qwen4-35B-A3B in the launcher (model-free: file selection, the llama-server command, pi's provider)."""
+import io
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from redlite import runner
+from redlite import cli, runner
 from redlite.cli import pi_provider_qwen4
 from redlite.hardware import GIB
 from redlite.model_catalog import resolve_variant
@@ -110,6 +111,24 @@ class Qwen4Tests(unittest.TestCase):
         self.assertIn("-md mtp.gguf --spec-type draft-mtp --spec-draft-n-max 2", text)
         self.assertEqual(cmd[-1], "--foo")
         self.assertNotIn("-md", plain)
+
+    def test_idle_unload_reaches_the_dry_run_command_line(self):
+        def dry_run(*extra):
+            with tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(cli, "NATIVE_MODELS_DIR", Path(d)), \
+                    mock.patch.object(cli, "detect", return_value=mock.Mock(is_apple_silicon=True, ram_bytes=48 * GIB)), \
+                    mock.patch.object(runner, "_first_existing", return_value=Path("/x/llama-server")), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                model = Path(d) / "m.gguf"
+                model.write_bytes(b"x")
+                self.assertEqual(cli.main(["serve", "--qwen4", str(model), "--dry-run", *extra]), 0)
+            return out.getvalue()
+        self.assertNotIn("--sleep-idle-seconds", dry_run())   # not passed by default
+        self.assertIn("--sleep-idle-seconds 45", dry_run("--idle-unload", "45"))
+        for bad in ("0", "-5", "x"):
+            with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit):
+                cli.main(["serve", "--qwen4", "--idle-unload", bad, "--dry-run"])
+            self.assertIn("--idle-unload", err.getvalue())
 
     def test_pi_provider_maps_only_the_efforts_the_template_knows(self):
         p = pi_provider_qwen4(8080, 262144)

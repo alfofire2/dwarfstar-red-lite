@@ -229,7 +229,8 @@ def run_server(model: str, plan: Plan, host: str, port: int, extra: list[str] | 
 
 
 def qwen4_server_cmd(model: str, host: str, port: int, context: int, mtp: str | None = None,
-                     extra: list[str] | None = None, ple: str | None = None) -> list[str]:
+                     extra: list[str] | None = None, ple: str | None = None,
+                     idle_unload: int | None = None) -> list[str]:
     """dev86: llama-server for Qwen4-35B-A3B with the settings measured on the M4 Max (docs/REDLITE_DEV86_QWEN4_PLAN.md).
 
     One slot: every slot holds its own KV cache, and four of them at 262K ran out of GPU memory. Sampling is Qwen's
@@ -243,6 +244,8 @@ def qwen4_server_cmd(model: str, host: str, port: int, context: int, mtp: str | 
         cmd += ["--ple", ple]
     if mtp:
         cmd += ["-md", mtp, "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
+    if idle_unload:   # the model leaves memory after this many idle seconds; the next request loads it again
+        cmd += ["--sleep-idle-seconds", str(idle_unload)]
     return cmd + (extra or [])
 
 

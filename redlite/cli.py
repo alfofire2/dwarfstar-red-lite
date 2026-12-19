@@ -599,7 +599,7 @@ def _serve_qwen4(args) -> int:
         print("[redlite] note: Qwen4 is measured on a 48 GiB Mac only; on this Mac start with a short context")
     try:
         return run_qwen4_server(qwen4_server_cmd(str(model), args.host, args.port, context, mtp, args.extra,
-                                                 str(ple) if ple else None), args.dry_run)
+                                                 str(ple) if ple else None, args.idle_unload), args.dry_run)
     except FileNotFoundError:
         _die("llama.cpp for Qwen4 not built. Run: scripts/bootstrap_qwen4.sh")
 
@@ -714,6 +714,16 @@ def _parse_contexts(value: str) -> list[int]:
     if not contexts or any(v <= 0 for v in contexts):
         raise argparse.ArgumentTypeError("contexts must contain positive integers")
     return contexts
+
+
+def _idle_seconds(value: str) -> int:
+    try:
+        seconds = int(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"expected whole seconds, got {value!r}") from e
+    if seconds < 1:
+        raise argparse.ArgumentTypeError("must be at least 1 second")
+    return seconds
 
 
 def cmd_sweep(args) -> int:
@@ -839,6 +849,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Serve with the native Red Lite runtime (redlite-server) instead of llama-server")
     s.add_argument("--qwen4", action="store_true",
                    help="Serve Qwen4-35B-A3B (models folder qwen4/) through llama.cpp with thinking, MTP and a long context")
+    s.add_argument("--idle-unload", type=_idle_seconds, default=None, metavar="SECONDS",
+                   help="--qwen4: unload the model after SECONDS without a request (llama-server --sleep-idle-seconds); "
+                        "the next request loads it again")
     s.add_argument("--cache-mib", type=int, default=None,
                    help="--native: routed-expert cache in MiB (default: the model's full-residency cache when RAM >= 40 GiB "
                         "and it fits, otherwise 4096)")
