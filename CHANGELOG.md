@@ -54,10 +54,18 @@
 - **Metal decode of Qwen4** (dev86, stage 3 of the port, `native/redmetal_qwen4.m`): one token at a time with
   persistent state, every matrix product, the hyper-connections, the Gated DeltaNet, the attention with its indexer
   and the experts on the GPU.
-  - Model-free parity only: on a synthetic 16-layer GGUF, 40 tokens CPU against Metal, router ids and kept blocks
-    equal, logits within 1.88e-5 (M4 Max; `redlite-qwen4-metal-test`, in `make native`).
+  - Model-free parity only: on a synthetic 16-layer GGUF with 4 residual streams as in the real files, 40 tokens
+    CPU against Metal, router ids and kept blocks equal, logits within 2.25e-5 (M4 Max; `redlite-qwen4-metal-test`,
+    in `make native`).
   - It has not run on a real model: nothing of it is field-validated and no speed is claimed.
     `redlite-qwen4 metal-parity MODEL` is the real-model check, not yet run.
+  - Open check without the GPU (`rl_qwen4_metal_check`, printed by `redlite-qwen4 audit` on macOS): every dense
+    matrix of every layer has a row kernel or becomes a float32 copy (at most 4 GiB), the routed expert tensors slice
+    per expert and each layer's gate/down pair has a decoder (two different legacy-grid types, IQ2_XS with IQ1_M,
+    are now refused at open instead of at the first token). From the tensor directories only: ISTA-DASLab's IQ3_S
+    passes with 241 MiB of float32 copies (its BF16 tensors), UD-Q4_K_XL with 130 MiB; every expert pair of both has
+    a decoder. The audit lists every dense role over all layers with its types. Model-free parity only, not run on a
+    real model.
 - **Batched prefill of Qwen4 on Metal** (dev86, stage 4 of the port): `rl_qwen4_metal_prefill` feeds a chunk of
   tokens layer by layer, every matrix product and the experts batched over the chunk; `redlite-qwen4 metal-parity
   --batch N`, `generate --metal --batch N`.

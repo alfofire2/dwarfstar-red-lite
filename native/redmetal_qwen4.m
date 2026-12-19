@@ -321,18 +321,58 @@ static id<MTLBuffer> q4m_floats(Q4Metal *g, const float *src, size_t n) {
     return b;
 }
 
-static int q4m_has_row_kernel(uint32_t type) {
-    return type == 0u || type == 8u || type == 12u || type == 13u || type == 14u || type == 16u || rl_iq3_supported(type);
+#define Q4M_COPY_LIMIT ((uint64_t)4u << 30)   /* float32 copies of the dense matrices without a row kernel */
+
+/* A dense matrix's float32 copy, counted against the limit (0: it passes the limit; error names the tensor). */
+static int q4m_count_copy(const q4_mat *w, int layer, const char *name, uint64_t *copy, char *error, size_t cap) {
+    if (!w->data) return 1;
+    char full[96];
+    if (layer < 0) snprintf(full, sizeof(full), "%s.weight", name); else snprintf(full, sizeof(full), "blk.%d.%s.weight", layer, name);
+    if (w->rows > 0x7fffffffu) { snprintf(error, cap, "%s has too many rows for the Metal row kernels", full); return 0; }
+    if (q4_metal_row_type(w->type)) return 1;
+    *copy += w->rows * w->ncols * sizeof(float);
+    if (*copy > Q4M_COPY_LIMIT) {
+        snprintf(error, cap, "%s: type %s has no Metal row kernel and the float32 copies would pass 4 GiB", full, rl_gguf_type_name(w->type));
+        return 0;
+    }
+    return 1;
+}
+
+int rl_qwen4_metal_check(const rl_qwen4 *m, uint64_t *copy_bytes, char *error, size_t cap) {
+    const rl_qwen4_info *in = &m->info;
+    uint64_t copy = 0;
+    if (in->ple_conv_kernel > 9u || in->top_k > 16u) { snprintf(error, cap, "unsupported Qwen4 shape for the Metal backend"); return 0; }
+    if (!q4m_count_copy(&m->output, -1, "output", &copy, error, cap) || !q4m_count_copy(&m->out_hc_di, -1, "output_hc_down", &copy, error, cap) ||
+        !q4m_count_copy(&m->out_hc_up, -1, "output_hc_up", &copy, error, cap)) return 0;
+    for (uint32_t l = 0; l < in->n_layer; ++l)
+        for (uint32_t r = 0; r < q4_n_roles; ++r)
+            if (!q4m_count_copy(q4_role_mat(&m->layers[l], r), (int)l, q4_roles[r].name, &copy, error, cap)) return 0;
+    /* routed experts: sliced per expert by the expert cache's map of this file, a decoder for each layer's types */
+    rl_expert_map map;
+    if (!rl_native_build_expert_map(m->gguf.path, in->n_expert, &map, error, cap)) return 0;
+    int ok = 1;
+    if (!map.all_slice_safe || map.layer_count < in->n_layer) { snprintf(error, cap, "the routed expert tensors cannot be sliced per expert"); ok = 0; }
+    for (uint32_t l = 0; ok && l < in->n_layer; ++l) {
+        rl_native_layer_info li;
+        if (!rl_native_get_layer_info(&map, l, &li, error, cap)) { ok = 0; break; }
+        if (li.hidden_size != in->hidden || li.ffn_size != in->ffn_exp || li.expert_count != in->n_expert) { snprintf(error, cap, "layer %u: unexpected routed expert shape", l); ok = 0; }
+        else if (!q4_metal_expert_types(li.ggml_type, li.down_type)) {
+            snprintf(error, cap, "layer %u: routed experts gate/up %s, down %s have no Metal decoder", l, rl_gguf_type_name(li.ggml_type), rl_gguf_type_name(li.down_type));
+            ok = 0;
+        }
+    }
+    rl_native_free_expert_map(&map);
+    if (ok && copy_bytes) *copy_bytes = copy;
+    return ok;
 }
 
 /* A dense matrix for the row kernels: wrapped in place from the mapped file when its type has a kernel, else a
  * float32 copy (counted in the stats). */
 static int q4m_wrap(Q4Metal *g, const rl_gguf_model *gm, const q4_mat *w, mweight *out, const char *what, char *error, size_t cap) {
     out->buf = nil; out->off = 0; out->type = 0; out->rows = 0; out->cols = 0;
-    if (!w->data) return 1;
-    if (w->rows > 0x7fffffffu) { snprintf(error, cap, "%s has too many rows for the Metal row kernels", what); return 0; }
+    if (!w->data) return 1;   /* row count and copy budget: rl_qwen4_metal_check */
     id<MTLBuffer> b = nil;
-    if (q4m_has_row_kernel(w->type)) {
+    if (q4_metal_row_type(w->type)) {
         const size_t page = (size_t)sysconf(_SC_PAGESIZE), payload = (size_t)w->rows * w->row_bytes;
         const uintptr_t base = (uintptr_t)w->data, aligned = base & ~(uintptr_t)(page - 1u);
         size_t len = (size_t)(base + payload - aligned);
@@ -345,10 +385,6 @@ static int q4m_wrap(Q4Metal *g, const rl_gguf_model *gm, const q4_mat *w, mweigh
         out->type = w->type;
     } else {
         const size_t bytes = (size_t)w->rows * w->ncols * sizeof(float);
-        if (g->stats.f32_copy_bytes + bytes > ((uint64_t)4u << 30)) {
-            snprintf(error, cap, "%s: type %s has no Metal row kernel and the float32 copies would pass 4 GiB", what, rl_gguf_type_name(w->type));
-            return 0;
-        }
         b = [g->eng->dev newBufferWithLength:bytes options:MTLResourceStorageModeShared];
         float *f = b ? (float *)b.contents : NULL;
         for (uint64_t r = 0; f && r < w->rows; ++r)
@@ -441,7 +477,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
     const rl_qwen4_info *in = &m->info;
     const uint32_t H = in->hidden, hc = in->hc, W = hc * H, S = in->d_state, D = in->head_dim;
     const uint32_t key_dim = S * in->n_k_heads, value_dim = S * in->n_v_heads, channels = 2u * key_dim + value_dim, kvw = in->n_head_kv * D;
-    if (in->ple_conv_kernel > 9u || in->top_k > 16u) { snprintf(error, cap, "unsupported Qwen4 shape for the Metal backend"); return 0; }
+    if (!rl_qwen4_metal_check(m, NULL, error, cap)) return 0;
     @autoreleasepool {
         Q4Metal *g = [Q4Metal new];
         NSError *le = nil;
@@ -543,14 +579,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
         /* routed experts: the expert cache of the Qwen3-Next engine, on this file's expert map */
         if (!rl_native_build_expert_map(m->gguf.path, in->n_expert, &g->map, error, cap)) goto fail;
         g->have_map = 1;
-        if (!g->map.all_slice_safe || g->map.layer_count < in->n_layer) { snprintf(error, cap, "the routed expert tensors cannot be sliced per expert"); goto fail; }
-        for (uint32_t l = 0; l < in->n_layer; ++l) {
-            rl_native_layer_info li;
-            if (!rl_native_get_layer_info(&g->map, l, &li, error, cap)) goto fail;
-            if (li.hidden_size != H || li.ffn_size != in->ffn_exp || li.expert_count != in->n_expert) { snprintf(error, cap, "layer %u: unexpected routed expert shape", l); goto fail; }
-            if (!rl_iq3_group8_supported(li.ggml_type) && li.ggml_type != 17u && li.ggml_type != 29u) { snprintf(error, cap, "layer %u: routed experts of type %s have no Metal decoder", l, rl_gguf_type_name(li.ggml_type)); goto fail; }
-            if (!rl_iq3_group8_supported(li.down_type) && li.down_type != 17u && li.down_type != 29u) { snprintf(error, cap, "layer %u: routed experts of type %s have no Metal decoder", l, rl_gguf_type_name(li.down_type)); goto fail; }
-        }
+        if (!g->map.all_slice_safe) { snprintf(error, cap, "the routed expert tensors cannot be sliced per expert"); goto fail; }   /* the rest: rl_qwen4_metal_check */
         g->experts = rl_native_metal_create(m->gguf.path, &g->map, (uint64_t)(cache_mib ? cache_mib : 4096u) * 1024ull * 1024ull, 64u, error, cap);
         if (!g->experts) goto fail;
         rl_qwen4_metal_reset(m);

@@ -1,6 +1,7 @@
 /*
  * dev86: redlite-qwen4, the Qwen4-35B-A3B CPU reference as a tool.
- *   audit  MODEL                                  hyper-parameters, layer kinds and tensor types
+ *   audit  MODEL                                  hyper-parameters, layer kinds and tensor types; on macOS also the
+ *                                                 Metal backend's open checks (tensor directory only, no GPU)
  *   parity MODEL --tokens IDS --ref DUMP          compare with a llama.cpp dump (redlite-ref-llama-qwen4 logits --out);
  *          [--ref-from N]                         the dump starts at token N (the oracle's --dump-from)
  *          [--router-ref FILE]                    llama.cpp's top-k ids of every layer and token (the oracle's --router-out,
@@ -525,6 +526,11 @@ int main(int argc, char **argv) {
     int rc = 0;
     if (strcmp(cmd, "audit") == 0) {
         rl_qwen4_print_audit(m, stdout);
+#ifdef RL_QWEN4_METAL
+        uint64_t copy = 0;
+        if (rl_qwen4_metal_check(m, &copy, err, sizeof(err))) printf("Metal open check (no GPU): OK, float32 copies %.2f MiB\n", (double)copy / 1048576.0);
+        else { printf("Metal open check (no GPU): FAILS: %s\n", err); rc = 1; }
+#endif
     } else if (strcmp(cmd, "greedy") == 0) {
         float *logits = (float *)malloc((size_t)in->vocab * sizeof(float));
         if (!logits || !n_tokens) { fprintf(stderr, "greedy needs --tokens\n"); rc = 2; }

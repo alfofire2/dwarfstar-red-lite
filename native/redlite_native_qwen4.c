@@ -10,6 +10,7 @@
 
 #include "redlite_native_qwen4_private.h"
 #include "redlite_native_quant_cpu.h"
+#include "redlite_native_iq3.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -866,9 +867,54 @@ fail:
 
 /* ---- audit ---- */
 
-static void q4_audit_line(FILE *out, const char *name, const q4_mat *w) {
-    fprintf(out, "  %-22s %-7s %6u x %-9llu %8.2f MiB\n", name, rl_gguf_type_name(w->type), w->ncols, (unsigned long long)w->rows,
-            (double)w->rows * (double)w->row_bytes / 1048576.0);
+const q4_role q4_roles[] = {
+    {"hc_attn_down_inject", offsetof(q4_layer, hc_di[0])}, {"hc_attn_up", offsetof(q4_layer, hc_up[0])},
+    {"hc_ffn_down_inject", offsetof(q4_layer, hc_di[1])}, {"hc_ffn_up", offsetof(q4_layer, hc_up[1])},
+    {"attn_qkv_gate", offsetof(q4_layer, qkvz)}, {"ssm_beta_alpha", offsetof(q4_layer, ba)}, {"ssm_out", offsetof(q4_layer, ssm_out)},
+    {"attn_q", offsetof(q4_layer, q)}, {"attn_k", offsetof(q4_layer, k)}, {"attn_v", offsetof(q4_layer, v)},
+    {"attn_output", offsetof(q4_layer, o)}, {"indexer.q_proj", offsetof(q4_layer, idx_q)}, {"indexer.k_proj", offsetof(q4_layer, idx_k)},
+    {"ffn_gate_inp", offsetof(q4_layer, router)}, {"ffn_gate_shexp", offsetof(q4_layer, sh_gate)}, {"ffn_up_shexp", offsetof(q4_layer, sh_up)},
+    {"ffn_down_shexp", offsetof(q4_layer, sh_down)}, {"ffn_gate_inp_shexp", offsetof(q4_layer, sh_gate_inp)},
+    {"ple_key", offsetof(q4_layer, ple_key)}, {"ple_value", offsetof(q4_layer, ple_value)},
+};
+const uint32_t q4_n_roles = (uint32_t)(sizeof(q4_roles) / sizeof(q4_roles[0]));
+
+int q4_metal_row_type(uint32_t t) { return t == 0u || t == 8u || t == 12u || t == 13u || t == 14u || t == 16u || rl_iq3_supported(t); }
+
+int q4_metal_expert_types(uint32_t gate_up, uint32_t down) {
+    const int lg = gate_up == 17u || gate_up == 29u, ld = down == 17u || down == 29u;
+    return (lg || rl_iq3_group8_supported(gate_up)) && (ld || rl_iq3_group8_supported(down)) && !(lg && ld && gate_up != down);
+}
+
+/* One role over n matrices (those without data skipped): shape, types with their layer counts, size, and how the
+ * Metal backend reads it ("CPU rows": only single rows are read, on the CPU). Adds its float32 copies to *copy. */
+static void q4_audit_role(FILE *out, const char *name, const q4_mat *const *mats, uint32_t n, int cpu_rows, uint64_t *copy) {
+    uint32_t types[8], count[8], nt = 0;
+    const q4_mat *first = NULL;
+    double bytes = 0.0;
+    uint64_t f32 = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        const q4_mat *w = mats[i];
+        if (!w->data) continue;
+        if (!first) first = w;
+        bytes += (double)w->rows * (double)w->row_bytes;
+        if (!cpu_rows && !q4_metal_row_type(w->type)) f32 += w->rows * w->ncols * sizeof(float);
+        uint32_t k = 0;
+        while (k < nt && types[k] != w->type) ++k;
+        if (k == nt && nt < 8u) { types[nt] = w->type; count[nt++] = 0; }
+        if (k < nt) count[k]++;
+    }
+    if (!first) return;
+    char list[128] = "";
+    for (uint32_t k = 0; k < nt; ++k) {
+        const size_t len = strlen(list);
+        snprintf(list + len, sizeof(list) - len, "%s%s x%u", k ? ", " : "", rl_gguf_type_name(types[k]), count[k]);
+    }
+    fprintf(out, "  %-20s %6u x %-9llu %-44s %9.2f MiB  ", name, first->ncols, (unsigned long long)first->rows, list, bytes / 1048576.0);
+    if (cpu_rows) fprintf(out, "Metal: CPU rows\n");
+    else if (f32) fprintf(out, "Metal: float32 copy %.2f MiB\n", (double)f32 / 1048576.0);
+    else fprintf(out, "Metal: in place\n");
+    *copy += f32;
 }
 
 void rl_qwen4_print_audit(const rl_qwen4 *m, FILE *out) {
@@ -879,36 +925,44 @@ void rl_qwen4_print_audit(const rl_qwen4 *m, FILE *out) {
     fprintf(out, "attention: %u query / %u KV heads of %u, RoPE on %u; indexer %u heads of %u, %u tokens in blocks of %u\n",
             in->n_head, in->n_head_kv, in->head_dim, in->rope_dims, in->idx_heads, in->idx_dim, in->idx_top_k, in->kpool);
     fprintf(out, "DeltaNet: %u value / %u key heads of %u, kernel %u\n", in->n_v_heads, in->n_k_heads, in->d_state, in->d_conv);
-    fprintf(out, "PLE: layer %u, %u rows of %u per token (%u-grams), table %llu rows %s%s\n", in->ple_layer, in->ple_heads,
-            in->ple_head_dim, in->ple_ngram, (unsigned long long)m->ple_table.rows, rl_gguf_type_name(m->ple_table.type),
+    fprintf(out, "PLE: layer %u, %u rows of %u per token (%u-grams), convolution kernel %u, table %llu rows %s%s\n", in->ple_layer, in->ple_heads,
+            in->ple_head_dim, in->ple_ngram, in->ple_conv_kernel, (unsigned long long)m->ple_table.rows, rl_gguf_type_name(m->ple_table.type),
             m->ple_separate ? " (separate file)" : "");
     fprintf(out, "layers:");
     for (uint32_t l = 0; l < in->n_layer; ++l) fprintf(out, "%s%c", l % 4u ? "" : " ", in->recurrent[l] ? 'R' : 'A');
     fprintf(out, "\n");
     double experts = 0.0, dense = 0.0;
+    uint32_t no_decoder = 0;
     for (uint32_t l = 0; l < in->n_layer; ++l) {
         const q4_layer *t = &m->layers[l];
         const double e = (double)(t->gate_exps.rows * t->gate_exps.row_bytes + t->up_exps.rows * t->up_exps.row_bytes +
                                   t->down_exps.rows * t->down_exps.row_bytes);
+        const int ok = t->gate_exps.type == t->up_exps.type && q4_metal_expert_types(t->gate_exps.type, t->down_exps.type);
         experts += e;
-        fprintf(out, "layer %2u %c experts gate %-5s up %-5s down %-5s %8.1f KiB each\n", l, t->recurrent ? 'R' : 'A',
+        no_decoder += ok ? 0u : 1u;
+        fprintf(out, "layer %2u %c experts gate %-7s up %-7s down %-7s %8.1f KiB each%s\n", l, t->recurrent ? 'R' : 'A',
                 rl_gguf_type_name(t->gate_exps.type), rl_gguf_type_name(t->up_exps.type), rl_gguf_type_name(t->down_exps.type),
-                e / in->n_expert / 1024.0);
-        const q4_mat *mats[] = {&t->hc_di[0], &t->hc_up[0], &t->hc_di[1], &t->hc_up[1], &t->router, &t->sh_gate, &t->sh_up, &t->sh_down,
-                                t->recurrent ? &t->qkvz : &t->q, t->recurrent ? &t->ba : &t->k, t->recurrent ? &t->ssm_out : &t->o};
-        for (size_t i = 0; i < sizeof(mats) / sizeof(mats[0]); ++i) dense += (double)mats[i]->rows * (double)mats[i]->row_bytes;
-        if (!t->recurrent) dense += (double)(t->v.rows * t->v.row_bytes + t->idx_q.rows * t->idx_q.row_bytes + t->idx_k.rows * t->idx_k.row_bytes);
+                e / in->n_expert / 1024.0, ok ? "" : "  (no Metal expert decoder)");
+        for (uint32_t r = 0; r < q4_n_roles; ++r) {
+            const q4_mat *w = q4_role_mat(t, r);
+            if (w->data) dense += (double)w->rows * (double)w->row_bytes;
+        }
     }
-    const q4_layer *r0 = NULL, *a0 = NULL;
-    for (uint32_t l = 0; l < in->n_layer; ++l) { if (in->recurrent[l] && !r0) r0 = &m->layers[l]; if (!in->recurrent[l] && !a0) a0 = &m->layers[l]; }
-    fprintf(out, "dense tensors of the first layer of each kind:\n");
-    if (r0) { q4_audit_line(out, "hc_attn_down_inject", &r0->hc_di[0]); q4_audit_line(out, "hc_attn_up", &r0->hc_up[0]);
-              q4_audit_line(out, "attn_qkv_gate", &r0->qkvz); q4_audit_line(out, "ssm_beta_alpha", &r0->ba); q4_audit_line(out, "ssm_out", &r0->ssm_out);
-              q4_audit_line(out, "ffn_gate_inp", &r0->router); q4_audit_line(out, "ffn_gate_shexp", &r0->sh_gate); q4_audit_line(out, "ffn_down_shexp", &r0->sh_down); }
-    if (a0) { q4_audit_line(out, "attn_q", &a0->q); q4_audit_line(out, "attn_k", &a0->k); q4_audit_line(out, "attn_output", &a0->o);
-              q4_audit_line(out, "indexer.q_proj", &a0->idx_q); q4_audit_line(out, "indexer.k_proj", &a0->idx_k); }
-    q4_audit_line(out, "token_embd", &m->token_embd);
-    q4_audit_line(out, "output", &m->output);
+    fprintf(out, "dense tensors, every layer (columns x rows, types with their layer counts):\n");
+    uint64_t copy = 0;
+    const q4_mat *mats[RL_QWEN4_MAX_LAYERS];
+    for (uint32_t r = 0; r < q4_n_roles; ++r) {
+        for (uint32_t l = 0; l < in->n_layer; ++l) mats[l] = q4_role_mat(&m->layers[l], r);
+        q4_audit_role(out, q4_roles[r].name, mats, in->n_layer, 0, &copy);
+    }
+    const q4_mat *one;
+    one = &m->out_hc_di; q4_audit_role(out, "output_hc_down", &one, 1u, 0, &copy);
+    one = &m->out_hc_up; q4_audit_role(out, "output_hc_up", &one, 1u, 0, &copy);
+    one = &m->output; q4_audit_role(out, "output", &one, 1u, 0, &copy);
+    one = &m->token_embd; q4_audit_role(out, "token_embd", &one, 1u, 1, &copy);
+    if (m->ple_table.data) { one = &m->ple_table; q4_audit_role(out, "per_layer_token_embd", &one, 1u, 1, &copy); }
     fprintf(out, "routed experts %.2f GiB, dense layer tensors %.2f GiB, PLE table %.2f GiB\n", experts / 1073741824.0, dense / 1073741824.0,
             (double)m->ple_table.rows * (double)m->ple_table.row_bytes / 1073741824.0);
+    fprintf(out, "Metal backend by type: float32 copies of %.2f MiB (limit 4096 MiB), %u layers of routed experts without a decoder\n",
+            (double)copy / 1048576.0, no_decoder);
 }

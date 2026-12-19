@@ -2,8 +2,8 @@
  * dev86 stage 3b: model-free parity test of the Qwen4 Metal backend (redmetal_qwen4.m) against the CPU reference.
  * It writes a synthetic "qwen4exp" GGUF with the tensor types of the real files (dense tensors Q8_0 / Q6_K / Q5_K /
  * Q4_K / IQ4_XS / F32 / BF16 / F16 changing by layer, IQ4_NL embedding and n-gram table, a different routed-expert
- * type pair on each of 16 layers, RRRA four times, the n-gram embedding on layer 1), and steps the same tokens through
- * both backends, each with its own state.
+ * type pair on each of 16 layers, RRRA four times, the n-gram embedding on layer 1, 4 residual streams as in the real
+ * files), and steps the same tokens through both backends, each with its own state.
  * It fails unless, at every token:
  *   - the router chose the same experts on every layer,
  *   - the attention kept the same blocks and attended the same number of positions (the positions go past the
@@ -14,7 +14,7 @@
  * After a reset the Metal backend must reproduce its first run bit for bit.
  */
 
-#include "redlite_native_qwen4.h"
+#include "redlite_native_qwen4_private.h"
 #include "redlite_native_qwen4_fixture.h"
 
 #include <math.h>
@@ -23,7 +23,7 @@
 #include <string.h>
 #include <unistd.h>
 
-enum { H = 256, HC = 2, W = HC * H, VOCAB = 40, NE = 8, TOPK = 3, LAYERS = 16, N_ATT = 4, IDX_TOPK = 8, KPOOL = 2, STEPS = 40 };
+enum { H = 256, HC = 4, W = HC * H, VOCAB = 40, NE = 8, TOPK = 3, LAYERS = 16, N_ATT = 4, IDX_TOPK = 8, KPOOL = 2, STEPS = 40 };
 #define TOL 1e-3
 
 static const rl_qwen4_fixture fixture = { H, HC, 32u, VOCAB, NE, TOPK, 256u, 4u, 2u, 64u, 16u, 2u, 32u, IDX_TOPK, KPOOL, 4u, 64u, 2u, 4u,
@@ -199,6 +199,8 @@ int main(int argc, char **argv) {
     CHECK(rl_qwen4_open(path, NULL, STEPS, 4, &m, err, sizeof(err)), "open: %s", err);
     const rl_qwen4_info *in = rl_qwen4_get_info(m);
     CHECK(in->n_layer == LAYERS && in->n_attention == N_ATT && in->ple_layer == 1u && in->top_k == TOPK, "audited layout");
+    uint64_t checked_copy = 0;
+    CHECK(rl_qwen4_metal_check(m, &checked_copy, err, sizeof(err)), "Metal open check: %s", err);
     CHECK(rl_qwen4_metal_open(m, 64u, err, sizeof(err)), "Metal open: %s", err);
 
     const uint32_t n_top = IDX_TOPK / KPOOL, n_att = in->n_attention;
@@ -250,15 +252,26 @@ int main(int argc, char **argv) {
     CHECK(sparse_steps > 0u, "the block choice never ran");
     rl_qwen4_metal_stats st;
     rl_qwen4_metal_get_stats(m, &st);
+    CHECK(st.f32_copy_bytes == checked_copy && st.f32_copy_tensors > 0u, "the open check counted %llu bytes of float32 copies, open made %llu",
+          (unsigned long long)checked_copy, (unsigned long long)st.f32_copy_bytes);
     rl_qwen4_metal_close(m);
     rl_qwen4_close(m);
+
+    /* the type rules of the open check: dense types read in place, and the routed expert pairs with a decoder (both
+     * types decodable, never two different legacy-grid types, which would need two grid buffers in one dispatch) */
+    CHECK(q4_metal_row_type(0u) && q4_metal_row_type(8u) && q4_metal_row_type(14u) && q4_metal_row_type(23u) && q4_metal_row_type(16u) &&
+          !q4_metal_row_type(30u) && !q4_metal_row_type(1u) && !q4_metal_row_type(20u), "dense row kernel types");
+    CHECK(q4_metal_expert_types(16u, 21u) && q4_metal_expert_types(29u, 21u) && q4_metal_expert_types(17u, 21u) && q4_metal_expert_types(12u, 14u) &&
+          q4_metal_expert_types(17u, 17u) && !q4_metal_expert_types(17u, 29u) && !q4_metal_expert_types(29u, 17u) &&
+          !q4_metal_expert_types(0u, 21u) && !q4_metal_expert_types(21u, 30u), "routed expert type pairs");
 
     /* a model whose routed experts are F32 has no Metal expert decoder: the backend must refuse it, not run it */
     rl_qwen4_fixture f32 = fixture;
     f32.quant = 0;
     CHECK(rl_qwen4_fixture_write(path, "qwen4exp", &f32, 0u), "rewrite");
     CHECK(rl_qwen4_open(path, NULL, STEPS, 1, &m, err, sizeof(err)), "open F32: %s", err);
-    CHECK(!rl_qwen4_metal_open(m, 64u, err, sizeof(err)), "F32 routed experts must be refused by the Metal backend");
+    CHECK(!rl_qwen4_metal_check(m, NULL, err, sizeof(err)) && strstr(err, "F32"), "the open check must name the F32 routed experts: %s", err);
+    CHECK(!rl_qwen4_metal_open(m, 64u, err, sizeof(err)) && strstr(err, "no Metal decoder"), "F32 routed experts must be refused by the Metal backend: %s", err);
     rl_qwen4_close(m);
 
     printf("redlite-qwen4 Metal test: OK (synthetic qwen4exp GGUF, %d layers RRRA x 4 with the real files' tensor types; %d tokens CPU vs Metal,\n"

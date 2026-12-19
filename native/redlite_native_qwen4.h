@@ -105,6 +105,11 @@ typedef struct {
 } rl_qwen4_metal_stats;
 
 int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap);
+/* The checks of rl_qwen4_metal_open that need no GPU and read only the file's tensor directory (`redlite-qwen4 audit`):
+ * the shape limits, every dense matrix (read in place by a row kernel, or a float32 copy, at most 4 GiB of them), the
+ * routed experts (sliced per expert, a Metal decoder for each layer's types). copy_bytes (or NULL): the float32 copies
+ * open would make. 0 with the error open would give. */
+int rl_qwen4_metal_check(const rl_qwen4 *m, uint64_t *copy_bytes, char *error, size_t cap);
 void rl_qwen4_metal_close(rl_qwen4 *m);
 void rl_qwen4_metal_reset(rl_qwen4 *m);
 int rl_qwen4_metal_step(rl_qwen4 *m, uint32_t token, float *logits, rl_qwen4_trace *trace, char *error, size_t cap);

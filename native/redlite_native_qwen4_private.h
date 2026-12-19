@@ -49,6 +49,19 @@ struct rl_qwen4 {
     void *metal;       /* the Metal backend and its own state (redmetal_qwen4.m), or NULL */
 };
 
+/* The dense matrices of a layer by role (GGUF name without "blk.N." and ".weight", offset of its q4_mat in q4_layer);
+ * a layer has data only for the roles of its kind. Shared by the audit and the Metal backend's open checks. */
+typedef struct { const char *name; size_t off; } q4_role;
+extern const q4_role q4_roles[];
+extern const uint32_t q4_n_roles;
+static inline const q4_mat *q4_role_mat(const q4_layer *t, uint32_t r) { return (const q4_mat *)(const void *)((const char *)t + q4_roles[r].off); }
+
+/* GGML types the Metal backend reads in place: a dense matrix of another type becomes a float32 copy; routed experts
+ * need a decoder for both types of the layer, and the gate/up and down types may not be two different legacy-grid
+ * types (IQ2_XS, IQ1_M: one grid buffer serves a dispatch). */
+int q4_metal_row_type(uint32_t type);
+int q4_metal_expert_types(uint32_t gate_up, uint32_t down);
+
 /* Router: logits in place to softmax probabilities, and the top-k ids (the larger probability first, the lower id on
  * equal probabilities). Both backends choose with this function, so equal logits give equal experts. */
 void q4_route(float *probs, uint32_t n_expert, uint32_t top_k, uint32_t *ids);

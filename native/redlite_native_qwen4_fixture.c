@@ -112,10 +112,12 @@ static void layer_tensor(uint32_t l, const char *suffix, uint32_t type, uint64_t
 }
 
 void rl_qwen4_fixture_expert_types(uint32_t layer, uint32_t *gate_up, uint32_t *down) {
-    /* the pairs of Unsloth's UD-Q4_K_XL, UD-IQ3_XXS and UD-Q6_K_XL, then pairs of ISTA-DASLab's GSQ-RCO builds */
-    static const uint32_t pairs[14][2] = { {12u, 13u}, {13u, 14u}, {14u, 14u}, {18u, 21u}, {23u, 12u}, {21u, 23u}, {8u, 8u},
-                                           {22u, 21u}, {16u, 21u}, {29u, 21u}, {17u, 21u}, {21u, 21u}, {16u, 22u}, {21u, 18u} };
-    *gate_up = pairs[layer % 14u][0]; *down = pairs[layer % 14u][1];
+    /* the pairs of Unsloth's UD-Q4_K_XL, UD-IQ3_XXS and UD-Q6_K_XL, then pairs of ISTA-DASLab's GSQ-RCO builds, then
+     * UD-Q4_K_XL's layers 16-23 */
+    static const uint32_t pairs[15][2] = { {12u, 13u}, {13u, 14u}, {14u, 14u}, {18u, 21u}, {23u, 12u}, {21u, 23u}, {8u, 8u},
+                                           {22u, 21u}, {16u, 21u}, {29u, 21u}, {17u, 21u}, {21u, 21u}, {16u, 22u}, {21u, 18u},
+                                           {12u, 14u} };
+    *gate_up = pairs[layer % 15u][0]; *down = pairs[layer % 15u][1];
 }
 
 int rl_qwen4_fixture_write(const char *path, const char *arch, const rl_qwen4_fixture *f, size_t cut) {

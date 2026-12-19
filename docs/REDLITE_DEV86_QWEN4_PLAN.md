@@ -109,14 +109,32 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
      token embedding row and the n-gram table rows, the rotation's cos/sin, the router's softmax and top-k, the
      choice of the attended blocks. One GPU sync per layer, one for the head, one more per attention layer once
      the indexer selects. `redlite-qwen4-metal-test` (`scripts/build_qwen4_metal.sh`, in `make native`): a
-     synthetic 16-layer `qwen4exp` GGUF with the real files' tensor types, 40 tokens CPU against Metal, 31 past
-     the indexer's top-k: router ids and kept blocks equal on every layer and token, streams within 2.07e-05 of
-     the largest value, logits 1.88e-05, bit-identical after a reset (M4 Max). `redlite-qwen4 metal-parity MODEL`
+     synthetic 16-layer `qwen4exp` GGUF with the real files' tensor types and their 4 residual streams, 40 tokens
+     CPU against Metal, 31 past the indexer's top-k: router ids and kept blocks equal on every layer and token,
+     streams within 2.56e-05 of the largest value, logits 2.25e-05, bit-identical after a reset (M4 Max). `redlite-qwen4 metal-parity MODEL`
      and `redlite-qwen4 generate --metal` are built for the real-model check and have not run: no speed is claimed.
    - Still planned: `rl_engine` learns the second architecture, so the server, the sampler, `redlite-generate` and
      the state checkpoints stay the ones Red Lite has; its CPU backend for Qwen4 is `redlite_native_qwen4.c`.
-   - The dense GEMV kernels already read F32, Q8_0, Q4_K, Q5_K and Q6_K. The BF16 and F16 tensors (indexer
-     projections, `ple_key` / `ple_value`, `ple_conv1d`; about 130 MiB as F32) are converted when the engine opens.
+   - The dense GEMV kernels already read F32, Q8_0, Q4_K, Q5_K, Q6_K, IQ2_XXS and the IQ3 family with IQ4_XS. The
+     BF16 and F16 tensors are converted to float32 when the backend opens: 130 MiB on UD-Q4_K_XL (indexer
+     projections, `ple_key` / `ple_value`), 241 MiB on ISTA-DASLab's IQ3_S (also `attn_k`, `attn_v`,
+     `ssm_beta_alpha`, `output_hc_*`). A BF16 row kernel would save about half of that; not written, the copies are
+     far from the 4 GiB limit.
+   - **Open check without the GPU (model-free parity only, not run on a real model).** `rl_qwen4_metal_check` holds
+     every check of `rl_qwen4_metal_open` that needs no device: shape limits, each dense matrix of each layer (row
+     kernel, or a float32 copy within 4 GiB; an error names `blk.N.ROLE.weight` and the type), the routed expert
+     tensors sliced per expert by the expert cache's map, a decoder for each layer's gate/down pair (IQ2_XS with
+     IQ1_M is refused at open; before, the expert pool refused it at the first token). `redlite-qwen4 audit` lists
+     every dense role over all layers with its types and how Metal reads it, and on macOS runs the check. Results,
+     tensor directories only (M4 Max, 2026-12-19):
+
+     | File | Dense types | Float32 copies | Routed expert pairs (gate/up, down) | Open check |
+     |---|---|---|---|---|
+     | ISTA-DASLab GSQ-RCO IQ3_S (`--ple` UD-Q4_K_XL part 2) | Q8_0, IQ4_XS, Q4_K, Q5_K, Q6_K, F32 in place; BF16 copied | 241 MiB | IQ2_XXS/IQ3_S, IQ1_M/IQ3_S, IQ2_XXS/IQ2_S, IQ2_XS/IQ3_S, IQ2_S/IQ3_S, IQ3_S/IQ3_S, IQ3_XXS/IQ3_S, IQ3_S/IQ3_XXS | OK |
+     | Unsloth UD-Q4_K_XL | Q8_0, Q6_K, F32 in place; BF16 copied | 130 MiB | Q4_K/Q5_K, Q4_K/Q6_K, Q5_K/Q6_K | OK |
+
+     Every one of those type pairs runs in `redlite-qwen4-metal-test` (the fixture's 15 pairs include them; Q4_K with
+     Q6_K down was added for UD-Q4_K_XL's layers 16 to 23), and the test now has 4 residual streams as the files do.
    - **Done (model-free):** the routed-expert decoder (`rl_iq3_group8`, `rl_iq3_dot32`, `rl_iq3_dot32_2`) reads
      Q5_K and Q6_K besides Q4_K and Q8_0: with the IQ3 types it had, that is every expert type of the three
      Unsloth files (gate and up always share a type). On the CPU it equals the dense dequantizers bit for bit
