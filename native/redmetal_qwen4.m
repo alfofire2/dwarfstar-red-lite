@@ -303,6 +303,8 @@ typedef struct {
     __unsafe_unretained id<MTLBuffer> hc_norm[2], conv, dt, a, ssm_norm, q_norm, k_norm, idx_q_norm, idx_k_norm;
     __unsafe_unretained id<MTLBuffer> ple_norm_key, ple_norm_query, ple_norm_conv, ple_conv;
     __unsafe_unretained id<MTLBuffer> conv_state, rec_state, kcache, vcache, idx_raw, idx_pool;
+    uint32_t ex_word;                   /* routed experts: type word and bytes of gate / up (GPU-routed decode) */
+    uint64_t ex_gate, ex_up;
 } q4m_layer;
 
 @interface Q4Metal : NSObject {
@@ -314,6 +316,7 @@ typedef struct {
     id<MTLComputePipelineState> p_attn_gqa, p_attn_split, p_attn_split_g, p_attn_merge;   /* the engine's decode attention (dev18, dev26, dev35) */
     int attn_engine;                          /* decode over every position: the engine's kernels (RL_QWEN4_ATTN=0: the naive ones) */
     id<MTLBuffer> agate, attn_ml, attn_acc;
+    id<MTLComputePipelineState> p_route;      /* the engine's rl_route (dev21): router top-k on the GPU from the residency table */
     NSMutableArray *keep;
     q4m_layer *layers;
     mweight output, out_hc_di, out_hc_up;
@@ -336,6 +339,10 @@ typedef struct {
     uint64_t n_disp;                    /* dispatches in the open encoder (profile 2 skips empty splits) */
     q4m_prof prof;
     NSMutableArray *step_cbs;           /* profile 1: the command buffers of the current decode step */
+    /* GPU-routed decode (dev21's design): every routed expert preloaded, the whole token in one command buffer */
+    int gpu_route;
+    id<MTLBuffer> flag;                 /* early-out flag at buffer index 30; rl_route sets it on a miss */
+    id<MTLBuffer> plan_slots, plan_weights, plan_ids, plan_miss;
 }
 @end
 @implementation Q4Metal
@@ -574,7 +581,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                 {&g->p_attn_prep, lib, @"q4_attn_prep"}, {&g->p_attn_score, lib, @"q4_attn_score"}, {&g->p_attn_soft, lib, @"q4_attn_soft"},
                 {&g->p_attn_out, lib, @"q4_attn_out"}, {&g->p_sh_act, lib, @"q4_sh_act"}, {&g->p_ple_gate, lib, @"q4_ple_gate"}, {&g->p_ple_conv, lib, @"q4_ple_conv"},
                 {&g->p_ple_ring, lib, @"q4_ple_ring"}, {&g->p_attn_gqa, e->lib, @"attn_gqa"}, {&g->p_attn_split, e->lib, @"attn_gqa_split"}, {&g->p_attn_split_g, e->lib, @"attn_gqa_split_g"},
-                {&g->p_attn_merge, e->lib, @"attn_gqa_merge"},
+                {&g->p_attn_merge, e->lib, @"attn_gqa_merge"}, {&g->p_route, e->lib, @"rl_route"},
                 {&g->p_rowsb[0], pf_lib, @"rl_rowsb_f32"}, {&g->p_rowsb[1], pf_lib, @"rl_rowsb_q8"}, {&g->p_rowsb[2], pf_lib, @"rl_rowsb_q4k"},
                 {&g->p_rowsb[3], pf_lib, @"rl_rowsb_q5k"}, {&g->p_rowsb[4], pf_lib, @"rl_rowsb_q6k"}, {&g->p_rowsb[5], pf_lib, @"rl_rowsb_iq2xxs"},
                 {&g->p_rowsb[6], pf_lib, @"rl_rowsb_iq3"},
@@ -658,12 +665,65 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
         if (!g->map.all_slice_safe) { snprintf(error, cap, "the routed expert tensors cannot be sliced per expert"); goto fail; }   /* the rest: rl_qwen4_metal_check */
         g->experts = rl_native_metal_create(m->gguf.path, &g->map, (uint64_t)(cache_mib ? cache_mib : 4096u) * 1024ull * 1024ull, 64u, error, cap);
         if (!g->experts) goto fail;
+        for (uint32_t l = 0; l < in->n_layer; ++l) {
+            rl_native_layer_info li;
+            rl_expert_layout lay;
+            if (!rl_native_get_layer_info(&g->map, l, &li, error, cap) || !rl_native_expert_layout(&g->map, l, 0u, &lay, error, cap)) goto fail;
+            g->layers[l].ex_word = rl_native_expert_type_word(li.ggml_type, li.down_type);
+            g->layers[l].ex_gate = lay.gate_bytes; g->layers[l].ex_up = lay.up_bytes;
+        }
+        g->flag = q4m_buf(g, 16u);
+        if (!g->flag) { snprintf(error, cap, "Qwen4 Metal allocation failed"); goto fail; }
+        memset(g->flag.contents, 0, 16u);
+        {   /* GPU-routed decode when the cache holds every routed expert (RL_QWEN4_GPU_ROUTED=0: never); the residency
+             * table must exist before the first load */
+            const char *ge = getenv("RL_QWEN4_GPU_ROUTED");
+            char rerr[256];
+            g->gpu_route = (!ge || atoi(ge) != 0) && in->n_expert <= 512u && in->top_k <= 64u &&
+                        rl_native_metal_slot_capacity(g->experts) >= (uint64_t)in->n_layer * in->n_expert &&
+                        rl_native_metal_residency_enable(g->experts, in->n_layer, in->n_expert, rerr, sizeof(rerr));
+            if (g->gpu_route) {
+                g->plan_slots = q4m_buf(g, (size_t)in->n_layer * 512u * sizeof(uint64_t));
+                g->plan_weights = q4m_buf(g, (size_t)in->n_layer * 512u * sizeof(float));
+                g->plan_ids = q4m_buf(g, (size_t)in->n_layer * 64u * sizeof(uint32_t));
+                g->plan_miss = q4m_buf(g, (size_t)in->n_layer * sizeof(uint32_t));
+                g->gpu_route = g->plan_slots && g->plan_weights && g->plan_ids && g->plan_miss;
+            }
+        }
         /* the batched expert encoder makes no slab resident when a plan spans more than three: on macOS 15+ it counts
          * on the pool's residency set being attached to the queue (as redmetal_engine.m does). Without it the second
          * prefill chunk read experts from a new slab as zeros (dev86, docs/WHAT_DID_NOT_WORK.md). */
         if (@available(macOS 15.0, *)) {
             id<MTLResidencySet> rs = (__bridge id<MTLResidencySet>)redmetal_topk_pool_slab_residency_set(rl_native_metal_pool_handle(g->experts));
             if (rs) [e->queue addResidencySet:rs];
+        }
+        if (g->gpu_route) {   /* load every routed expert now, as redmetal_engine.m does at full residency */
+            uint32_t *all_ids = (uint32_t *)malloc((size_t)in->n_expert * sizeof(uint32_t));
+            float *zero_w = (float *)calloc(in->n_expert, sizeof(float));
+            rl_native_topk_plan *plan = (rl_native_topk_plan *)calloc(1, sizeof(*plan));
+            int ok = all_ids && zero_w && plan;
+            for (uint32_t x = 0; ok && x < in->n_expert; ++x) all_ids[x] = x;
+            for (uint32_t l = 0; ok && l < in->n_layer; ++l) {
+                memset(plan, 0, sizeof(*plan));
+                ok = rl_native_metal_prepare_topk(g->experts, &g->map, l, all_ids, zero_w, in->n_expert, plan, error, cap);
+            }
+            rl_native_metal_telemetry tel;
+            if (ok) {
+                memset(plan, 0, sizeof(*plan));
+                ok = rl_native_metal_release_topk(g->experts, plan, &tel, error, cap);
+            }
+            free(all_ids); free(zero_w); free(plan);
+            if (!ok) goto fail;
+            g->stats.expert_loads = tel.expert_loads; g->stats.ssd_bytes = tel.bytes_read_total; g->stats.ssd_reads = tel.read_calls_total;
+            g->stats.resident_slots = tel.resident_slots; g->stats.slot_capacity = tel.slot_capacity;
+            /* the first command buffer after the preload pays the residency of the freshly written slabs: here, not
+             * in the first prompt */
+            id<MTLCommandBuffer> warm = [e->queue commandBuffer];
+            id<MTLBlitCommandEncoder> blit = [warm blitCommandEncoder];
+            [blit fillBuffer:g->flag range:NSMakeRange(0, 4) value:0];
+            [blit endEncoding];
+            [warm commit];
+            [warm waitUntilCompleted];
         }
         {
             const char *pe = getenv("RL_QWEN4_PROFILE");
@@ -693,7 +753,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
 
 static id<MTLComputeCommandEncoder> q4m_encoder(Q4Metal *g, id<MTLCommandBuffer> cb) {
     id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-    [enc setBuffer:g->eng->abort_zero offset:0 atIndex:30];   /* the engine's row kernels read their early-out flag there */
+    [enc setBuffer:g->flag offset:0 atIndex:30];   /* the engine's kernels read their early-out flag there (set only by rl_route on a miss) */
     return enc;
 }
 
@@ -991,6 +1051,31 @@ static void q4m_ple(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t, uin
     q4m_1d(g, g->p_ple_ring, (NSUInteger)H * hc * MIN(ntok, hist));
 }
 
+/* GPU-routed decode: layer l's experts chosen on the GPU by the engine's rl_route (the residency table gives their
+ * slots; every expert is resident) and run by the expert pool's device-plan kernels, in the open encoder */
+static int q4m_route_experts(Q4Metal *g, const rl_qwen4_info *in, uint32_t l, char *error, size_t cap) {
+    const uint32_t E = in->n_expert, K = in->top_k;
+    const float bias = 0.0f;
+    const NSUInteger so = (NSUInteger)l * 512u * sizeof(uint64_t), wo = (NSUInteger)l * 512u * sizeof(float);
+    id<MTLBuffer> resident = (__bridge id<MTLBuffer>)rl_native_metal_residency_table(g->experts);
+    id<MTLComputeCommandEncoder> enc = g->enc;
+    [enc setComputePipelineState:g->p_route];
+    [enc setBuffer:g->router_logits offset:0 atIndex:0];
+    [enc setBuffer:resident offset:(NSUInteger)l * E * sizeof(uint64_t) atIndex:1];
+    [enc setBuffer:g->plan_slots offset:so atIndex:2]; [enc setBuffer:g->plan_weights offset:wo atIndex:3];
+    [enc setBuffer:g->plan_ids offset:(NSUInteger)l * 64u * sizeof(uint32_t) atIndex:4]; [enc setBuffer:g->plan_miss offset:(NSUInteger)l * sizeof(uint32_t) atIndex:5];
+    [enc setBytes:&E length:4 atIndex:6]; [enc setBytes:&K length:4 atIndex:7]; [enc setBytes:&bias length:4 atIndex:8];
+    [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    const q4m_layer *t = &g->layers[l];
+    if (!redmetal_topk_pool_encode_device_into(rl_native_metal_pool_handle(g->experts), (__bridge void *)enc, (__bridge void *)g->plan_slots, so,
+                                               (__bridge void *)g->plan_weights, wo, K, t->ex_word, in->hidden, in->ffn_exp, t->ex_gate, t->ex_up,
+                                               (__bridge void *)g->mixed, 0u, (__bridge void *)g->routed, 0u)) {
+        snprintf(error, cap, "GPU-routed expert encode failed: %s", redmetal_topk_last_error()); return 0;
+    }
+    g->n_disp += 2u;
+    return 1;
+}
+
 static int q4m_wait(Q4Metal *g, id<MTLCommandBuffer> cb, const char *what, char *error, size_t cap) {
     const double t0 = g->prof_on ? q4m_ms() : 0.0;
     [cb waitUntilCompleted];
@@ -1030,6 +1115,7 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
     int want_layers = 0;
     for (uint32_t i = 0; traces && i < n; ++i) want_layers |= traces[i].layers != NULL;
     g->prof_on = g->profile && decode; g->split = g->profile >= 2 && decode;
+    const int route = decode && g->gpu_route;   /* the whole token in one command buffer (a sync more per sparse attention layer) */
     const double t_step = q4m_ms();
     double t0 = t_step;
 #define Q4M_CPU(cat) do { if (g->prof_on) { const double t1_ = q4m_ms(); g->prof.cpu_ms[cat] += t1_ - t0; t0 = t1_; } } while (0)
@@ -1089,7 +1175,7 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
         for (uint32_t l = 0; l < in->n_layer; ++l) {
             const q4m_layer *t = &g->layers[l];
             const q4_layer *src = &m->layers[l];
-            q4m_open(g, Q4P_PLE);
+            if (!g->enc) q4m_open(g, Q4P_PLE); else q4m_split(g, Q4P_PLE, -1);
             if (l == in->ple_layer && in->ple_heads) q4m_ple(g, in, t, n);
             q4m_split(g, Q4P_HC_READ, -1);
             q4m_hc_read(g, in, t->hc_norm[0], &t->hc_di[0], &t->hc_up[0], g->mixed, 0, n);
@@ -1131,6 +1217,18 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
             q4m_hc_read(g, in, t->hc_norm[1], &t->hc_di[1], &t->hc_up[1], g->mixed, 0, n);
             q4m_split(g, Q4P_FFN, -1);
             q4m_ffn_pre(g, in, t, n);
+            if (route) {
+                q4m_split(g, Q4P_EXPERTS, -1);
+                if (!q4m_route_experts(g, in, l, error, cap)) goto out;
+                q4m_split(g, Q4P_HC_WRITE, -1);
+                q4m_hc_write(g, in, g->routed, g->sh_out, 1u);
+                if (want_layers) {
+                    q4m_split(g, Q4P_HC_WRITE, -1);
+                    if (!q4m_wait(g, q4m_end(g), "layer", error, cap)) goto out;
+                    memcpy(traces[0].layers + (size_t)l * W, g->res.contents, (size_t)W * sizeof(float));
+                }
+                continue;
+            }
             q4m_split(g, Q4P_FFN, -1);   /* profile 2: the last stage's GPU time is taken here */
             if (!q4m_wait(g, q4m_end(g), "layer", error, cap)) goto out;
             Q4M_T0();
@@ -1216,7 +1314,7 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
             Q4M_T0();
         }
         {   /* the final read of the last token stands in for the output norm */
-            q4m_open(g, Q4P_HEAD);
+            if (!g->enc) q4m_open(g, Q4P_HEAD); else q4m_split(g, Q4P_HEAD, -1);
             q4m_hc_read(g, in, g->out_hc_norm, &g->out_hc_di, &g->out_hc_up, g->final, (NSUInteger)(n - 1u) * W * 4u, 1u);
             if (logits) q4m_rows(g, &g->output, g->final, 0, g->logits, 0);
             q4m_split(g, Q4P_HEAD, -1);
@@ -1230,6 +1328,12 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
                 g->stats.cache_hits = tel.cache_hits; g->stats.cache_misses = tel.cache_misses;
                 g->stats.resident_slots = tel.resident_slots; g->stats.slot_capacity = tel.slot_capacity;
                 Q4M_CPU(Q4C_RELEASE);
+            }
+            if (route) {
+                uint32_t *flag = (uint32_t *)g->flag.contents;
+                if (flag[0]) { flag[0] = 0; snprintf(error, cap, "a GPU-routed expert was not resident"); goto out; }
+                for (uint32_t l = 0; traces && traces[0].router_ids && l < in->n_layer; ++l)
+                    memcpy(traces[0].router_ids + (size_t)l * K, (const uint32_t *)g->plan_ids.contents + (size_t)l * 64u, (size_t)K * sizeof(uint32_t));
             }
             if (traces && traces[n - 1u].final_norm) memcpy(traces[n - 1u].final_norm, g->final.contents, (size_t)H * sizeof(float));
             if (logits) memcpy(logits, g->logits.contents, (size_t)in->vocab * sizeof(float));
