@@ -227,6 +227,9 @@ The graph, as implemented (formulas in the header comment and the source):
 | Greedy, 32 tokens, from "Hello, world! The capital of France is" and from the chat prompt | identical token ids, both |
 | UD-IQ3_XXS (experts IQ3_XXS, IQ3_S, IQ4_XS, Q4_K): 48 document and 60 chat tokens, two greedy continuations | same argmax on all; logits 4.0e-5; layers 1.7e-6; greedy identical |
 | UD-Q6_K_XL (experts Q6_K): the same | same argmax on all; logits 3.0e-5; layers 3.5e-6; greedy identical |
+| ISTA-DASLab IQ3_S, unsloth's n-gram table as `--ple`: the same | same argmax on all; logits 8.6e-6 (document), 1.3e-4 (chat); layers 4.1e-6; 0 router near-ties, 0 expert-set mismatches; greedy identical |
+| ISTA-DASLab IQ3_XXS, the same table: the same | same argmax on all; logits 1.0e-5 (document), 2.6e-5 (chat); layers 2.6e-6; 0 near-ties, 0 expert-set mismatches; greedy identical |
+| Swift IQ3_S (a fine-tune on ISTA-DASLab's allocation), the same table: the same | same argmax on all; logits 8.3e-6 (document), 3.1e-5 (chat); layers 3.2e-6; 0 near-ties, 0 expert-set mismatches; greedy identical |
 | Model-free: synthetic `qwen4exp` GGUF (reader, 24 steps twice, selection counts, 15 truncations refused) | passes, also under ASan + UBSan (`make sanitize`) |
 
 The differences are float32-on-GPU against double-on-CPU rounding: no formula is approximated.
@@ -254,14 +257,15 @@ difference cannot cause the next: with that, the worst logit difference over the
 
 - Every number is from the M4 Max 48 GiB with llama.cpp. Nothing was measured on 24 GiB, and Strata was not run.
 - The agent suites cannot rank Qwen4 files; a harder long-task suite is needed before choosing the 24 GiB file.
-  That suite (xhard, `scripts/dev/agent_tasks_xhard.py`) is written; its results are not in this document.
+  That suite (xhard, `scripts/dev/agent_tasks_xhard.py`) ran twice on five builds on the M4 Max and did not rank
+  them ([REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md), section 8); nothing of it ran on 24 GiB.
 - `redlite serve --qwen4` is llama.cpp behind Red Lite's launcher: its speed and memory are llama.cpp's. One run of
   each agent suite is a check of the setup, not a comparison.
 - The pinned llama.cpp oracle (7798007a2) does not know Qwen4: the port's stage 2 uses the second pin as its oracle.
 - The CPU reference is checked on one machine (M4 Max). The 2200-token check ran on UD-Q4_K_XL only; UD-IQ3_XXS
-  and UD-Q6_K_XL passed the short checks (48 and 60 tokens, two greedy continuations). Its parity on ISTA-DASLab's
-  builds has not been checked against the Metal oracle yet. It has no MTP block; the tokenizer is checked against
-  llama.cpp on two files, the chat template only as a fixed one-turn prefix.
+  and UD-Q6_K_XL passed the short checks (48 and 60 tokens, two greedy continuations), and so did ISTA-DASLab's
+  IQ3_S and IQ3_XXS and Swift's IQ3_S against the Metal oracle, each with unsloth's n-gram table. It has no MTP
+  block; the tokenizer is checked against llama.cpp on two files, the chat template only as a fixed one-turn prefix.
 - The Metal decode passed a model-free parity test on a synthetic GGUF and nothing else: it has not run on a real
   model, and Red Lite's native runtime still does not run Qwen4 at a usable speed.
 - The parity oracle must run on Metal: llama.cpp's CPU backend quantizes the activations, and its worst layer

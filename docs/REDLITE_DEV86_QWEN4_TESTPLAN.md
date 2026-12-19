@@ -18,8 +18,8 @@ on b7ec31b (154 tests); `scripts/dev/local_ci.sh` passed on 7b2b82c and is still
 |---|---|---|
 | `redlite serve --qwen4` (llama.cpp 3a4d304 behind the launcher), `redlite download qwen4*`, `redlite setup-pi --qwen4` | usable today | M4 Max 48 GiB: 106 tok/s with MTP, 880 to 915 tok/s prompt, 3 of 3 needles at 251K, hard agent suite 12 of 12 |
 | `redlite serve --qwen4 NAME`, ISTA-DASLab and Swift builds in the catalog, a borrowed n-gram table (`--ple`) | usable today | M4 Max: the four builds served and measured ([REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md), section 3) |
-| `redlite delegate` (sub-agent through pi: loop guard, tool-call timeout, retries, `--review`), `redlite setup-claude-code` | implemented | used by the evaluation runs on the M4 Max; the guards and retries with fake pi scripts only (`tests/test_worker.py`) |
-| `redlite-qwen4`: CPU reference of the whole graph (about 2.6 tok/s, an oracle) | done | against llama.cpp on the M4 Max: UD-Q4_K_XL short and 2200-token checks, UD-IQ3_XXS and UD-Q6_K_XL short checks |
+| `redlite delegate` (sub-agent through pi: loop guard, tool-call timeout, retries, `--review`), `redlite setup-claude-code` | implemented | used by the evaluation runs on the M4 Max, among them the xhard suite twice on five builds (100 tasks); the guards and retries with fake pi scripts only (`tests/test_worker.py`) |
+| `redlite-qwen4`: CPU reference of the whole graph (about 2.6 tok/s, an oracle) | done | against llama.cpp on Metal on the M4 Max: UD-Q4_K_XL short and 2200-token checks; short checks (48 and 60 tokens, two greedy continuations) on UD-IQ3_XXS, UD-Q6_K_XL, ISTA-DASLab's IQ3_S and IQ3_XXS and Swift's IQ3_S, the last three with unsloth's n-gram table |
 | GGUF reader: `qwen4exp.*`, integer metadata arrays, IQ4_NL, BF16, split part 2 | done | offline test, fuzz, `make sanitize` |
 | Routed-expert decoder: Q5_K, Q6_K and IQ2_XXS on CPU and Metal; IQ2_XS and IQ1_M rows in the CPU quant reference | done, model-free | bit-identical to the dense dequantizers; Metal executor on 26 type pairs, 2.68e-7 |
 | Metal decode of Qwen4 (`native/redmetal_qwen4.m`, H1) | implemented, model-free parity only | synthetic 16-layer GGUF with 4 residual streams, 40 tokens CPU against Metal: router ids and kept blocks equal, logits 2.25e-5; not run on a real model |
@@ -46,10 +46,11 @@ one run each unless said). SUBAGENT is [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86
 | B3 | done for six files against UD-Q6_K_XL, 72 chunks of 512 tokens (UD-Q4_K_XL 0.0303 to ISTA IQ3_XXS 0.0929 mean KLD); ISTA's IQ2_S and Q2_K_XL were not downloaded | SUBAGENT, section 3 |
 | B4 | the decoders the two GSQ-RCO builds need were added (model-free); `dequant_check.sh` on ISTA IQ3_S finds its types bit-identical to ggml. No `audit` output is recorded | PLAN, stage 3 |
 | B5 | done at a 65536 context with prompts of 3.4K and 25.6K tokens (not 8K and the longest context); UD-IQ3_XXS has no speed row | SUBAGENT, section 3 |
-| B6, B10 | the xhard runs are in progress; the hard suite saturates (Swift Q4_K_XL 5 of 6, the others 6 of 6) | SUBAGENT, section 3 |
+| B6, B10 | partly: two xhard runs (thinking high, `redlite delegate`) on UD-Q4_K_XL, ISTA IQ3_S, ISTA IQ3_XXS, Swift IQ3_S and Swift Q4_K_XL, with different loop rules: 7 to 9 of 10 tasks per run on every file, no ranking; against the base build of the same quantization in the same run, Swift wrote 8 to 28 % fewer tokens in all four pairs. Not run on 24 GiB, so neither file choice is made; the hard suite saturates (Swift Q4_K_XL 5 of 6, the others 6 of 6) | SUBAGENT, sections 3 and 8 |
+| C1 | partly: the five files above, two runs instead of three, the two with different loop rules; wall time and GPU energy are not comparable across runs (the power state changed) | SUBAGENT, section 8 |
 | C2 | on the existing hard suite, not the section 4 suite: 6 of 6 at every effort, 167 s at low to 522 s at xhigh | SUBAGENT, section 4 |
-| C8 | the drivers exist (`agent_eval.py --driver pi/delegate/review/claude`); smoke runs of one task each | SUBAGENT, section 7 |
-| C9 | a loop guard in `redlite delegate` (client side, not in the server); no count per file or effort yet | SUBAGENT, section 6 |
+| C8 | the drivers exist (`agent_eval.py --driver pi/delegate/review/claude`); `delegate` ran the xhard suite twice on five files, `claude` one smoke task, `review` none: the comparison has not run | SUBAGENT, sections 7 and 8 |
+| C9 | a loop guard in `redlite delegate` (client side, not in the server). xhard at thinking high: the first rule stopped 3 of 50 tasks (one proven false positive, two without a log), the back-to-back rule 0 of 50; per effort not counted | SUBAGENT, sections 6 and 8 |
 | F1 | depths 1 to 4 and no MTP, with and without a draft probability floor, on code and prose with GPU J/token | SUBAGENT, section 5 |
 | F2 | partly: n-gram lookup beside MTP depth 2 gave no gain; lookup without MTP not measured | WHAT_DID_NOT_WORK |
 | H1 | done | PLAN, stage 3 |
@@ -321,4 +322,5 @@ from zero and not a fork, and names DwarfStar among the engines of the time.
 - Numbers quoted from colibri or Strata are theirs, on their machines; none was reproduced.
 - Every Red Lite number in section 1 is from the Apple M4 Max 48 GiB.
 - The results in section 1 come from one run per setting unless a row says otherwise; files and settings were
-  measured through llama.cpp. The Metal decode of Qwen4 has passed model-free parity only. The xhard results are not in this document.
+  measured through llama.cpp. The Metal decode of Qwen4 has passed model-free parity only. The xhard results are
+  summarized in section 1 and tabled in REDLITE_DEV86_SUBAGENT.md, section 8.

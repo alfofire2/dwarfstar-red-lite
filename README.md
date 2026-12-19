@@ -331,7 +331,9 @@ In short:
   code; one run per setting, nothing on 24 GiB): ISTA-DASLab's IQ3_S (16.61 GB) decodes 110.7 / 91.3 tok/s on code /
   prose with 24.6 GiB resident, as fast as UD-Q4_K_XL (24.72 GB, 97.8 to 105.9 / 81.4 to 88.0), at a KL divergence
   of 0.074 against 0.030. The MTP head at depth 2 adds 41 % on code and 17 % on prose. The six-task agent suite
-  passes at every effort and on almost every file, so it no longer ranks them
+  passes at every effort and on almost every file, so it no longer ranks them. Two runs of the ten-task xhard suite
+  through `redlite delegate` (thinking high, 131072 context) did not rank five builds either: each passed 7 to 9
+  tasks per run, and the two runs used different loop guards
   ([FINDINGS, section 11](docs/FINDINGS.md#11-qwen4-as-a-local-sub-agent)).
 - Why, and what did not work: [docs/FINDINGS.md](docs/FINDINGS.md). The charts are drawn from
   `benchmarks/charts.json` by `scripts/dev/make_charts.py`.

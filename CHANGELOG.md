@@ -85,6 +85,16 @@
   (`qwen4_files_decode`, `qwen4_files_kld`, `qwen4_speculation`) gained the Qwen4 rows: the six builds, the
   reasoning-effort sweep and the speculation sweep on the M4 Max, recorded in `benchmarks/m4max-dev86-qwen4-*.json`.
   `make_charts.py` takes a text per series (`texts`).
+- **xhard results and three more parity checks** (dev86, M4 Max 48 GiB, llama.cpp 3a4d304 on Metal). The ten-task
+  xhard suite ran twice through `redlite delegate` (thinking high, context 131072, 1200 s per task) on UD-Q4_K_XL,
+  ISTA-DASLab's IQ3_S and IQ3_XXS and Swift's IQ3_S and Q4_K_XL: 7 to 9 of 10 tasks per run on every file, 332 to
+  358 of 360 hidden tests in the second run. It ranks no file: one run per file per round, and the first run used
+  the old loop rule, which stopped three tasks. Wall time and GPU energy are not compared because the power state
+  changed during the runs. `docs/REDLITE_DEV86_SUBAGENT.md` (section 8), `benchmarks/m4max-dev86-qwen4-xhard.json`
+  and the `qwen4_xhard` chart.
+  - `redlite-qwen4` passes the short parity checks against llama.cpp on Metal on ISTA-DASLab's IQ3_S and IQ3_XXS and
+    Swift's IQ3_S, each with unsloth's n-gram table: same argmax on 48 document and 60 chat tokens, logits within
+    1.3e-4, greedy text identical. CPU reference only; the Metal decode has still not run on a real model.
 
 ## 0.9.8 — 2026-10-21
 

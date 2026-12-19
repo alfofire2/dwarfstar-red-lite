@@ -348,6 +348,12 @@ them.
   macOS slowed the Mac: 256K-token decode measured 5.0 tok/s instead of 16.0, ingestion 44.9 tok/s instead of 182.
   A decode bench without the prefill disagreed, which led to the cause (`pmset -g batt`, `system_profiler
   SPPowerDataType`). Check the charger's wattage before long runs; the scripts now pause below 30 % battery.
+- **A 48 W charger on the M4 Max (dev86).** The same trap with a stronger charger: during the xhard runs of
+  2026-12-19 the battery fell from 80 % to 7 % by 11:03 while `pmset` said AC power. The per-task decode rates of
+  those runs fall into two levels, about 60 to 79 tok/s at mostly 10 to 17 W of mean GPU power and about 91 to 103
+  tok/s at mostly 23 to 38 W, and every task after the swap to a 100 W charger is at the upper one. No power state
+  was logged per task, so the cause is not proven; the wall time and GPU energy of those runs were not used to
+  compare files (`docs/REDLITE_DEV86_SUBAGENT.md`, section 8). The run script then waited for 45 % battery below 40 %.
 - **llama.cpp's batched path as the oracle (dev65).** To make the long-context comparison faster, the oracle first
   decoded the prefix in batches of 256. It then disagreed with its own token-by-token output already at 1,200 ids
   (KL 0.094, top token different), so it was not a reference. Decoding the prefix token by token with nothing

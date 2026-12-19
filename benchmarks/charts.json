@@ -1127,6 +1127,76 @@
    "sources": [
     "benchmarks/m4max-dev86-qwen4-speculation.json"
    ]
+  },
+  {
+   "id": "qwen4_xhard",
+   "title": "Qwen4-35B-A3B builds on the xhard agent suite, two runs (M4 Max 48 GiB, llama.cpp)",
+   "unit": "hidden tests passed of 360, tasks passed of 10 in brackets",
+   "note": "Ten tasks graded by hidden tests, thinking high, redlite delegate through pi, 1200 s per task, context 131072, MTP depth 2, llama.cpp 3a4d304 on Metal behind redlite serve --qwen4, 2026-12-19 (dev86). Run 1 used the first loop rule, which stopped three tasks (config_parser at 0 of 75 on UD-Q4_K_XL and on ISTA IQ3_S, refactor_split at 6 of 32 on ISTA IQ3_XXS, a proven false positive); run 2 the back-to-back rule, which stopped none. Swift Q4_K_XL's run 1 lost one task to the 1200 s limit. One run per file per round: a gap of one or two tasks is noise. Swift is a fine-tune of Qwen4. Part 1 sizes in decimal GB; every build but UD-Q4_K_XL borrows its 11.52 GB n-gram table. No time or energy here: the power state changed during the runs. Nothing measured on 24 GiB.",
+   "series": [
+    "run 1",
+    "run 2"
+   ],
+   "bars": [
+    {
+     "label": "UD-Q4_K_XL (24.7 GB)",
+     "values": [
+      285,
+      358
+     ],
+     "texts": [
+      "285 (9/10)",
+      "358 (9/10)"
+     ]
+    },
+    {
+     "label": "ISTA IQ3_S (16.6 GB)",
+     "values": [
+      285,
+      332
+     ],
+     "texts": [
+      "285 (9/10)",
+      "332 (8/10)"
+     ]
+    },
+    {
+     "label": "ISTA IQ3_XXS (15.5 GB)",
+     "values": [
+      332,
+      335
+     ],
+     "texts": [
+      "332 (7/10)",
+      "335 (9/10)"
+     ]
+    },
+    {
+     "label": "Swift IQ3_S (16.6 GB)",
+     "values": [
+      352,
+      358
+     ],
+     "texts": [
+      "352 (7/10)",
+      "358 (9/10)"
+     ]
+    },
+    {
+     "label": "Swift Q4_K_XL (24.7 GB)",
+     "values": [
+      356,
+      358
+     ],
+     "texts": [
+      "356 (8/10)",
+      "358 (8/10)"
+     ]
+    }
+   ],
+   "sources": [
+    "benchmarks/m4max-dev86-qwen4-xhard.json"
+   ]
   }
  ]
 }
