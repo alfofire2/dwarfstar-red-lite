@@ -52,9 +52,9 @@ build redlite-server-fake \
   "$N/redlite_native_server.c" "$N/redlite_native_server_fake.c" -pthread
 build redlite-sampler-dist \
   "$N/redlite_native_sampler_dist_cli.c" "$N/redlite_native_sampler.c"
-QWEN4=("$N/redlite_native_qwen4.c" "$N/redlite_native_gguf_dir.c" "$N/redlite_native_quant_cpu.c" "$N/redlite_native_iq3.c"
+QWEN4=("$N/redlite_native_qwen4.c" "$N/redlite_native_tokenizer.c" "$N/redlite_native_gguf_dir.c" "$N/redlite_native_quant_cpu.c" "$N/redlite_native_iq3.c"
   "$N/redlite_native_shared_exec.c" "$N/redlite_native_iq2_xxs.c" "$N/redlite_native_tables.c")
-build redlite-qwen4 "$N/redlite_native_qwen4_cli.c" "${QWEN4[@]}" -pthread   # dev86
+build redlite-qwen4 "$N/redlite_native_qwen4_cli.c" "$N/redlite_native_qwen4_fixture.c" "${QWEN4[@]}" -pthread   # dev86
 build redlite-qwen4-offline-test "$N/redlite_native_qwen4_offline_test.c" "$N/redlite_native_qwen4_fixture.c" "${QWEN4[@]}" -pthread
 if [[ "$(uname -s)" == "Darwin" ]]; then
   # dev86 stage 3b: the Qwen4 Metal backend's model-free parity test (host code under the sanitizers)

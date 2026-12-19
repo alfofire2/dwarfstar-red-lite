@@ -5,6 +5,12 @@
  * = gpt2, tokenizer.ggml.pre = qwen2). Mirrors the pinned llama.cpp behaviour:
  * special-token partitioning, the qwen2 pre-tokenizer split, GPT-2 byte
  * encoding, rank-ordered merges and byte fallback.
+ *
+ * dev86: also tokenizer.ggml.pre = qwen4 (Qwen4-35B-A3B), as llama.cpp at the
+ * Qwen4 pin reads it: the Qwen3.5 split, where combining marks (\p{M}) belong
+ * to letter runs and not to punctuation runs, and ignore_merges (a
+ * pre-tokenized word that is itself a token is emitted whole). qwen2 files
+ * tokenize as before.
  */
 
 #include "redlite_native_gguf_dir.h"
@@ -46,6 +52,13 @@ int32_t rl_tokenizer_lookup(const rl_tokenizer *t, const char *piece);
  * prompt) with add_generation_prompt=true. Writes the templated text.
  */
 int rl_tokenizer_chat_prompt(const char *system_prompt, const char *user_prompt, char *out, size_t out_cap);
+
+/*
+ * dev86, Qwen4: what the GGUF tokenizer.chat_template renders for one user message with enable_thinking=false and
+ * add_generation_prompt=true (a system line "Reasoning effort is set to off." and a closed empty <think></think>
+ * after the assistant header). Checked against a Jinja rendering by scripts/dev/qwen4_tokenizer_check.sh.
+ */
+int rl_tokenizer_qwen4_chat_prompt(const char *user_prompt, char *out, size_t out_cap);
 
 /* Continue an existing ChatML conversation after the previous assistant EOG token. */
 int rl_tokenizer_chat_continuation(const char *user_prompt, char *out, size_t out_cap);

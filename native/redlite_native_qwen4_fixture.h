@@ -2,7 +2,8 @@
 /*
  * dev86: writer of a synthetic "qwen4exp" GGUF for the model-free tests (the CPU reference's offline test and the
  * Metal backend's parity test). Random weights; with quant != 0 the tensors have the types of the real files, so the
- * same decoders and kernels run as on a real model.
+ * same decoders and kernels run as on a real model. The file also carries a small gpt2/"qwen4" tokenizer vocabulary
+ * (control tokens, a few byte tokens and words, three merges; listed in the .c) for `redlite-qwen4 selftest`.
  */
 
 #include <stddef.h>

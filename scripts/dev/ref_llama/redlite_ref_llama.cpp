@@ -221,6 +221,9 @@ int main(int argc, char **argv) {
      * the GPU working set (kIOGPUCommandBufferCallbackErrorOutOfMemory); regress_m4.sh offloads part of it (dev51). */
     const char *ngl = getenv("REDLITE_REF_NGL");
     mp.n_gpu_layers = ngl ? atoi(ngl) : 999;
+    /* dev86: tokenize reads the vocabulary only: no tensor is loaded, so it costs neither GPU memory nor RAM
+     * (REDLITE_REF_SHARDS is still needed where part 2 has another name: llama.cpp reads every shard's metadata) */
+    if (cmd == "tokenize") { mp.vocab_only = true; mp.n_gpu_layers = 0; }
     /* REDLITE_REF_SHARDS (dev86): further shards of the model, comma separated, in order (llama-server's --ple):
      * a Qwen4 build whose second part, the n-gram table, is another build's file. */
     llama_model *model = nullptr;

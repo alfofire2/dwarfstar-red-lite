@@ -29,7 +29,7 @@ static float rnd(void) { lcg = lcg * 1664525u + 1013904223u; return (float)(lcg 
 static void kv_u32(const char *k, uint32_t v) { put_str(&meta, k); put_u32(&meta, 4u); put_u32(&meta, v); ++n_kv; }
 static void kv_f32(const char *k, float v) { put_str(&meta, k); put_u32(&meta, 6u); put(&meta, &v, 4u); ++n_kv; }
 static void kv_str(const char *k, const char *v) { put_str(&meta, k); put_u32(&meta, 8u); put_str(&meta, v); ++n_kv; }
-static void kv_arr(const char *k, uint32_t type, const uint64_t *v, uint32_t n) {   /* type: 4 u32, 7 bool, 10 u64 */
+static void kv_arr(const char *k, uint32_t type, const uint64_t *v, uint32_t n) {   /* type: 4 u32, 5 i32, 7 bool, 10 u64 */
     put_str(&meta, k); put_u32(&meta, 9u); put_u32(&meta, type); put_u64(&meta, n);
     for (uint32_t i = 0; i < n; ++i) put(&meta, &v[i], type == 10u ? 8u : type == 7u ? 1u : 4u);
     ++n_kv;
@@ -155,6 +155,30 @@ int rl_qwen4_fixture_write(const char *path, const char *arch, const rl_qwen4_fi
         kv_arr(K("attention.compress_ratios"), 4u, ratio, n_block);
     }
 #undef K
+    {
+        /* A tokenizer for the text commands (redlite-qwen4 selftest): gpt2 BPE with the "qwen4" pre-tokenizer. Control
+         * tokens first (id 1 = <|im_end|> = EOS, as ple.eos_token_id), byte tokens (\n and space as the GPT-2 byte
+         * alphabet writes them, 0xCC 0x81 = U+0301 COMBINING ACUTE ACCENT), four words, [PADn] up to the vocabulary. */
+        static const char *const tok[] = { "<|endoftext|>", "<|im_end|>", "<|im_start|>", "<think>", "</think>",
+            "\xC4\x8A", "\xC4\xA0", "a", "b", "c", "e", "\xC3\x8C", "\xC4\xA3", "!", "ab", "abc", "e\xC3\x8C", "!\xC3\x8C" };
+        static const char *const merges[] = { "a b", "e \xC3\x8C", "! \xC3\x8C" };
+        const uint32_t n_tok = (uint32_t)(sizeof(tok) / sizeof(tok[0]));
+        uint64_t *types = (uint64_t *)malloc((size_t)f->vocab * sizeof(uint64_t));
+        if (!types) return 0;
+        kv_str("tokenizer.ggml.model", "gpt2"); kv_str("tokenizer.ggml.pre", "qwen4");
+        put_str(&meta, "tokenizer.ggml.tokens"); put_u32(&meta, 9u); put_u32(&meta, 8u); put_u64(&meta, f->vocab); ++n_kv;
+        for (uint32_t i = 0; i < f->vocab; ++i) {
+            char pad[24];
+            snprintf(pad, sizeof(pad), "[PAD%u]", i);
+            put_str(&meta, i < n_tok ? tok[i] : pad);
+            types[i] = i < 5u ? 3u : i < n_tok ? 1u : 5u;   /* control, normal, unused */
+        }
+        kv_arr("tokenizer.ggml.token_type", 5u, types, f->vocab);
+        free(types);
+        put_str(&meta, "tokenizer.ggml.merges"); put_u32(&meta, 9u); put_u32(&meta, 8u); put_u64(&meta, 3u); ++n_kv;
+        for (uint32_t i = 0; i < 3u; ++i) put_str(&meta, merges[i]);
+        kv_u32("tokenizer.ggml.eos_token_id", 1u);
+    }
     tensor("token_embd.weight", T_EMB, H, f->vocab, 0, 0.0f, 1.0f);
     tensor("output.weight", q ? 14u : 0u, H, f->vocab, 0, 0.0f, 1.0f);
     tensor("output_hc_norm.weight", 0u, W, 0, 0, 1.0f, 0.2f);

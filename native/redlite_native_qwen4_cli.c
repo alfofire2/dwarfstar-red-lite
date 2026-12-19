@@ -12,18 +12,31 @@
  *   metal-parity MODEL --tokens IDS               the Metal backend against the CPU reference on the same tokens (macOS):
  *          [--cache-mib N] [--max-tokens N]       per-layer error, router and block-choice equality, expert bytes read,
  *                                                 ms per token; --max-tokens continues greedily on the Metal logits
- *   selftest                                      model-free checks (the n-gram hash)
+ *   tokenize MODEL --text T | --file F            token ids as the oracle prints them (redlite-ref-llama-qwen4 tokenize):
+ *          [--no-special] [--chat]                with --text one line of ids and one "id<TAB>piece" line per token, with
+ *                                                 --file one line of ids per input line (\n \t \r \\ escapes). --chat
+ *                                                 wraps each input as one user turn with thinking off
+ *   generate MODEL --prompt T [--chat] [--metal]  text in, text out: greedy continuation on the CPU reference, or on the
+ *          [--max-tokens N] [--cache-mib N]       Metal backend with --metal. The text goes to stdout as it is produced;
+ *          [--context N] [--threads N] [--ple F]  the ids and the tokens per second go to stderr at the end
+ *   selftest                                      model-free checks: the n-gram hash, and on a synthetic model written to
+ *                                                 /tmp the tokenizer (qwen4 split, special tokens) and generate
  * The dump holds, per token: [hidden] embedding, [n_layer][hc * hidden] residual streams, [hidden] final read,
  * [vocab] logits, all float32.
  */
 
 #include "redlite_native_qwen4.h"
+#include "redlite_native_qwen4_fixture.h"
+#include "redlite_native_gguf_dir.h"
 #include "redlite_native_quant_cpu.h"
+#include "redlite_native_tokenizer.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 static const char *arg_value(int argc, char **argv, const char *name, const char *fallback) {
     for (int i = 2; i + 1 < argc; ++i) if (strcmp(argv[i], name) == 0) return argv[i + 1];
@@ -60,6 +73,261 @@ static double max_diff(const float *a, const float *b, size_t n, double *rel) {
     return d;
 }
 
+static double now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+static int has_flag(int argc, char **argv, const char *name) {
+    for (int i = 3; i < argc; ++i) if (strcmp(argv[i], name) == 0) return 1;
+    return 0;
+}
+
+/* Text to ids (the caller frees them), NULL on failure. chat: the text is one user turn of Qwen4's chat template. */
+static uint32_t *encode(const rl_tokenizer *tk, const char *text, size_t len, int chat, int special, uint32_t *count, char *err, size_t cap) {
+    char *wrapped = NULL;
+    if (chat) {
+        const size_t wcap = len + 160u;
+        wrapped = (char *)malloc(wcap);
+        if (!wrapped || !rl_tokenizer_qwen4_chat_prompt(text, wrapped, wcap)) { free(wrapped); snprintf(err, cap, "chat prompt allocation failed"); return NULL; }
+        text = wrapped; len = strlen(wrapped);
+    }
+    uint32_t *ids = (uint32_t *)malloc((len + 1u) * sizeof(uint32_t));   /* a token covers at least one byte */
+    const int32_t n = ids ? rl_tokenizer_encode(tk, text, len, special, ids, len + 1u, err, cap) : -1;
+    free(wrapped);
+    if (n < 0) { free(ids); if (!ids) snprintf(err, cap, "out of memory"); return NULL; }
+    *count = (uint32_t)n;
+    return ids;
+}
+
+static void print_ids(FILE *out, const uint32_t *ids, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) fprintf(out, "%s%u", i ? "," : "", ids[i]);
+    fprintf(out, "\n");
+}
+
+typedef struct { uint32_t n_new, steps; double prompt_s, gen_s; int eos; } gen_result;
+
+/* Greedy generation: the prompt ids through the CPU reference or the Metal backend, then the argmax of each step until
+ * an end-of-generation token or max_new tokens (out holds max_new ids). The text goes to `text` as it is produced
+ * (NULL: nowhere). The first new token comes out of the prompt's last step, so n_new tokens cost n_new - 1 further
+ * steps, or n_new when the last one found the end. */
+static int generate(const char *path, const char *ple, uint32_t context, int threads, int metal, uint32_t cache_mib, const rl_tokenizer *tk,
+                    const uint32_t *prompt, uint32_t n_prompt, uint32_t max_new, FILE *text, uint32_t *out, gen_result *res, char *err, size_t cap) {
+    memset(res, 0, sizeof(*res));
+    if (!n_prompt) { snprintf(err, cap, "the prompt has no tokens"); return 0; }
+    if (!context) context = n_prompt + max_new > 64u ? n_prompt + max_new : 64u;
+    rl_qwen4 *m = NULL;
+    if (!rl_qwen4_open(path, ple, context, threads, &m, err, cap)) return 0;
+    const uint32_t vocab = rl_qwen4_get_info(m)->vocab;
+    float *logits = (float *)malloc((size_t)vocab * sizeof(float));
+    int ok = logits != NULL;
+    if (!ok) snprintf(err, cap, "out of memory");
+#ifdef RL_QWEN4_METAL
+    if (ok && metal) ok = rl_qwen4_metal_open(m, cache_mib, err, cap);
+    const int metal_open = ok && metal;
+#define STEP(tok, lg) (metal ? rl_qwen4_metal_step(m, (tok), (lg), NULL, err, cap) : rl_qwen4_cpu_step(m, (tok), (lg), NULL, err, cap))
+#else
+    (void)cache_mib;
+    if (ok && metal) { snprintf(err, cap, "this redlite-qwen4 was built without the Metal backend (macOS only)"); ok = 0; }
+#define STEP(tok, lg) rl_qwen4_cpu_step(m, (tok), (lg), NULL, err, cap)
+#endif
+    double t0 = now_ms();
+    for (uint32_t i = 0; ok && i < n_prompt; ++i) ok = STEP(prompt[i], i + 1u == n_prompt ? logits : NULL);
+    res->prompt_s = (now_ms() - t0) / 1000.0;
+    t0 = now_ms();
+    while (ok && res->n_new < max_new) {
+        const uint32_t next = argmax(logits, vocab);
+        if (rl_tokenizer_is_eog(tk, next)) { res->eos = 1; break; }
+        out[res->n_new++] = next;
+        if (text) {
+            char piece[256];
+            const int32_t n = rl_tokenizer_decode(tk, next, piece, sizeof(piece));
+            if (n > 0) fwrite(piece, 1u, (size_t)n, text);
+            fflush(text);
+        }
+        if (res->n_new == max_new) break;
+        ok = STEP(next, logits);
+        res->steps += ok ? 1u : 0u;
+    }
+#undef STEP
+    res->gen_s = (now_ms() - t0) / 1000.0;
+    if (text) { fputc('\n', text); fflush(text); }
+#ifdef RL_QWEN4_METAL
+    if (metal_open) {
+        rl_qwen4_metal_stats st;
+        rl_qwen4_metal_get_stats(m, &st);
+        if (text) fprintf(stderr, "expert cache (%u MiB): %u of %u slots resident, %llu loads, %llu bytes read; %llu GPU syncs over %llu tokens\n",
+                          cache_mib, st.resident_slots, st.slot_capacity, (unsigned long long)st.expert_loads, (unsigned long long)st.ssd_bytes,
+                          (unsigned long long)st.gpu_syncs, (unsigned long long)st.tokens);
+        rl_qwen4_metal_close(m);
+    }
+#endif
+    free(logits);
+    rl_qwen4_close(m);
+    return ok;
+}
+
+/* tokenize and generate: the tokenizer reads the GGUF metadata only, the model is opened once the prompt length is known */
+static int text_command(int argc, char **argv) {
+    const char *path = argv[2];
+    const int gen = strcmp(argv[1], "generate") == 0, chat = has_flag(argc, argv, "--chat"), special = !has_flag(argc, argv, "--no-special");
+    const char *text = arg_value(argc, argv, gen ? "--prompt" : "--text", NULL), *file = gen ? NULL : arg_value(argc, argv, "--file", NULL);
+    char err[512] = "";
+    rl_gguf_model g;
+    if (!text && !file) { fprintf(stderr, gen ? "generate needs --prompt\n" : "tokenize needs --text or --file\n"); return 2; }
+    if (!rl_gguf_model_open(path, &g, err, sizeof(err))) { fprintf(stderr, "open failed: %s\n", err); return 1; }
+    rl_tokenizer *tk = rl_tokenizer_create(&g, err, sizeof(err));
+    if (!tk) { fprintf(stderr, "tokenizer: %s\n", err); rl_gguf_model_close(&g); return 1; }
+    int rc = 0;
+    uint32_t n = 0, *ids = NULL;
+    if (file) {   /* one input per line, as the oracle reads the corpus: a final \r is dropped, then \n \t \r \\ are unescaped */
+        FILE *f = fopen(file, "rb");
+        char *buf = NULL;
+        long size = 0;
+        if (f && fseek(f, 0, SEEK_END) == 0 && (size = ftell(f)) >= 0 && fseek(f, 0, SEEK_SET) == 0) buf = (char *)malloc((size_t)size + 1u);
+        if (!buf || fread(buf, 1u, (size_t)size, f) != (size_t)size) { fprintf(stderr, "cannot read %s\n", file); rc = 1; size = 0; }
+        if (f) fclose(f);
+        for (long at = 0; !rc && at < size;) {
+            long end = at;
+            while (end < size && buf[end] != '\n') ++end;
+            long len = end - at, w = 0;
+            if (len && buf[at + len - 1] == '\r') --len;
+            char *line = buf + at;
+            for (long i = 0; i < len; ++i) {
+                const char c = i + 1 < len && line[i] == '\\' ? line[i + 1] : 0;
+                const char u = c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c == '\\' ? '\\' : 0;
+                if (u) { line[w++] = u; ++i; } else line[w++] = line[i];
+            }
+            line[w] = '\0';   /* overwrites the line's own newline, or the spare byte after the last line */
+            ids = encode(tk, line, (size_t)w, chat, special, &n, err, sizeof(err));
+            if (!ids) { fprintf(stderr, "tokenize: %s\n", err); rc = 1; break; }
+            print_ids(stdout, ids, n);
+            free(ids);
+            at = end + 1;
+        }
+        free(buf);
+    } else if (!(ids = encode(tk, text, strlen(text), chat, special, &n, err, sizeof(err)))) {
+        fprintf(stderr, "tokenize: %s\n", err); rc = 1;
+    } else if (!gen) {
+        print_ids(stdout, ids, n);
+        for (uint32_t i = 0; i < n; ++i) {
+            char piece[256];
+            const int32_t len = rl_tokenizer_decode(tk, ids[i], piece, sizeof(piece));
+            printf("%u\t%.*s\n", ids[i], len > 0 ? (int)len : 0, piece);
+        }
+        free(ids);
+    } else {
+        const uint32_t max_new = (uint32_t)strtoul(arg_value(argc, argv, "--max-tokens", "64"), NULL, 10);
+        const int metal = has_flag(argc, argv, "--metal");
+        uint32_t *out = (uint32_t *)malloc(((size_t)max_new + 1u) * sizeof(uint32_t));
+        gen_result res;
+        const int ok = out && generate(path, arg_value(argc, argv, "--ple", NULL), (uint32_t)strtoul(arg_value(argc, argv, "--context", "0"), NULL, 10),
+                                       atoi(arg_value(argc, argv, "--threads", "0")), metal, (uint32_t)strtoul(arg_value(argc, argv, "--cache-mib", "4096"), NULL, 10),
+                                       tk, ids, n, max_new, stdout, out, &res, err, sizeof(err));
+        if (out) {
+            fprintf(stderr, "prompt ids: "); print_ids(stderr, ids, n);
+            fprintf(stderr, "generated ids: "); print_ids(stderr, out, res.n_new);
+            fprintf(stderr, "%s: prompt %u tokens in %.2f s (%.2f tokens/s); generated %u tokens, %u steps in %.2f s (%.2f tokens/s); %s\n",
+                    metal ? "Metal backend" : "CPU reference", n, res.prompt_s, res.prompt_s > 0.0 ? n / res.prompt_s : 0.0, res.n_new, res.steps, res.gen_s,
+                    res.gen_s > 0.0 && res.steps ? res.steps / res.gen_s : 0.0, !ok ? "FAILED" : res.eos ? "stopped at the end-of-generation token" : "stopped at --max-tokens");
+        }
+        if (!ok) { fprintf(stderr, "generate failed: %s\n", out ? err : "out of memory"); rc = 1; }
+        free(out); free(ids);
+    }
+    rl_tokenizer_destroy(tk);
+    rl_gguf_model_close(&g);
+    return rc;
+}
+
+static int ids_are(const rl_tokenizer *tk, const char *text, int special, const uint32_t *want, uint32_t n_want) {
+    uint32_t got[64];
+    char err[128];
+    const int32_t n = rl_tokenizer_encode(tk, text, strlen(text), special, got, 64u, err, sizeof(err));
+    if (n == (int32_t)n_want && memcmp(got, want, n_want * sizeof(uint32_t)) == 0) return 1;
+    fprintf(stderr, "tokenizer selftest: \"%s\" gave", text);
+    for (int32_t i = 0; i < n && i < 64; ++i) fprintf(stderr, " %u", got[i]);
+    fprintf(stderr, " (%d ids, expected %u)\n", (int)n, n_want);
+    return 0;
+}
+#define IDS(...) (const uint32_t[]){__VA_ARGS__}, (uint32_t)(sizeof((const uint32_t[]){__VA_ARGS__}) / sizeof(uint32_t))
+
+/* The tokenizer and generate on the synthetic model of redlite_native_qwen4_fixture.c (its vocabulary is listed there:
+ * 0..4 control tokens, 5 \n, 6 space, 7 a, 8 b, 9 c, 10 e, 11 and 12 the two bytes of U+0301, 13 !, 14 ab, 15 abc,
+ * 16 e+0xCC, 17 !+0xCC; merges a b, e 0xCC, ! 0xCC). The expected ids are worked by hand from llama.cpp's
+ * unicode_regex_split_custom_qwen35 / _qwen2 and its ignore_merges rule; the real vocabulary is compared with llama.cpp
+ * itself by scripts/dev/qwen4_tokenizer_check.sh. */
+static int text_selftest(char *summary, size_t cap) {
+    static const rl_qwen4_fixture fx = { 256u, 2u, 32u, 40u, 8u, 3u, 256u, 4u, 2u, 64u, 16u, 2u, 32u, 8u, 2u, 4u, 64u, 2u, 4u, 9u, 64u, 4u, 4u, 1u, 1 };
+    char path[256], err[512] = "", chat[256];
+#define FAIL(...) do { fprintf(stderr, "text selftest failed: " __VA_ARGS__); fprintf(stderr, "\n"); unlink(path); return 0; } while (0)
+    snprintf(path, sizeof(path), "/tmp/redlite-qwen4-selftest-%d.gguf", (int)getpid());
+    /* what the GGUF chat template renders for one user message with thinking off, generation prompt included */
+    if (!rl_tokenizer_qwen4_chat_prompt("Hi", chat, sizeof(chat)) ||
+        strcmp(chat, "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think></think>") != 0 ||
+        rl_tokenizer_qwen4_chat_prompt("Hi", chat, 16u))   /* a buffer too small is refused */
+        FAIL("chat prefix");
+    rl_gguf_model g;
+    if (!rl_qwen4_fixture_write(path, "qwen4exp", &fx, 0u) || !rl_gguf_model_open(path, &g, err, sizeof(err))) FAIL("fixture: %s", err);
+    rl_tokenizer *tk = rl_tokenizer_create(&g, err, sizeof(err));
+    if (!tk) FAIL("qwen4 tokenizer: %s", err);
+    int ok = ids_are(tk, "abc", 1, IDS(15))                                 /* ignore_merges: the word is a token */
+          && ids_are(tk, "e\xCC\x81" "a", 1, IDS(16, 12, 7))                /* the mark stays in the letter run: one word, merge e+0xCC */
+          && ids_are(tk, "!!\xCC\x81", 1, IDS(13, 13, 11, 12))             /* and leaves the punctuation run: "!!" then the mark */
+          && ids_are(tk, "abc ab!\n", 1, IDS(15, 6, 14, 13, 5))
+          && ids_are(tk, "<|im_start|>ab<think></think><|im_end|><|endoftext|>", 1, IDS(2, 14, 3, 4, 1, 0))
+          && ids_are(tk, "<|im_end|>ab", 0, IDS(10, 14))                    /* no special parsing: plain text, only "e" and "ab" are in this vocabulary */
+          && rl_tokenizer_is_eog(tk, 1u) && rl_tokenizer_is_eog(tk, 0u) && !rl_tokenizer_is_eog(tk, 3u) && rl_tokenizer_is_control(tk, 3u);
+    char back[32];
+    size_t n_back = 0;
+    static const uint32_t round[5] = {15, 6, 14, 13, 5};
+    for (uint32_t i = 0; ok && i < 5u; ++i) {
+        const int32_t n = rl_tokenizer_decode(tk, round[i], back + n_back, sizeof(back) - n_back);
+        ok = n > 0;
+        n_back += ok ? (size_t)n : 0u;
+    }
+    ok = ok && n_back == 8u && memcmp(back, "abc ab!\n", 8u) == 0;
+    uint32_t n_prompt = 0, *prompt = ok ? encode(tk, "abc ab!", 7u, 0, 1, &n_prompt, err, sizeof(err)) : NULL;
+    if (!ok || !prompt) { rl_tokenizer_destroy(tk); rl_gguf_model_close(&g); FAIL("qwen4 tokenizer on the synthetic vocabulary"); }
+    /* the same vocabulary read as qwen2: the mark splits the letter run and joins the punctuation run, merges always run */
+    memcpy(g.tokenizer_pre, "qwen2", 5u);
+    rl_tokenizer *tk2 = rl_tokenizer_create(&g, err, sizeof(err));
+    ok = tk2 && ids_are(tk2, "abc", 1, IDS(14, 9)) && ids_are(tk2, "e\xCC\x81" "a", 1, IDS(10, 11, 12, 7)) && ids_are(tk2, "!!\xCC\x81", 1, IDS(13, 17, 12));
+    rl_tokenizer_destroy(tk2);
+    memcpy(g.tokenizer_pre, "qwen9", 5u);
+    rl_tokenizer *tk9 = rl_tokenizer_create(&g, err, sizeof(err));
+    ok = ok && !tk9;
+    rl_tokenizer_destroy(tk9);
+    memcpy(g.tokenizer_pre, "qwen4", 5u);
+    /* generate: the CPU reference twice (the same ids), then the Metal backend where it is built (the same ids again) */
+    enum { NEW = 8 };
+    uint32_t out_a[NEW], out_b[NEW];
+    gen_result ra, rb;
+    int gen_ok = ok && generate(path, NULL, 0u, 2, 0, 0u, tk, prompt, n_prompt, NEW, NULL, out_a, &ra, err, sizeof(err)) &&
+                 generate(path, NULL, 0u, 2, 0, 0u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err));
+    gen_ok = gen_ok && ra.n_new == rb.n_new && ra.eos == rb.eos && (ra.eos || ra.n_new == NEW) && memcmp(out_a, out_b, ra.n_new * sizeof(uint32_t)) == 0;
+    const char *metal_note = "";
+#ifdef RL_QWEN4_METAL
+    if (gen_ok) {
+        gen_ok = generate(path, NULL, 0u, 2, 1, 64u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err));
+        if (gen_ok && (ra.n_new != rb.n_new || ra.eos != rb.eos || memcmp(out_a, out_b, ra.n_new * sizeof(uint32_t)) != 0)) {
+            gen_ok = 0; snprintf(err, sizeof(err), "the Metal backend's greedy ids differ from the CPU reference's");
+        }
+        metal_note = ", Metal backend: the same ids";
+    }
+#endif
+    free(prompt);
+    rl_tokenizer_destroy(tk);
+    rl_gguf_model_close(&g);
+    if (!ok) FAIL("qwen2 reading of the synthetic vocabulary, or an unknown pre-tokenizer was accepted");
+    if (!gen_ok) FAIL("generate on the synthetic model: %s", err);
+#undef FAIL
+    unlink(path);
+    snprintf(summary, cap, "synthetic qwen4exp GGUF: qwen4 and qwen2 splits, ignore_merges, special tokens, chat prefix; generate %u prompt + %u new tokens%s, CPU reference twice%s",
+             n_prompt, ra.n_new, ra.eos ? " to the end token" : "", metal_note);
+    return 1;
+}
+
 static int selftest(void) {
     char err[256];
     if (!rl_quant_selftest(err, sizeof(err))) { fprintf(stderr, "quant selftest: %s\n", err); return 1; }
@@ -85,19 +353,13 @@ static int selftest(void) {
     prev[0] = -1; prev[1] = -1;
     rl_qwen4_ple_rows(&in, mult, off, vocab, 5, prev, rows0);
     if (rows[0] != 5 || rows[2] != 2000 + 97 % 70 || memcmp(rows, rows0, sizeof(rows)) != 0) { fprintf(stderr, "PLE hash EOS cut selftest failed\n"); return 1; }
-    printf("redlite-qwen4 selftest: OK (IQ4_NL, BF16, n-gram hash)\n");
+    char text[512];
+    if (!text_selftest(text, sizeof(text))) return 1;
+    printf("redlite-qwen4 selftest: OK (IQ4_NL, BF16, n-gram hash; %s)\n", text);
     return 0;
 }
 
 #ifdef RL_QWEN4_METAL
-#include <time.h>
-
-static double now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
-}
-
 static void top5(const float *x, uint32_t n, uint32_t *ids) {
     for (uint32_t r = 0; r < 5u; ++r) {
         uint32_t best = UINT32_MAX;
@@ -203,11 +465,14 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "selftest") == 0) return selftest();
     if (argc < 3) {
         fprintf(stderr, "usage: redlite-qwen4 audit|parity|greedy MODEL [--tokens IDS] [--ref DUMP] [--ref-from N] [--router-ref FILE] [--sel-ref FILE] [--max-tokens N] [--context N] [--threads N] [--ple FILE]\n"
+                        "       redlite-qwen4 tokenize MODEL --text TEXT | --file FILE [--no-special] [--chat]\n"
+                        "       redlite-qwen4 generate MODEL --prompt TEXT [--chat] [--metal] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
                         "       redlite-qwen4 metal-parity MODEL --tokens IDS [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
                         "       redlite-qwen4 selftest\n");
         return 2;
     }
     const char *cmd = argv[1], *path = argv[2];
+    if (strcmp(cmd, "tokenize") == 0 || strcmp(cmd, "generate") == 0) return text_command(argc, argv);
     char err[512] = "";
     uint32_t tokens[4096];
     const uint32_t n_tokens = parse_tokens(arg_value(argc, argv, "--tokens", ""), tokens, 4096u);

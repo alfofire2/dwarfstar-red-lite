@@ -1,0 +1,41 @@
+<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nWhat is 2+2?<|im_end|>\n<|im_start|>assistant\n<think></think>
+<|im_start|>assistant\n<think>\nThe user asks for a sum: 2 + 2 = 4.\n</think>\n\n4<|im_end|>\n
+<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nHello! How can I help?<|im_end|>\n<|endoftext|>
+<tool_call>\n<function=get_weather>\n<parameter=city>\nRome\n</parameter>\n</function>\n</tool_call><|im_end|>
+<|im_start|>tool\n<tool_response>\n{"temp": 21.5, "unit": "C"}\n</tool_response>\n<|im_end|>\n
+<|fim_prefix|>def add(a, b):\n    <|fim_suffix|>\n    return c<|fim_middle|>c = a + b<|fim_pad|><|repo_name|>red-lite<|file_sep|>a.py
+<|vision_start|><|image_pad|><|image_pad|><|vision_end|>Describe the picture.<|object_ref_start|>cat<|object_ref_end|><|box_start|>(1,2),(3,4)<|box_end|>
+<|im_start |> < think > <think <|im_end|<|im_end|>> </ think> <|endoftext| <tool_call<tool_call>> [PAD248077] <|audio_start|><tts_pad>
+<think><think></think></think><|im_end|><|im_end|><|im_start|><|im_start|>assistant
+def f(x):\n\tif x:\n\t    return [i for i in range(x)]\n        \treturn None\n
+all:\n\t@echo "building"\t# tab then comment\n\n\n  \t  \n\t\t\tdeep
+#include <stdio.h>\r\nint main(void) {\r\n\tprintf("hi\\n");\r\n\treturn 0;\r\n}\r\n
+C:\\Users\\alfo\\Documents\\file.txt\r\nline two\r\n\r\nline four\r
+for f in *.gguf; do echo "$f" | sed -e 's/\\.gguf$//' >> out.txt; done  # $HOME ~/.cache && true || false
+{"name": "get_weather", "arguments": {"city": "São Paulo", "days": 3, "units": null, "tags": ["a", "b"]}}
+# Title\n\n- item **bold** _it_ `code`\n\n```python\nprint("x")\n```\n| a | b |\n|---|---|\n
+<div class="a b" id='x'>&nbsp;&lt;p&gt;</div><!-- c --><br/><a href="https://example.org/?q=1">link</a>
+你好，世界！今天我们来测试分词器。「引用」和《书名》以及……省略号
+東京都に行きたいです。カタカナとひらがなと漢字、ｈａｌｆ幅と全角１２３。
+안녕하세요, 저는 큐원4입니다. 감사합니다!
+Family 👨‍👩‍👧‍👦 and 👩🏽‍💻 coder, 🏳️‍🌈 flag, keycap 1️⃣ #️⃣, heart ❤️‍🔥, 🧑🏿‍🚀👍🏻
+12345678901234567890123456789012345678901234567890 and 3.14159265358979323846 and 0xDEADBEEF 1e-10 2026-12-19T03:05:00Z
+Qwen4-35B-A3B v0.3.0 dev86 IQ3_XXS 15.5GB 24GiB x86_64 utf-8 3rd 1st 00000001 9999999999999999
+https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/model.gguf?download=true&x=%20y#L10-L20 ftp://user:pass@host:21/a/b.c mailto:a.b+c@d-e.io
+Café déjà vu, Việt Nam, Ångström, naïve façade, Zoë (decomposed)
+नमस्ते दुनिया, हिन्दी में टोकन।
+مَرْحَبًا بِالْعَالَمِ ١٢٣
+สวัสดีครับ ภาษาไทยไม่มีช่องว่าง
+שָׁלוֹם עוֹלָם
+!́ ?̃ 1́ a̧̧̧ .̸ x⃗ + y⃗ ́start 9̈̈z -́-
+é́e ́́ \ńa\ŕb 5́́5 '́s doń't
+I'm you're DON'T we'LL it'S 'tis rock'n'roll l'été d'accord Türkiye'nin 'S 'RE 'lL
+a  b   c \t\t d e　f g  \n \n\t\n  end   
+   
+\n\n\n
+∑_{i=0}^{n} x_i² ≤ √(a²+b²) ≠ ∞ → α β γ ℝ ∈ ∅ ½ ⅓ ²³ ①②③ Ⅷ ₁₂ ™ © ±5°C
+𝔘𝔫𝔦𝔠𝔬𝔡𝔢 𝓼𝓬𝓻𝓲𝓹𝓽 𐍈 𠜎 🄰 🇮🇹 Ёлка-2024 ΑΒΓ αβγ ΣΊΣΥΦΟΣ straße İstanbul ǅ
+a​b‌c‍d﻿e‎f­g h i
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ================ ---------------- ........ !!!!!!!! ???? ~~~~ ____ ////
+俱乐部\n加拿大\n众所周知\n不可思议1阿拉伯2全心全意为人民\nматри\nanjutnya\nسبب 3حسب
+x аэро y задолжен документа Материал, кален; çeşit penerb giurid департа
