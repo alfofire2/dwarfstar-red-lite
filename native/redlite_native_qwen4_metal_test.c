@@ -186,6 +186,52 @@ fail:
     return rc;
 }
 
+/*
+ * A fresh backend on a fixture of 64 experts per layer: SPREAD one-token prefill chunks scatter every layer's experts
+ * over many 64-slot slabs, then one chunk of the rest loads its misses into a slab no command buffer has used yet, in
+ * a plan over more than three slabs (where the batched expert encoder makes no slab resident itself). The streams
+ * after every layer and the logits of each chunk's last token must match the CPU reference.
+ */
+enum { SPREAD = 16 };
+static int fresh_slab_check(const char *path, const rl_qwen4_fixture *fx) {
+    static float c_lay[STEPS][LAYERS * W], m_lay[STEPS][LAYERS * W], c_log[VOCAB], m_log[VOCAB];
+    rl_qwen4_trace tr[STEPS];
+    char err[512] = "";
+    rl_qwen4 *m = NULL;
+    int rc = 1;
+    CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
+    CHECK(rl_qwen4_open(path, NULL, STEPS, 4, &m, err, sizeof(err)), "open: %s", err);
+    if (!rl_qwen4_metal_open(m, 256u, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: Metal open: %s\n", err); rl_qwen4_close(m); return 1; }
+    for (uint32_t i0 = 0; i0 < STEPS;) {
+        const uint32_t n = i0 < SPREAD ? 1u : STEPS - i0;
+        memset(tr, 0, sizeof(tr));
+        for (uint32_t i = 0; i < n; ++i) tr[i].layers = m_lay[i0 + i];
+        uint32_t ids[STEPS];
+        for (uint32_t i = 0; i < n; ++i) ids[i] = test_token(i0 + i);
+        if (!rl_qwen4_metal_prefill(m, ids, n, m_log, tr, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: prefill at %u: %s\n", i0, err); goto out; }
+        for (uint32_t i = 0; i < n; ++i) {
+            rl_qwen4_trace tc;
+            memset(&tc, 0, sizeof(tc));
+            tc.layers = c_lay[i0 + i];
+            if (!rl_qwen4_cpu_step(m, ids[i], c_log, &tc, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: CPU step %u: %s\n", i0 + i, err); goto out; }
+            for (uint32_t l = 0; l < LAYERS; ++l) {
+                const double r = rel_diff(m_lay[i0 + i] + (size_t)l * W, c_lay[i0 + i] + (size_t)l * W, W, NULL);
+                if (r > TOL) { fprintf(stderr, "qwen4 metal test failed: fresh slabs, chunk at %u (%u tokens), token %u: streams after layer %u differ by %.3e\n", i0, n, i0 + i, l, r); goto out; }
+            }
+        }
+        const double rl = rel_diff(m_log, c_log, VOCAB, NULL);
+        if (rl > TOL) { fprintf(stderr, "qwen4 metal test failed: fresh slabs, chunk at %u: logits differ by %.3e\n", i0, rl); goto out; }
+        i0 += n;
+    }
+    printf("redlite-qwen4 Metal prefill test (%u experts per layer, fresh backend): OK (%d one-token chunks, then one of %d tokens whose expert plans span\n"
+           "  more than three slabs, one of them new: streams and logits within %.0e of the CPU reference)\n", fx->n_expert, SPREAD, STEPS - SPREAD, TOL);
+    rc = 0;
+out:
+    rl_qwen4_metal_close(m);
+    rl_qwen4_close(m);
+    return rc;
+}
+
 int main(int argc, char **argv) {
     char path[256], err[512] = "";
     if (argc == 3 && strcmp(argv[1], "--write") == 0) {   /* keep the synthetic model, e.g. for `redlite-qwen4 metal-parity` */
@@ -284,9 +330,10 @@ int main(int argc, char **argv) {
 
     /* stage 4: the prefill, on this fixture and on one with the real files' pooled blocks of 4 tokens and an expert
      * cache so small that a chunk's experts go through it in several groups */
-    rl_qwen4_fixture kpool4 = fixture;
+    rl_qwen4_fixture kpool4 = fixture, wide = fixture;
     kpool4.kpool = 4u;
-    const int rc = prefill_check(path, &fixture, 64u) || prefill_check(path, &kpool4, 2u);
+    wide.n_expert = 64u;
+    const int rc = prefill_check(path, &fixture, 64u) || prefill_check(path, &kpool4, 2u) || fresh_slab_check(path, &wide);
     rl_qwen4_fixture_temp_remove(path);
     return rc;
 }
