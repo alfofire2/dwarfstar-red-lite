@@ -109,7 +109,8 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
      bounded expert cache of `redmetal_topk.m`) and the n-gram embedding's gate and convolution. On the CPU: the
      token embedding row and the n-gram table rows, the rotation's cos/sin, the router's softmax and top-k, the
      choice of the attended blocks. One GPU sync per layer, one for the head, one more per attention layer once
-     the indexer selects. `redlite-qwen4-metal-test` (`scripts/build_qwen4_metal.sh`, in `make native`): a
+     the indexer selects; with every expert in the cache, one sync per token (GPU-routed decode, below).
+     `redlite-qwen4-metal-test` (`scripts/build_qwen4_metal.sh`, in `make native`): a
      synthetic 16-layer `qwen4exp` GGUF with the real files' tensor types and their 4 residual streams, 40 tokens
      CPU against Metal, 31 past the indexer's top-k: router ids and kept blocks equal on every layer and token,
      streams within 2.56e-05 of the largest value, logits 2.25e-05, bit-identical after a reset (M4 Max).
@@ -128,7 +129,7 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
 
      The cache evicted in these runs (2427 and 1865 slots). Not covered on a real model: positions past the indexer's
      2048 tokens, so the block choice ran only in the model-free test, and any prompt longer than 68 tokens in a
-     parity run. The first run failed with chunks of 16: the expert slabs were not resident for the Qwen4 queue
+     parity run (both covered later the same day: the long-context run below). The first run failed with chunks of 16: the expert slabs were not resident for the Qwen4 queue
      (`docs/WHAT_DID_NOT_WORK.md`); the fix attaches the pool's residency set, as the Qwen3-Next engine does.
    - **First speed measurement, not a tuned benchmark** (same Mac, same day, ISTA IQ3_S): `redlite-qwen4 generate
      --chat --metal --batch 512 --max-tokens 200 --cache-mib 17408`, a prompt of 1546 tokens (a C function to explain),
@@ -141,6 +142,87 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
      The native path is far from llama.cpp: about a tenth of its
      prompt speed, 0.30 of its decode speed with drafts and 0.44 of its draft-free figure on the other file, with one
      GPU sync per layer and token.
+   - **Long context on a real model, 2026-12-19 (M4 Max 48 GiB, binary of ae19de3).** `redlite-qwen4 metal-parity`
+     on ISTA IQ3_S (`--ple` UD-Q4_K_XL part 2), expert cache 17408 MiB, `--batch 512`, 2545 prompt ids
+     (`tests/fixtures/qwen4_long_ids.txt`: `docs/REDLITE_DEV20_BATCHED_PREFILL.md` at 9c84a5e, tokenized with
+     `--no-special`) then 6 decoded:
+     `metal-parity: OK (2551 tokens, argmax mismatches 0, worst logit abs 1.144e-04, worst layer rel 1.10e-04, router
+     near-ties 1, expert set mismatches 0, block near-ties 3, block set mismatches 0)`. The block choice ran from token
+     2051 to 2550 on all 10 attention layers (5000 choices); at the last position 637 blocks were finished, 512 kept,
+     125 dropped per layer. `scripts/dev/qwen4_metal_check.sh MODEL --long` (off by default) runs it, after the first
+     600 of those ids with 8 decoded (decode attention over 600 positions on the kernels of attempt 1 below):
+     `OK (608 tokens, argmax mismatches 0, worst logit abs 4.101e-05, worst layer rel 1.09e-04)` with a 4096 MiB cache
+     and `OK (608 tokens, ..., worst logit abs 4.339e-05, worst layer rel 1.09e-04)` GPU-routed with 17408 MiB,
+     every mismatch count 0.
+   - **Decode time split (2026-12-19, M4 Max, ISTA IQ3_S, the speed command above, 199 decode steps, battery 80 %
+     on a 100 W adapter).** `RL_QWEN4_PROFILE=1` (no extra syncs) times the CPU side with `mach_absolute_time` and
+     sums the GPU start/end times of each step's command buffers; `RL_QWEN4_PROFILE=2` commits and waits after every
+     stage and every matrix product (1032 command buffers per token, 0.008 ms floor each, so its sum is a little high).
+     Per token, binary of ae19de3 (decode 32.75 tok/s):
+
+     | Part | ms |
+     |---|---:|
+     | wall | 29.82 |
+     | command buffers / waits | 81 / 41 |
+     | GPU busy (sum of command buffer times) | 22.91 |
+     | GPU idle between command buffers (span 29.58 less busy) | 6.67 |
+     | CPU: router softmax + top-k / expert prepare / expert encode / release | 0.21 / 0.19 / 0.28 / 0.03 |
+     | CPU: embedding row, n-gram rows, logits copy | 0.05 |
+     | CPU: the rest (encoding, bookkeeping) | 0.63 |
+
+     | GPU stage (profile 2) | matrix products ms | other kernels ms |
+     |---|---:|---:|
+     | n-gram embedding | 0.17 | 0.02 |
+     | hyper-connection reads | 1.56 | 1.09 |
+     | Gated DeltaNet | 2.19 | 2.02 |
+     | indexer | 0.09 | 0.15 |
+     | attention | 0.74 | **9.91** |
+     | hyper-connection writes | | 0.29 |
+     | router + shared expert | 1.48 | 0.10 |
+     | routed experts | | 2.67 |
+     | output head | 1.00 | 0.01 |
+
+     Matrix products by weight type: F32 1.50 ms (281 MiB, 196 GB/s), Q8_0 2.46 ms (521 MiB, 222 GB/s), Q4_K 0.30 ms
+     (99 MiB, 352 GB/s), Q5_K 1.16 ms (429 MiB, 388 GB/s), Q6_K 1.36 ms (529 MiB, 408 GB/s), IQ4_XS 0.44 ms (102 MiB,
+     242 GB/s). The attention ran naive kernels (one thread per score, then one thread per head for the softmax)
+     over about 1650 positions: 43 % of the GPU time. Next, the GPU idle time of the 41 syncs.
+   - **Three optimization attempts, in that order** (each: model-free tests and `qwen4_metal_check.sh` on ISTA IQ3_S
+     passed; speed with the command above, three runs, same text in every run, battery 80 %, 100 W adapter):
+
+     | Attempt | Decode tok/s (three runs) | Prompt tok/s | Kept |
+     |---|---|---|---|
+     | baseline (ae19de3) | 31.03 (cold), 33.19, 32.75: median **32.75** | 103.55 | |
+     | 1. decode attention on the engine's kernels | 47.28, 46.64, 46.62: **46.64** | 102.30 | yes |
+     | 2. GPU-routed decode | 63.83, 62.56, 62.34: **62.56** | 109.04 | yes |
+     | 3. concurrent encoders | 61.19, 61.10, 60.94: 61.10 | 109.38 | no |
+
+     1. A decode step that attends every position (up to the indexer's 2048) runs the Qwen3-Next engine's decode
+        attention as it dispatches it: `attn_gqa` up to 256 positions, above that dev35's grouped split-K
+        `attn_gqa_split_g` and dev26's `attn_gqa_merge`. The K/V caches already had its layout (float rows of
+        position, KV head, head_dim); `q4_attn_prep` also writes each head's gate as its own row. Prefill and steps
+        past the indexer's top-k keep the naive kernels. Attention kernels 9.91 -> 1.49 ms per token, wall 29.82 ->
+        21.03 ms. `RL_QWEN4_ATTN=0` restores the naive kernels.
+     2. With every expert in the cache (17408 MiB on ISTA IQ3_S: 10240 of 10315 slots), the backend preloads them
+        all at open (12.2 GiB from the mapped file; a run's wall time stays 18 to 19 s against 19 to 20 s), enables
+        the pool's residency table, and dev21's `rl_route` picks each layer's top-k on the GPU and plans the expert
+        executor; a non-resident pick sets the early-out flag at buffer 30 and fails the step. The token is one
+        command buffer and one wait (the sparse attention layers past 2048 positions still sync for the CPU's block
+        choice): wall 21.03 -> 15.71 ms, GPU busy 15.10 ms, CPU encoding 0.24 ms. The prompt is faster because its
+        experts no longer load during the prefill. A smaller cache keeps the CPU router. `RL_QWEN4_GPU_ROUTED=0` for
+        A/B.
+     3. dev38's concurrent decode encoders (a buffer barrier after every dispatch except inside the groups {qkvz,
+        ba}, {q, k, v}, {router, shared gate, shared up, shared scalar}, {n-gram key, value}): 61.10 against 62.56.
+        Alternated single runs of both binaries then measured 58.89 / 61.45, 62.08 / 62.58 (route / concurrent; a
+        third pair fell in a charger swap and is not counted): no gain beyond run-to-run noise. Reverted
+        (`docs/WHAT_DID_NOT_WORK.md`).
+
+     After attempt 2 the step is GPU-bound: 15.1 of 15.7 ms. **Next step, not started:** the kernels themselves.
+     The Gated DeltaNet is the largest stage left (2.19 + 2.02 ms); its recurrence runs one thread per state row,
+     where the engine's decode has dev74's `dn_state_sg` (a SIMD group per row, 128-wide states). Then the Q8_0 and
+     F32 products (3.96 ms together at about 200 GB/s against about 400 GB/s for the K-quants: Q8_0 has no
+     two-row kernel `rl_rows2_*` and the BF16 tensors are read as float32 copies), and the hyper-connection reads
+     (2.65 ms in a chain of five small dispatches per layer). Neither is a change of the backend's structure;
+     concurrency did not pay because nearly every dispatch depends on the one before it.
    - Still planned: `rl_engine` learns the second architecture, so the server, the sampler, `redlite-generate` and
      the state checkpoints stay the ones Red Lite has; its CPU backend for Qwen4 is `redlite_native_qwen4.c`.
    - The dense GEMV kernels already read F32, Q8_0, Q4_K, Q5_K, Q6_K, IQ2_XXS and the IQ3 family with IQ4_XS. The
@@ -295,10 +377,11 @@ difference cannot cause the next: with that, the worst logit difference over the
   and UD-Q6_K_XL passed the short checks (48 and 60 tokens, two greedy continuations), and so did ISTA-DASLab's
   IQ3_S and IQ3_XXS and Swift's IQ3_S against the Metal oracle, each with unsloth's n-gram table. It has no MTP
   block; the tokenizer is checked against llama.cpp on two files, the chat template only as a fixed one-turn prefix.
-- The Metal decode and prefill match the CPU reference on two files (ISTA IQ3_S, UD-Q4_K_XL) over at most 68 tokens
-  with a 4096 MiB cache, on the M4 Max only; positions past 2048 (the block choice) did not run on a real model. Its
-  one speed figure (ISTA IQ3_S, 103 tok/s prompt, 33 tok/s decode, three runs) is a first measurement on one prompt,
-  far below llama.cpp, and Red Lite does not serve Qwen4 natively.
+- The Metal decode and prefill match the CPU reference on two files (ISTA IQ3_S, UD-Q4_K_XL) over 68 tokens with a
+  4096 MiB cache, and on ISTA IQ3_S over 2551 tokens (2545 prompt ids, block choice from position 2051) with
+  17408 MiB, on the M4 Max only. Its speed (ISTA IQ3_S, one 1546-token prompt, three runs: 109 tok/s prompt,
+  62.6 tok/s decode after the attention and GPU-routing changes) is still below llama.cpp's 75 tok/s without drafts
+  on UD-Q4_K_XL and far below it on the prompt, and Red Lite does not serve Qwen4 natively.
 - The parity oracle must run on Metal: llama.cpp's CPU backend quantizes the activations, and its worst layer
   differs by the order of 1e-2 (3.1e-2 on UD-IQ3_XXS, 6.7e-2 on ISTA IQ3_S; `docs/WHAT_DID_NOT_WORK.md`).
 - The selection is checked up to 2200 positions (at most 38 of 550 blocks dropped). Long contexts, where most blocks

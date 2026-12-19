@@ -122,6 +122,19 @@
   - First speed figure, not a tuned benchmark: ISTA IQ3_S, 17408 MiB cache (no eviction), 1546-token prompt, three
     runs: 103.4 tok/s prompt, 32.9 tok/s decode. llama.cpp on the same file: 1101.7 and 110.7 (MTP depth 2).
     `docs/REDLITE_DEV86_QWEN4_PLAN.md`, stage 3.
+  - Long context: `redlite-qwen4 metal-parity` on ISTA IQ3_S with 2545 prompt ids (`tests/fixtures/qwen4_long_ids.txt`,
+    chunks of 512) then 6 decoded, cache 17408 MiB: argmax, router sets and kept blocks equal on every token and layer,
+    logits within 1.1e-4; the block choice ran from position 2051 (125 of 637 blocks dropped at the end).
+    `scripts/dev/qwen4_metal_check.sh MODEL --long` runs it, after a 600-id case of the new decode attention.
+  - `RL_QWEN4_PROFILE=1` (CPU split and GPU busy time per decode token) and `=2` (GPU time per stage and per weight
+    type, one command buffer per stage). The first profile put 43 % of the GPU time in the naive decode attention
+    and 6.7 of 29.8 ms per token in idle time between the 41 syncs.
+  - Decode attention on the Qwen3-Next engine's kernels (`attn_gqa`, grouped split-K and merge) when a step attends
+    every position: decode 32.75 -> 46.64 tok/s (ISTA IQ3_S, 17408 MiB, 1546-token prompt, medians of three, battery
+    80 %, 100 W). `RL_QWEN4_ATTN=0` for A/B.
+  - GPU-routed decode when the cache holds every expert (dev21's design: all experts preloaded at open, `rl_route` on
+    the residency table, one command buffer per token): 46.64 -> 62.56 tok/s decode, 102.3 -> 109.0 tok/s prompt,
+    same text. `RL_QWEN4_GPU_ROUTED=0` for A/B. Concurrent encoders (dev38) did not pay and were reverted.
 
 ## 0.9.8 — 2026-10-21
 

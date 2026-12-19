@@ -39,6 +39,7 @@ them.
 | dev45b | MTP draft through the trunk's Q5_K head instead of the MTP file's Q8_0 head | draft 1.56 → 1.51 ms, decode +0.3-0.8 % | inside noise; the head is not the draft's bound |
 | dev35 | grouped decode attention, 4 threads per position for the scores | attention 175 vs 165 ms per 64 tokens at ~8400 positions | more threads per row did not add memory parallelism that mattered |
 | dev35 | grouped decode attention with blocks of 256 / 64 / 32 positions | 164 / 146 / 180 ms vs 113 ms with 128 | 256: too few threadgroups (66); 64 and 32: more merge work and shorter loops ([DEV35](REDLITE_DEV35_LONG_DECODE.md)) |
+| dev86 | Qwen4 Metal decode: dev38's concurrent encoders (barrier after every dispatch except the groups {qkvz, ba}, {q, k, v}, {router, shared gate, up, scalar}, {n-gram key, value}), after GPU-routed decode | ISTA IQ3_S, 17408 MiB cache, 1546-token prompt, 200 tokens, battery 80 %, 100 W: 61.19 / 61.10 / 60.94 vs 63.83 / 62.56 / 62.34 tok/s; alternated pairs 61.45 vs 58.89, 62.58 vs 62.08 | the token is one long chain: nearly every dispatch reads the one before it, and the groups hold 2 to 4 small GEMVs ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), stage 3) |
 
 - **Decode kernel attempts that did not pay (dev74, M4 Max, CF2, alternated pairs).** dev74 kept six decode
   changes (see [DEV74](REDLITE_DEV74_DECODE_KERNELS.md)); these were measured and reverted:

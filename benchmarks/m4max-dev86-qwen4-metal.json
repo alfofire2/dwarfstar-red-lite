@@ -81,5 +81,193 @@
    "source": "benchmarks/m4max-dev86-qwen4-speculation.json"
   },
   "also_run": "13312 MiB cache: 7888 slots, 12935 loads (evictions): prompt 90.8 / 103.8 / 103.4, decode 30.6 / 33.3 / 32.8 tok/s"
+ },
+ "long_parity": {
+  "command": "redlite-qwen4 metal-parity ISTA-IQ3_S --ple UD-Q4_K_XL-part2 --tokens tests/fixtures/qwen4_long_ids.txt --batch 512 --max-tokens 6 --cache-mib 17408 --threads 12",
+  "binary": "ae19de3",
+  "result": "metal-parity: OK (2551 tokens, argmax mismatches 0, worst logit abs 1.144e-04, worst layer rel 1.10e-04, router near-ties 1, expert set mismatches 0, block near-ties 3, block set mismatches 0)",
+  "block_choice": "positions 2051 to 2550 on 10 attention layers; at the last position 637 finished blocks, 512 kept, 125 dropped",
+  "also_600_ids_then_8": {
+   "cache_4096_attention_kernels": [
+    0.000109,
+    4.101e-05
+   ],
+   "cache_17408_gpu_routed": [
+    0.000109,
+    4.339e-05
+   ],
+   "pairs": "[worst layer rel, worst logit abs], every mismatch count 0"
+  }
+ },
+ "decode_profile": {
+  "label": "per decode token, 199 steps of the speed command, binary of ae19de3, battery 80 %, 100 W",
+  "profile_1_ms": {
+   "wall": 29.821,
+   "command_buffers": 81,
+   "waits": 41,
+   "gpu_busy": 22.907,
+   "gpu_span": 29.575,
+   "router_topk": 0.206,
+   "expert_prepare": 0.192,
+   "expert_encode": 0.275,
+   "expert_release": 0.026,
+   "embedding_ngram_logits": 0.048,
+   "rest": 0.634
+  },
+  "profile_2_gpu_ms": {
+   "columns": [
+    "matrix products",
+    "other kernels"
+   ],
+   "ngram": [
+    0.172,
+    0.022
+   ],
+   "hc_read": [
+    1.56,
+    1.092
+   ],
+   "deltanet": [
+    2.186,
+    2.017
+   ],
+   "indexer": [
+    0.085,
+    0.152
+   ],
+   "attention": [
+    0.737,
+    9.907
+   ],
+   "hc_write": [
+    0.0,
+    0.291
+   ],
+   "router_shared": [
+    1.477,
+    0.095
+   ],
+   "routed_experts": [
+    0.0,
+    2.666
+   ],
+   "head": [
+    1.003,
+    0.014
+   ]
+  },
+  "profile_2_by_type": {
+   "columns": [
+    "ms",
+    "MiB",
+    "GB/s"
+   ],
+   "F32": [
+    1.504,
+    281.31,
+    196.1
+   ],
+   "Q8_0": [
+    2.459,
+    521.16,
+    222.3
+   ],
+   "Q4_K": [
+    0.295,
+    99.0,
+    351.9
+   ],
+   "Q5_K": [
+    1.159,
+    429.0,
+    388.2
+   ],
+   "Q6_K": [
+    1.361,
+    529.1,
+    407.8
+   ],
+   "IQ4_XS": [
+    0.441,
+    102.0,
+    242.4
+   ]
+  },
+  "after_attempt_1_profile_1_ms": {
+   "wall": 21.026,
+   "gpu_busy": 14.537,
+   "attention_kernels_profile_2": 1.494
+  },
+  "after_attempt_2_profile_1_ms": {
+   "wall": 15.71,
+   "command_buffers": 1,
+   "waits": 1,
+   "gpu_busy": 15.101,
+   "rest": 0.236
+  }
+ },
+ "attempts": {
+  "command": "the speed command above, three runs each, same 200 tokens in every run, battery 80 %, 100 W adapter",
+  "baseline_ae19de3": {
+   "prompt_tok_s": [
+    89.83,
+    103.78,
+    103.55
+   ],
+   "decode_tok_s": [
+    31.03,
+    33.19,
+    32.75
+   ]
+  },
+  "1_engine_decode_attention_143b30e": {
+   "prompt_tok_s": [
+    102.29,
+    102.3,
+    102.32
+   ],
+   "decode_tok_s": [
+    47.28,
+    46.64,
+    46.62
+   ],
+   "kept": true
+  },
+  "2_gpu_routed_decode_2ae7f65": {
+   "prompt_tok_s": [
+    109.3,
+    109.04,
+    109.03
+   ],
+   "decode_tok_s": [
+    63.83,
+    62.56,
+    62.34
+   ],
+   "kept": true
+  },
+  "3_concurrent_encoders": {
+   "prompt_tok_s": [
+    109.38,
+    109.44,
+    109.25
+   ],
+   "decode_tok_s": [
+    61.19,
+    61.1,
+    60.94
+   ],
+   "alternated_pairs_route_vs_concurrent": [
+    [
+     58.89,
+     61.45
+    ],
+    [
+     62.08,
+     62.58
+    ]
+   ],
+   "kept": false
+  }
  }
 }
