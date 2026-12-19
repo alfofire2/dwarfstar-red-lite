@@ -135,6 +135,13 @@
   - GPU-routed decode when the cache holds every expert (dev21's design: all experts preloaded at open, `rl_route` on
     the residency table, one command buffer per token): 46.64 -> 62.56 tok/s decode, 102.3 -> 109.0 tok/s prompt,
     same text. `RL_QWEN4_GPU_ROUTED=0` for A/B. Concurrent encoders (dev38) did not pay and were reverted.
+  - Second round on the decode kernels (same file, cache and prompt, alternated against the binary before, battery
+    76 to 78 %, 100 W, same 200 ids in every run): the DeltaNet recurrence with a SIMD group per state row (dev74's
+    `dn_state_sg` design), 61.97 -> 65.25 tok/s decode and 108.3 -> 118.6 tok/s prompt, `RL_QWEN4_STATE_SG=0` for
+    A/B; F32 products and Q8_0 rows of 1024 values or more with a threadgroup per row (`q4_rows_wide`), 65.47 ->
+    69.49, `RL_QWEN4_ROWS_WIDE=0` for A/B. Kept code: decode median 69.27 tok/s over nine runs, prompt 118.8, 13.76
+    ms per token. A fused hyper-connection read (five dispatches to three) gave +1.6 to +2.3 % within noise and the
+    same profiled wall time, reverted.
 - **Qwen3-Next regression on this branch** (M4 Max 48 GiB, 2026-12-19, at e96fad1): `scripts/regress_m4.sh` on the
   reference IQ2_XXS file, pass=60 fail=0 skip=0. The Qwen4 Metal decode changes that came after it touch only
   `native/redmetal_qwen4.m`, which no Qwen3-Next binary links.

@@ -222,13 +222,80 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
      mismatches 0)`, chat answer identical; `qwen4_metal_check.sh` on UD-Q4_K_XL with 4096 MiB (CPU router): the four
      runs OK (worst layer 3.59e-06, logits 4.065e-05, every mismatch count 0), chat answer identical.
 
-     After attempt 2 the step is GPU-bound: 15.1 of 15.7 ms. **Next step, not started:** the kernels themselves.
-     The Gated DeltaNet is the largest stage left (2.19 + 2.02 ms); its recurrence runs one thread per state row,
-     where the engine's decode has dev74's `dn_state_sg` (a SIMD group per row, 128-wide states). Then the Q8_0 and
-     F32 products (3.96 ms together at about 200 GB/s against about 400 GB/s for the K-quants: Q8_0 has no
-     two-row kernel `rl_rows2_*` and the BF16 tensors are read as float32 copies), and the hyper-connection reads
-     (2.65 ms in a chain of five small dispatches per layer). Neither is a change of the backend's structure;
-     concurrency did not pay because nearly every dispatch depends on the one before it.
+     After attempt 2 the step is GPU-bound: 15.1 of 15.7 ms. The next candidates were the kernels themselves: the
+     Gated DeltaNet recurrence (one thread per state row), the Q8_0 and F32 products (3.96 ms at about 200 GB/s
+     against about 400 for the K-quants) and the hyper-connection reads (a chain of five small dispatches per layer).
+   - **Second round on the decode kernels, 2026-12-19 (M4 Max 48 GiB, macOS 27.0.1, ISTA IQ3_S, 17408 MiB cache,
+     GPU-routed, the speed command above, battery 76 to 78 % on a 100 W adapter).** One attempt per candidate, each
+     measured in alternation against the binary before it (single runs of each, three pairs; the 200 generated ids
+     were the same in every run of both binaries, and the same as the first round's), each one through
+     `redlite-qwen4-metal-test` (also with its switch off) and `qwen4_metal_check.sh` on ISTA IQ3_S with 17408 MiB
+     (every check OK, every mismatch count 0).
+
+     | Attempt | Before: decode tok/s (three runs), median | After: decode tok/s (three runs), median | Prompt tok/s | Kept |
+     |---|---|---|---|---|
+     | 4. DeltaNet recurrence, a SIMD group per state row | d4abe54: 61.97, 62.92, 61.77: **61.97** | 66.70, 65.15, 65.25: **65.25** (+5.3 %) | 108.3 -> 118.6 | yes (8872d4c) |
+     | 5. Q8_0 and F32 products, a threadgroup per row | 8872d4c: 65.39, 65.56, 65.47: **65.47** | 69.00, 70.01, 69.49: **69.49** (+6.1 %) | 118.6 -> 118.8 | yes (97671b2) |
+     | 6. hyper-connection read fused (`hc_lo`, `up`, `hc_mix` in one dispatch) | 97671b2: 69.10, 69.18, 69.60: **69.18** | 70.75, 71.31, 69.81: **70.75** (+2.3 %) | 118.7 | no |
+
+     4. `q4_dn_state_sg`: dev74's `dn_state_sg` with this model's gate arithmetic (sigmoid beta, softplus decay) and
+        its `h % n_k` key-head pairing. A SIMD group per state row, 4 rows per threadgroup of 128 threads; lane l holds
+        values l, l + 32, ... of the row in registers through a whole chunk (states of 32 to 128 values in steps of
+        32), so the prefill gains too. DeltaNet kernels 2.02 -> 1.18 ms per token (profile 2), wall 15.71 -> 14.77 ms
+        (profile 1). `RL_QWEN4_STATE_SG=0` restores one thread per row.
+     5. `q4_rows_wide`: a threadgroup per row, each thread 8 values per step (a quarter of a Q8_0 block, read as four
+        16-bit words, or two float4 of an F32 row), float4 activation loads, up to 256 threads for long rows (at least
+        two steps per thread). It runs every F32 product (the float32 copies of the BF16 tensors among them) and the
+        Q8_0 rows of 1024 values or more: `hc_*_down_inject` (8192 columns, 260 rows), `ffn_gate_shexp` and
+        `ffn_up_shexp`, the Q8_0 `ssm_out` and `attn_output`. The Q8_0 rows of 256 and 512 values (`hc_*_up`,
+        `ffn_down_shexp`) keep the engine's `rl_rows_q8`: the first form ran every Q8_0 product through it and gained
+        nothing (65.99 against 65.48 tok/s, alternated), because `hc_*_up` (8192 rows of 256 values, one 32-thread
+        group each) got slower: Q8_0 2.50 -> 3.03 ms in profile 2. With the 1024 bound: F32 1.52 -> 1.13 ms (194 ->
+        261 GB/s), Q8_0 2.50 -> 2.21 ms (219 -> 247 GB/s), wall 14.77 -> 13.76 ms. `RL_QWEN4_ROWS_WIDE=0` restores
+        the engine's kernels.
+     6. `q4_hc_upmix` (decode, Q8_0 `up`): a SIMD group per hidden position computes the 4 rows of `up` that feed it
+        (8 lanes per stream, the input `silu(lo / hc)` made on the fly), then the mixed value; group 0 writes the
+        write weights. Five dispatches per read became three, the read's kernels 1.11 -> 0.61 ms in profile 2, but
+        profile 1 gave the same wall time (13.754 against 13.763 ms) and a second set of three alternated pairs
+        70.38 / 69.27 tok/s (+1.6 %); over all six pairs 70.57 against 69.22 (+1.9 %). Below the 2 % bar on the whole
+        record, reverted (`docs/WHAT_DID_NOT_WORK.md`).
+
+     Decode time split on the kept code (97671b2, the speed command, 199 steps, battery 77 %, 100 W). Profile 1: wall
+     13.76 ms per token, one command buffer and one wait, GPU busy 13.18 ms, CPU encoding and bookkeeping 0.24 ms.
+     Profile 2 (one command buffer per stage and per matrix product; its sum, 14.26 ms, is above the GPU busy time):
+
+     | GPU stage (profile 2) | matrix products ms | other kernels ms |
+     |---|---:|---:|
+     | n-gram embedding | 0.17 | 0.02 |
+     | hyper-connection reads | 1.36 | 1.11 |
+     | Gated DeltaNet | 2.10 | 1.17 |
+     | indexer | 0.06 | 0.15 |
+     | attention | 0.74 | 1.49 |
+     | hyper-connection writes | | 0.30 |
+     | router + shared expert | 1.20 | 0.10 |
+     | routed experts | | 3.29 |
+     | output head | 1.00 | 0.01 |
+
+     Matrix products by type: F32 1.13 ms (261 GB/s), Q8_0 2.21 ms (247 GB/s), Q4_K 0.30 ms (346), Q5_K 1.17 ms
+     (386), Q6_K 1.37 ms (406), IQ4_XS 0.44 ms (242). **Speed of the kept code:** nine runs over the session (the
+     three of attempt 5 and the six of attempt 6's baseline), decode 69.00 to 70.63 tok/s, median **69.27**; prompt
+     118.2 to 119.0, median **118.8** tok/s (1546 tokens). From 62.56 at the start of the round (the first round's
+     figure; 61.97 in this round's own baseline runs). llama.cpp without MTP was measured on UD-Q4_K_XL only (75.1
+     tok/s, another file); with MTP on this file 110.7.
+
+     Largest stages left: the routed experts (3.29 ms, the expert executor of `redmetal_topk.m`, shared with
+     Qwen3-Next), the DeltaNet products (2.10 ms: `attn_qkv_gate` and `ssm_out`, K-quants and IQ4_XS near their
+     bandwidth), the hyper-connection reads (2.47 ms; fusing the chain did not pay) and the attention kernels (1.49
+     ms). Not tried: a BF16 row kernel (the copies are now read at 261 GB/s), a Q8_0 kernel for 256-value rows that
+     beats `rl_rows_q8` with 4 rows per SIMD group.
+
+     Checks on the kept code (97671b2): `qwen4_metal_check.sh --long` on ISTA IQ3_S with 17408 MiB (GPU-routed): the
+     four short runs, the 600-id run (logits 4.05e-05, layer 1.15e-04) and `OK (2551 tokens, argmax mismatches 0, worst
+     logit abs 1.173e-04, worst layer rel 1.15e-04, router near-ties 1, expert set mismatches 0, block near-ties 1, block
+     set mismatches 0)`, chat answer identical; `qwen4_metal_check.sh` on UD-Q4_K_XL with 4096 MiB (CPU router): the
+     four runs OK (worst layer 4.86e-06, logits 4.435e-05, every mismatch count 0), chat answer identical. `make
+     native` with zero warnings, `make test` (156 tests) and the ruff check pass. Not run: `make sanitize` (no GGUF
+     reader or fixture changed), the Qwen3-Next regression (no Qwen3-Next binary links `redmetal_qwen4.m`).
    - Still planned: `rl_engine` learns the second architecture, so the server, the sampler, `redlite-generate` and
      the state checkpoints stay the ones Red Lite has; its CPU backend for Qwen4 is `redlite_native_qwen4.c`.
    - The dense GEMV kernels already read F32, Q8_0, Q4_K, Q5_K, Q6_K, IQ2_XXS and the IQ3 family with IQ4_XS. The

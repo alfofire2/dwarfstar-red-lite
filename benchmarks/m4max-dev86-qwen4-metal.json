@@ -291,5 +291,236 @@
    ],
    "greedy_chat": "same text as the CPU reference"
   }
+ },
+ "second_round": {
+  "label": "decode kernels, second round, 2026-12-19 evening; each attempt measured in alternation against the binary before it (three pairs of single runs), same 200 generated ids in every run",
+  "command": "the speed command above (ISTA-IQ3_S, 17408 MiB cache, GPU-routed, 1546-token prompt, 200 tokens, --threads 12)",
+  "power": "battery 76 to 78 %, 100 W adapter",
+  "attempts": {
+   "4_deltanet_state_simdgroup_8872d4c": {
+    "switch": "RL_QWEN4_STATE_SG=0",
+    "before_d4abe54": {
+     "decode_tok_s": [
+      61.97,
+      62.92,
+      61.77
+     ],
+     "prompt_tok_s": [
+      108.29,
+      108.19,
+      108.67
+     ]
+    },
+    "after": {
+     "decode_tok_s": [
+      66.7,
+      65.15,
+      65.25
+     ],
+     "prompt_tok_s": [
+      118.19,
+      118.68,
+      118.64
+     ]
+    },
+    "kept": true
+   },
+   "5_rows_wide_f32_q8_0_97671b2": {
+    "switch": "RL_QWEN4_ROWS_WIDE=0",
+    "before_8872d4c": {
+     "decode_tok_s": [
+      65.39,
+      65.56,
+      65.47
+     ],
+     "prompt_tok_s": [
+      118.59,
+      118.81,
+      118.69
+     ]
+    },
+    "after": {
+     "decode_tok_s": [
+      69.0,
+      70.01,
+      69.49
+     ],
+     "prompt_tok_s": [
+      118.5,
+      118.82,
+      118.83
+     ]
+    },
+    "kept": true,
+    "first_form_every_q8_0": {
+     "before_decode_tok_s": [
+      65.16,
+      65.48,
+      66.07
+     ],
+     "after_decode_tok_s": [
+      64.83,
+      66.03,
+      65.99
+     ],
+     "kept": false
+    }
+   },
+   "6_hc_read_fused": {
+    "before_97671b2": {
+     "decode_tok_s": [
+      69.1,
+      69.18,
+      69.6,
+      69.27,
+      69.1,
+      70.63
+     ]
+    },
+    "after": {
+     "decode_tok_s": [
+      70.75,
+      71.31,
+      69.81,
+      70.38,
+      70.76,
+      69.67
+     ]
+    },
+    "profile_1_wall_ms": [
+     13.763,
+     13.754
+    ],
+    "kept": false,
+    "note": "first three pairs +2.3 %, second three +1.6 %, six-pair medians 70.57 vs 69.22"
+   }
+  },
+  "profile_after_4_ms": {
+   "wall": 14.773,
+   "gpu_busy": 14.174,
+   "deltanet_kernels_profile_2": 1.176
+  },
+  "profile_kept_97671b2": {
+   "profile_1_ms": {
+    "wall": 13.763,
+    "command_buffers": 1,
+    "waits": 1,
+    "gpu_busy": 13.183
+   },
+   "profile_2_gpu_ms": {
+    "columns": [
+     "matrix products",
+     "other kernels"
+    ],
+    "ngram": [
+     0.166,
+     0.021
+    ],
+    "hc_read": [
+     1.356,
+     1.107
+    ],
+    "deltanet": [
+     2.099,
+     1.167
+    ],
+    "indexer": [
+     0.06,
+     0.153
+    ],
+    "attention": [
+     0.736,
+     1.488
+    ],
+    "hc_write": [
+     0.0,
+     0.3
+    ],
+    "router_shared": [
+     1.199,
+     0.102
+    ],
+    "routed_experts": [
+     0.0,
+     3.29
+    ],
+    "head": [
+     1.003,
+     0.014
+    ]
+   },
+   "profile_2_by_type": {
+    "columns": [
+     "ms",
+     "MiB",
+     "GB/s"
+    ],
+    "F32": [
+     1.131,
+     281.31,
+     260.9
+    ],
+    "Q8_0": [
+     2.212,
+     521.16,
+     247.0
+    ],
+    "Q4_K": [
+     0.3,
+     99.0,
+     346.0
+    ],
+    "Q5_K": [
+     1.166,
+     429.0,
+     385.9
+    ],
+    "Q6_K": [
+     1.368,
+     529.1,
+     405.7
+    ],
+    "IQ4_XS": [
+     0.443,
+     102.0,
+     241.5
+    ]
+   }
+  },
+  "kept_code_speed": {
+   "runs": 9,
+   "decode_tok_s_median": 69.27,
+   "decode_tok_s_range": [
+    69.0,
+    70.63
+   ],
+   "prompt_tok_s_median": 118.77,
+   "prompt_tok_s_range": [
+    118.19,
+    118.97
+   ]
+  },
+  "final_checks_97671b2": {
+   "ISTA-IQ3_S_cache_17408_long": "all OK, every mismatch count 0; metal_long_600: worst logit abs 4.053e-05, worst layer rel 1.15e-04; metal_long_2545: OK (2551 tokens, argmax mismatches 0, worst logit abs 1.173e-04, worst layer rel 1.15e-04, router near-ties 1, expert set mismatches 0, block near-ties 1, block set mismatches 0); chat answer identical",
+   "UD-Q4_K_XL_cache_4096": {
+    "decode_24": [
+     1.35e-06,
+     1.144e-05
+    ],
+    "prefill_16_then_4": [
+     3.83e-06,
+     4.435e-05
+    ],
+    "prefill_5_then_4": [
+     1.26e-06,
+     1.168e-05
+    ],
+    "prefill_512_then_8": [
+     4.86e-06,
+     3.541e-05
+    ],
+    "greedy_chat": "same text as the CPU reference"
+   }
+  }
  }
 }
