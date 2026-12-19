@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# dev86: redlite-qwen4, the Qwen4-35B-A3B CPU reference (portable C, no Metal yet).
+# dev86: redlite-qwen4, the Qwen4-35B-A3B CPU reference (portable C) and, on macOS, its Metal backend
+# (`redlite-qwen4 metal-parity`; scripts/build_qwen4_metal.sh builds the backend's model-free test).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,11 +17,14 @@ SOURCES=(
   "$ROOT/native/redlite_native_iq2_xxs.c"
   "$ROOT/native/redlite_native_tables.c"
 )
-OFFLINE=("$ROOT/native/redlite_native_qwen4_offline_test.c" "${SOURCES[@]:1}")
+OFFLINE=("$ROOT/native/redlite_native_qwen4_offline_test.c" "$ROOT/native/redlite_native_qwen4_fixture.c" "${SOURCES[@]:1}")
 FLAGS=(-O3 -std=c11 -D_FILE_OFFSET_BITS=64 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Wpedantic -Wno-overlength-strings -I"$ROOT/native")
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
-  xcrun --sdk "${REDLITE_SDK:-macosx}" clang "${FLAGS[@]}" -mcpu="${REDLITE_MCPU:-native}" "${SOURCES[@]}" -lm -lpthread -o "$OUT/redlite-qwen4"
+  # shellcheck source=scripts/qwen4_metal_sources.sh
+  source "$ROOT/scripts/qwen4_metal_sources.sh"
+  xcrun --sdk "${REDLITE_SDK:-macosx}" clang "${QWEN4_METAL_FLAGS[@]}" -mcpu="${REDLITE_MCPU:-native}" \
+    "$ROOT/native/redlite_native_qwen4_cli.c" "${QWEN4_METAL_SOURCES[@]}" "${QWEN4_METAL_LIBS[@]}" -o "$OUT/redlite-qwen4"
   xcrun --sdk "${REDLITE_SDK:-macosx}" clang "${FLAGS[@]}" -mcpu="${REDLITE_MCPU:-native}" "${OFFLINE[@]}" -lm -lpthread -o "$OUT/redlite-qwen4-offline-test"
 else
   "${CC:-cc}" "${FLAGS[@]}" "${SOURCES[@]}" -lm -lpthread -o "$OUT/redlite-qwen4"

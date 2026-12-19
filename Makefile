@@ -30,6 +30,7 @@ native:
 	bash ./scripts/build_engine.sh
 	bash ./scripts/build_server.sh
 	bash ./scripts/build_qwen4.sh
+	bash ./scripts/build_qwen4_metal.sh
 
 sanitize:
 	bash ./scripts/sanitize_offline.sh

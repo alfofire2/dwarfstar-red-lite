@@ -3,7 +3,8 @@
 /*
  * dev86: Qwen4-35B-A3B (GGUF architecture "qwen4exp") in the native runtime. This stage is the CPU reference of the
  * whole graph, one token at a time with persistent state, checked against a llama.cpp dump
- * (scripts/dev/ref_llama, built against the Qwen4 pin). There is no Metal path yet.
+ * (scripts/dev/ref_llama, built against the Qwen4 pin). The Metal backend (redmetal_qwen4.m, macOS) runs the same
+ * graph one token at a time and is checked against this reference (rl_qwen4_metal_step below).
  *
  * The graph (semantic reference: llama.cpp src/models/qwen4exp.cpp at the pin of scripts/bootstrap_qwen4.sh):
  *   - hc residual streams [hc][hidden] ("hyper-connections") replace the pre-norm residual. A block reads
@@ -66,6 +67,8 @@ typedef struct {
     const int32_t *sel_ref;
     float sel_tie_rel;
     uint32_t sel_ties, sel_mismatches;         /* out */
+    int32_t *sel_out;       /* out, or NULL: the blocks this step kept, [n_attention][idx_top_k / kpool]; a negative first id
+                             * = that layer attended everything */
     /* out: the largest distance from the boundary among differing experts (relative to the k-th probability) and
      * blocks (relative to the best block's score, and to the boundary score) */
     float router_gap, sel_gap, sel_gap_boundary;
@@ -84,6 +87,28 @@ void rl_qwen4_reset(rl_qwen4 *m);
 
 /* One token through the CPU reference. logits: [vocab] or NULL to skip the head. */
 int rl_qwen4_cpu_step(rl_qwen4 *m, uint32_t token, float *logits, rl_qwen4_trace *trace, char *error, size_t cap);
+
+/*
+ * Metal backend (macOS, redmetal_qwen4.m): the same graph on the GPU with its own state, independent of the CPU
+ * reference's, so both can step the same tokens from one rl_qwen4. Dense tensors are wrapped in place from the mapped
+ * file, the routed experts go through the bounded expert cache of redmetal_topk.m (cache_mib). The trace fields
+ * embed, layers, final_norm, router_ids, sel_out and attended are filled; the *_ref fields are not read.
+ * Close the backend before rl_qwen4_close.
+ */
+typedef struct {
+    uint64_t tokens, gpu_syncs;            /* command buffers waited for */
+    uint64_t ssd_bytes, ssd_reads;         /* expert bytes read from the file by the cache */
+    uint64_t expert_loads, cache_hits, cache_misses;
+    uint32_t resident_slots, slot_capacity;
+    uint64_t f32_copy_bytes;               /* dense tensors of a type without a Metal row kernel, kept as float32 copies */
+    uint32_t f32_copy_tensors;
+} rl_qwen4_metal_stats;
+
+int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap);
+void rl_qwen4_metal_close(rl_qwen4 *m);
+void rl_qwen4_metal_reset(rl_qwen4 *m);
+int rl_qwen4_metal_step(rl_qwen4 *m, uint32_t token, float *logits, rl_qwen4_trace *trace, char *error, size_t cap);
+void rl_qwen4_metal_get_stats(const rl_qwen4 *m, rl_qwen4_metal_stats *out);
 
 /* Tensor table of the audited model (types, bytes per expert), for `redlite-qwen4 audit`. */
 void rl_qwen4_print_audit(const rl_qwen4 *m, FILE *out);

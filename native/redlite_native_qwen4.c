@@ -8,8 +8,7 @@
  * Qwen4 pin; `redlite-qwen4 parity` compares the result with a dump of that implementation.
  */
 
-#include "redlite_native_qwen4.h"
-#include "redlite_native_gguf_dir.h"
+#include "redlite_native_qwen4_private.h"
 #include "redlite_native_quant_cpu.h"
 
 #include <math.h>
@@ -17,50 +16,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-
-typedef struct {
-    const uint8_t *data;
-    uint32_t type, ncols;
-    uint64_t rows;
-    size_t row_bytes;
-} q4_mat;
-
-typedef struct {
-    int recurrent;
-    uint32_t index;                         /* among the layers of its kind */
-    const float *hc_norm[2];                /* 0: before the token mixer, 1: before the FFN */
-    q4_mat hc_di[2], hc_up[2];
-    q4_mat qkvz, ba, ssm_out;               /* Gated DeltaNet */
-    const float *conv, *dt, *a, *ssm_norm;
-    q4_mat q, k, v, o, idx_q, idx_k;        /* attention and its indexer */
-    const float *q_norm, *k_norm, *idx_q_norm, *idx_k_norm;
-    q4_mat router, gate_exps, up_exps, down_exps, sh_gate, sh_up, sh_down, sh_gate_inp;
-    q4_mat ple_key, ple_value;              /* only on the PLE layer */
-    const float *ple_norm_key, *ple_norm_query, *ple_norm_conv, *ple_conv;
-} q4_layer;
-
-struct rl_qwen4 {
-    rl_gguf_model gguf, ple_gguf;
-    int ple_separate;
-    rl_qwen4_info info;
-    int threads;
-    q4_layer layers[RL_QWEN4_MAX_LAYERS];
-    q4_mat token_embd, output, out_hc_di, out_hc_up, ple_table;
-    const float *out_hc_norm;
-    uint64_t ple_mult[RL_QWEN4_MAX_NGRAM], ple_off[RL_QWEN4_MAX_PLE_HEADS], ple_vocab[RL_QWEN4_MAX_PLE_HEADS];
-    void **owned;
-    uint32_t n_owned, cap_owned;
-    /* state */
-    float *conv;       /* [n_recurrent][channels][d_conv - 1], oldest first */
-    float *rec;        /* [n_recurrent][n_v_heads][S][S] */
-    float *kcache;     /* [n_attention][context][n_head_kv * head_dim] */
-    float *vcache;
-    float *idx_raw;    /* [n_attention][context][idx_dim]: raw indexer keys */
-    float *idx_pool;   /* [n_attention][context / kpool][idx_dim]: one normed, rotated key per finished block */
-    float *ple_hist;   /* [(kernel - 1) * ngram][hc * hidden]: the PLE convolution's inputs, oldest first */
-    int32_t prev[RL_QWEN4_MAX_NGRAM];   /* previous tokens, most recent first; -1 = none */
-    uint32_t position;
-};
 
 static double q4_now_ms(void) {
     struct timespec ts;
@@ -322,9 +277,7 @@ done:
 
 /* ---- attention with the learned selection ---- */
 
-typedef struct { float score; uint32_t pool; } q4_scored;
-
-static int q4_scored_cmp(const void *a, const void *b) {
+int q4_scored_cmp(const void *a, const void *b) {
     const q4_scored *x = (const q4_scored *)a, *y = (const q4_scored *)b;
     if (x->score != y->score) return x->score > y->score ? -1 : 1;
     return x->pool < y->pool ? -1 : x->pool > y->pool;
@@ -351,6 +304,7 @@ static int q4_select(rl_qwen4 *m, const q4_layer *t, const float *x, uint32_t *c
     }
     const uint32_t n_vis = (p + 1u) / kpool, n_top = in->idx_top_k / kpool;
     uint32_t n = 0;
+    if (trace && trace->sel_out) trace->sel_out[(size_t)t->index * n_top] = -1;   /* everything is attended */
     if (n_vis <= n_top) {
         for (uint32_t c = 0; c <= p; ++c) cells[n++] = c;
         *n_cells = n;
@@ -400,6 +354,7 @@ static int q4_select(rl_qwen4 *m, const q4_layer *t, const float *x, uint32_t *c
         else if (differ) trace->sel_ties++;
         free(in_ref);
     }
+    if (trace && trace->sel_out) for (uint32_t r = 0; r < n_top; ++r) trace->sel_out[(size_t)t->index * n_top + r] = (int32_t)scored[r].pool;
     for (uint32_t r = 0; r < n_top; ++r) for (uint32_t j = 0; j < kpool; ++j) cells[n++] = scored[r].pool * kpool + j;
     for (uint32_t c = n_vis * kpool; c <= p; ++c) cells[n++] = c;
     free(qi); free(scored);
@@ -462,6 +417,23 @@ done:
 
 /* ---- MoE FFN ---- */
 
+void q4_route(float *probs, uint32_t E, uint32_t K, uint32_t *ids) {
+    float max_logit = probs[0];
+    for (uint32_t e = 1; e < E; ++e) if (probs[e] > max_logit) max_logit = probs[e];
+    double denom = 0.0;
+    for (uint32_t e = 0; e < E; ++e) { probs[e] = expf(probs[e] - max_logit); denom += probs[e]; }
+    for (uint32_t e = 0; e < E; ++e) probs[e] = (float)(probs[e] / denom);
+    for (uint32_t r = 0; r < K; ++r) {
+        uint32_t best = UINT32_MAX;
+        for (uint32_t e = 0; e < E; ++e) {
+            int taken = 0;
+            for (uint32_t j = 0; j < r; ++j) if (ids[j] == e) taken = 1;
+            if (!taken && (best == UINT32_MAX || probs[e] > probs[best])) best = e;
+        }
+        ids[r] = best;
+    }
+}
+
 static int q4_ffn(rl_qwen4 *m, const q4_layer *t, const float *x, float *out, uint32_t *ids_out, const int32_t *ref_ids,
         rl_qwen4_trace *trace, char *error, size_t cap) {
     const rl_qwen4_info *in = &m->info;
@@ -477,23 +449,8 @@ static int q4_ffn(rl_qwen4 *m, const q4_layer *t, const float *x, float *out, ui
     if (!probs || !gate || !up || !down || !acc) { snprintf(error, cap, "FFN scratch allocation failed"); goto done; }
     /* router: softmax over every expert, the top-k probabilities renormalized to sum 1 */
     if (!q4_matvec(m, &t->router, x, probs, error, cap)) goto done;
-    {
-        float max_logit = probs[0];
-        for (uint32_t e = 1; e < E; ++e) if (probs[e] > max_logit) max_logit = probs[e];
-        double denom = 0.0;
-        for (uint32_t e = 0; e < E; ++e) { probs[e] = expf(probs[e] - max_logit); denom += probs[e]; }
-        for (uint32_t e = 0; e < E; ++e) probs[e] = (float)(probs[e] / denom);
-    }
+    q4_route(probs, E, K, ids);
     double wsum = 0.0;
-    for (uint32_t r = 0; r < K; ++r) {
-        uint32_t best = UINT32_MAX;
-        for (uint32_t e = 0; e < E; ++e) {
-            int taken = 0;
-            for (uint32_t j = 0; j < r; ++j) if (ids[j] == e) taken = 1;
-            if (!taken && (best == UINT32_MAX || probs[e] > probs[best])) best = e;
-        }
-        ids[r] = best;
-    }
     if (ref_ids && trace) {   /* a near-tie resolved the other way by the implementation we are compared with */
         const float kth = probs[ids[K - 1u]], tol = trace->router_tie_rel * kth;
         int differ = 0, tie = 1;
