@@ -19,6 +19,7 @@ import urllib.request
 
 LOOP_WORDS = 12        # a run of this many words...
 LOOP_REPEATS = 6       # ...seen this many times in one reasoning block is a loop (measured: docs/REDLITE_DEV86_SUBAGENT.md)
+TOOL_GRACE = 30.0      # seconds a tool call gets to return after its hung command was killed, before the run stops
 STATE_DIR = Path(os.environ.get("REDLITE_STATE_DIR", Path.home() / ".cache" / "redlite"))
 
 
@@ -148,10 +149,46 @@ def pi_command(model_id: str, prompt: str, thinking: str | None, session: tuple[
     return cmd + ["-p", prompt]
 
 
+def descendants(pid: int) -> list[tuple[int, int]]:
+    """(pid, pgid) of every process below `pid`, from one `ps` listing."""
+    r = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid="], capture_output=True, text=True)
+    kids: dict[int, list[tuple[int, int]]] = {}
+    for line in r.stdout.splitlines():
+        try:
+            p, pp, g = map(int, line.split())
+        except ValueError:
+            continue
+        kids.setdefault(pp, []).append((p, g))
+    out, todo = [], [pid]
+    while todo:
+        for p, g in kids.get(todo.pop(), []):
+            out.append((p, g))
+            todo.append(p)
+    return out
+
+
+def kill_descendants(pid: int) -> int:
+    """SIGKILLs the processes below pi (not pi itself) and their process groups: pi starts each bash command in a
+    group of its own, so a killed group also takes the orphans a command left behind. Returns how many were found."""
+    found = descendants(pid)
+    for p, g in found:
+        try:
+            if g not in (pid, os.getpgrp()):     # never pi's own group (it leads it) nor ours
+                os.killpg(g, signal.SIGKILL)
+            os.kill(p, signal.SIGKILL)
+        except OSError:
+            pass
+    return len(found)
+
+
 def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard: bool = True,
-           progress=None) -> tuple[str, int, str]:
-    """Runs pi, reading its event stream as it comes. Returns (events text, exit code, reason): reason is "" or
-    "timeout" or "loop" (the reasoning repeated itself LOOP_REPEATS times: the run is stopped, pi's work so far stays)."""
+           progress=None, tool_timeout: float = 600, grace: float | None = None) -> tuple[str, int, str, int]:
+    """Runs pi, reading its event stream as it comes. Returns (events text, exit code, reason, tool timeouts): reason
+    is "" or "timeout" or "loop" (the reasoning repeated itself LOOP_REPEATS times: the run is stopped, pi's work so
+    far stays) or "tool call hung". A tool call still running after `tool_timeout` seconds (0: never) has the
+    processes below pi killed, so that the call returns an error the model can react to; when it still does not end
+    within `grace` seconds (TOOL_GRACE) the run is stopped."""
+    grace = TOOL_GRACE if grace is None else grace
     env = {**os.environ, "PI_CODING_AGENT_DIR": agent_dir, "PI_OFFLINE": "1"}
     proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -171,6 +208,31 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
     import threading
     timer = threading.Timer(timeout, stop, args=("timeout",))
     timer.start()
+    running: dict[str, list] = {}     # toolCallId -> [started, killed at or None]
+    lock = threading.Lock()
+    done = threading.Event()
+    tool_timeouts = 0
+
+    def watch() -> None:
+        nonlocal tool_timeouts
+        while not done.wait(min(1.0, tool_timeout / 4)):
+            now = time.monotonic()
+            with lock:
+                for call, (started, killed) in list(running.items()):
+                    if killed is None and now - started >= tool_timeout:
+                        # ponytail: kills every process below pi, so a parallel tool call would go too; pi runs one
+                        # bash at a time in practice. Upgrade: match the command line of the call's `args`.
+                        n = kill_descendants(proc.pid)
+                        running[call][1] = now
+                        tool_timeouts += 1
+                        if progress:
+                            progress(f"{now - t0:6.0f} s  tool call still running after {tool_timeout:.0f} s: "
+                                     f"killed {n} process(es)")
+                    elif killed is not None and now - killed >= grace and not reason:
+                        stop("tool call hung")
+
+    if tool_timeout > 0:
+        threading.Thread(target=watch, daemon=True).start()
     try:
         assert proc.stdout is not None
         for line in proc.stdout:
@@ -182,6 +244,12 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
             if not isinstance(e, dict):
                 continue
             kind = e.get("type")
+            if kind == "tool_execution_start":
+                with lock:
+                    running[str(e.get("toolCallId"))] = [time.monotonic(), None]
+            elif kind == "tool_execution_end":
+                with lock:
+                    running.pop(str(e.get("toolCallId")), None)
             if kind == "tool_execution_start" and progress:
                 progress(f"{time.monotonic() - t0:6.0f} s  {e.get('toolName', 'tool')} {_brief(e.get('args'))}")
             elif kind == "message_start":
@@ -196,8 +264,16 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
         proc.wait()
     finally:
         timer.cancel()
+        done.set()
     err = proc.stderr.read() if proc.stderr else ""
-    return "".join(lines), proc.returncode if not reason else (124 if reason == "timeout" else 125), reason or err[-400:]
+    for pipe in (proc.stdout, proc.stderr):
+        if pipe:
+            pipe.close()
+    rc =STOP_CODES[reason] if reason else proc.returncode
+    return "".join(lines), rc, reason or err[-400:], tool_timeouts
+
+
+STOP_CODES = {"timeout": 124, "loop": 125, "tool call hung": 126}
 
 
 def _brief(args) -> str:
@@ -218,7 +294,7 @@ def write_agent_dir(path: Path, port: int, context: int, host: str = "127.0.0.1"
 def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thinking: str | None = "high",
              timeout: float = 3600, session: str | None = None, start_server: bool = True, loop_guard: bool = True,
              context_files: bool = True, append_system: str | None = None, model_id: str = "qwen4-35b-a3b",
-             progress=None, exclude_tools: str | None = None) -> dict:
+             progress=None, exclude_tools: str | None = None, tool_timeout: float = 600) -> dict:
     """One task for the local model. Returns the report dict (see `format_report`)."""
     if not shutil.which("pi"):
         return {"ok": False, "error": "the pi coding agent is not installed (npm install -g @earendil-works/pi-coding-agent)"}
@@ -235,12 +311,13 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
     with tempfile.TemporaryDirectory() as agent_dir:
         write_agent_dir(Path(agent_dir), port, context)
         cmd = pi_command(model_id, task, thinking, sess, append_system, context_files, exclude_tools)
-        text, rc, reason = run_pi(cmd, cwd, agent_dir, timeout, loop_guard, progress)
+        text, rc, reason, tool_timeouts = run_pi(cmd, cwd, agent_dir, timeout, loop_guard, progress, tool_timeout)
     report = read_pi_events(text)
     report.pop("answer")
     report.update({
         "ok": rc == 0, "exit": rc, "wall_s": round(time.monotonic() - t0, 1),
-        "stopped": reason if rc in (124, 125) else "", "error": reason if rc not in (0, 124, 125) else "",
+        "stopped": reason if rc in STOP_CODES.values() else "",
+        "error": reason if rc != 0 and rc not in STOP_CODES.values() else "", "tool_timeouts": tool_timeouts,
         "changed": changed_files(cwd, before_git, before), "cwd": str(cwd), "session": session or "",
     })
     return report
@@ -284,7 +361,7 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
                        "verification again, and report what you changed.\n\n" + verdict, cwd, session=session, **kw)
         total += fix.get("wall_s", 0.0)
         for k in ("turns", "tool_calls", "tool_errors", "pi_output_tokens", "pi_input_tokens", "pi_cached_tokens",
-                  "thinking_chars", "text_chars"):
+                  "thinking_chars", "text_chars", "tool_timeouts"):
             report[k] = report.get(k, 0) + fix.get(k, 0)
         report["max_repeat"] = max(report.get("max_repeat", 0), fix.get("max_repeat", 0))
         report.update({k: fix[k] for k in ("ok", "exit", "stopped", "error", "final") if k in fix})
@@ -298,7 +375,9 @@ def format_report(r: dict) -> str:
     if r.get("error") and "turns" not in r:
         return f"DELEGATE FAILED: {r['error']}"
     head = "DELEGATE DONE" if r["ok"] else {"timeout": "DELEGATE STOPPED: time limit reached",
-                                            "loop": "DELEGATE STOPPED: the model's reasoning was looping"}.get(
+                                            "loop": "DELEGATE STOPPED: the model's reasoning was looping",
+                                            "tool call hung": "DELEGATE STOPPED: a tool call hung and did not return "
+                                                              "after its command was killed"}.get(
                                                 r.get("stopped", ""), f"DELEGATE FAILED: pi exit {r.get('exit')} {r.get('error', '')}")
     lines = [head, "", "## The local model's report", r.get("final") or "(no text answer)", "",
              f"## Files changed ({len(r['changed'])})"]
@@ -309,5 +388,6 @@ def format_report(r: dict) -> str:
         lines += ["", f"## Review {i} (a second conversation of the same model)", rev["verdict"] or "(no verdict)"]
     lines += ["", "## Run", f"{r['wall_s']} s, {r['turns']} turns, {r['tool_calls']} tool calls ({r['tool_errors']} failed), "
               f"{r['pi_output_tokens']} tokens written, {r['thinking_chars']} characters of reasoning"
+              + (f", {r['tool_timeouts']} tool call(s) killed after the tool timeout" if r.get("tool_timeouts") else "")
               + (f", session {r['session']} (pass --session {r['session']} to continue it)" if r.get("session") else "")]
     return "\n".join(lines)

@@ -2,7 +2,9 @@
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 
 from redlite import worker
@@ -89,6 +91,48 @@ class WorkerTests(unittest.TestCase):
     def test_cli_arguments(self):
         args = build_parser().parse_args(["delegate", "--cwd", "/tmp/x", "--session", "s", "fix", "the", "bug"])
         self.assertEqual((args.task, args.thinking, args.port, args.session), (["fix", "the", "bug"], "high", 8080, "s"))
+        self.assertEqual(args.tool_timeout, 600)
+        self.assertEqual(build_parser().parse_args(["delegate", "--tool-timeout", "0", "x"]).tool_timeout, 0)
+
+    def run_fake_pi(self, ends_after_kill: bool):
+        """A fake pi: starts a tool call whose command (`sleep 1000`, in a group of its own as pi does) never returns,
+        and ends the call only when the command dies, or never."""
+        body = f"""
+import json, subprocess, sys, time
+def say(**e): print(json.dumps(e), flush=True)
+say(type="tool_execution_start", toolCallId="c1", toolName="bash", args={{"command": "sleep 1000"}})
+child = subprocess.Popen(["sleep", "1000"], start_new_session=True)
+child.wait()
+if not {ends_after_kill}:
+    time.sleep(1000)
+say(type="tool_execution_end", toolCallId="c1", toolName="bash", isError=True)
+say(type="message_end", message={{"role": "assistant", "content": [{{"type": "text", "text": "it hung, moved on"}}]}})
+"""
+        with tempfile.TemporaryDirectory() as d:
+            fake = Path(d) / "pi.py"
+            fake.write_text(body)
+            lines = []
+            t0 = time.monotonic()
+            out = worker.run_pi([sys.executable, str(fake)], Path(d), d, timeout=60, progress=lines.append,
+                                tool_timeout=0.5, grace=1.0)
+            return out, time.monotonic() - t0, lines
+
+    def test_a_hung_tool_call_is_killed_and_the_run_goes_on(self):
+        (text, rc, reason, killed), elapsed, lines = self.run_fake_pi(ends_after_kill=True)
+        self.assertEqual((rc, killed), (0, 1))
+        self.assertEqual(worker.read_pi_events(text)["final"], "it hung, moved on")
+        self.assertTrue(any("killed" in line for line in lines))
+        self.assertLess(elapsed, 10)
+
+    def test_a_tool_call_that_survives_the_kill_stops_the_run(self):
+        (text, rc, reason, killed), elapsed, _ = self.run_fake_pi(ends_after_kill=False)
+        self.assertEqual((rc, reason, killed), (126, "tool call hung", 1))
+        self.assertLess(elapsed, 10)
+        base = {"ok": False, "exit": 126, "stopped": reason, "final": "", "changed": [], "wall_s": 2, "turns": 0,
+                "tool_calls": 0, "tool_errors": 0, "pi_output_tokens": 0, "thinking_chars": 0, "tool_timeouts": 1}
+        text = worker.format_report(base)
+        self.assertIn("tool call hung", text)
+        self.assertIn("1 tool call(s) killed", text)
 
     def test_no_server_and_no_start_is_a_clear_failure(self):
         with tempfile.TemporaryDirectory() as d:
