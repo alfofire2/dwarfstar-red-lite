@@ -1,0 +1,85 @@
+{
+ "id": "dev86-qwen4-metal",
+ "machine": "Apple M4 Max 48 GiB",
+ "os": "macOS 27.0.1",
+ "engine": "Red Lite native Qwen4 Metal backend (native/redmetal_qwen4.m) after the residency-set fix",
+ "model": "Qwen4-35B-A3B",
+ "source": "docs/REDLITE_DEV86_QWEN4_PLAN.md, stage 3",
+ "date": "2026-12-19",
+ "parity": {
+  "command": "scripts/dev/qwen4_metal_check.sh MODEL (REDLITE_QWEN4_PLE=UD-Q4_K_XL part 2 for ISTA-IQ3_S), expert cache 4096 MiB",
+  "oracle": "the CPU reference (rl_qwen4_cpu_step) in the same process",
+  "criterion": "argmax, router expert sets and kept blocks equal; worst layer rel < 1e-2, logit abs < 5e-2",
+  "files": {
+   "ISTA-IQ3_S": {
+    "decode_24": [
+     1.59e-06,
+     1.395e-05
+    ],
+    "prefill_16_then_4": [
+     3.57e-06,
+     3.096e-05
+    ],
+    "prefill_5_then_4": [
+     1.36e-06,
+     1.526e-05
+    ],
+    "prefill_512_then_8": [
+     5.24e-06,
+     3.096e-05
+    ],
+    "greedy_chat": "same text as the CPU reference"
+   },
+   "UD-Q4_K_XL": {
+    "decode_24": [
+     1.46e-06,
+     1.049e-05
+    ],
+    "prefill_16_then_4": [
+     3.26e-06,
+     4.065e-05
+    ],
+    "prefill_5_then_4": [
+     1.58e-06,
+     1.335e-05
+    ],
+    "prefill_512_then_8": [
+     7.36e-06,
+     5.209e-05
+    ],
+    "greedy_chat": "same text as the CPU reference"
+   }
+  },
+  "pairs": "[worst layer relative error, worst logit absolute error]; argmax, expert-set and block-set mismatches 0 in every run",
+  "not_covered": "positions past the indexer's 2048 tokens (the block choice) on a real model; prompts longer than 68 tokens in a parity run"
+ },
+ "speed": {
+  "label": "first measurement, not a tuned benchmark",
+  "file": "ISTA-IQ3_S",
+  "command": "redlite-qwen4 generate MODEL --ple TABLE --chat --metal --batch 512 --max-tokens 200 --cache-mib 17408 --prompt TEXT",
+  "prompt_tokens": 1546,
+  "generated_tokens": 200,
+  "cache": "17408 MiB: 10315 slots of 1.69 MiB (the MTP block's experts set the uniform slot size); 9314 experts loaded, no eviction; the prompt time includes those loads",
+  "prompt_tok_s": [
+   103.43,
+   103.51,
+   103.38
+  ],
+  "decode_tok_s": [
+   32.89,
+   32.87,
+   32.85
+  ],
+  "llama_cpp_same_file": {
+   "prompt_tok_s_3440": 1101.7,
+   "decode_code_tok_s_mtp2": 110.7,
+   "source": "benchmarks/m4max-dev86-qwen4-files.json"
+  },
+  "llama_cpp_no_mtp": {
+   "file": "UD-Q4_K_XL",
+   "decode_code_tok_s": 75.1,
+   "source": "benchmarks/m4max-dev86-qwen4-speculation.json"
+  },
+  "also_run": "13312 MiB cache: 7888 slots, 12935 loads (evictions): prompt 90.8 / 103.8 / 103.4, decode 30.6 / 33.3 / 32.8 tok/s"
+ }
+}

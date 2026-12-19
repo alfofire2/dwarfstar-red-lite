@@ -151,8 +151,10 @@ pi --provider redlite --model qwen3-next-80b-a3b-redlite
 ```
 
 **Qwen4-35B-A3B (dev86, through llama.cpp).** Qwen's December 2026 model (35B, 3B active, thinking, a native
-1M context) is a stronger coding agent than Qwen3-Coder-Next. The native runtime does not run it yet; the launcher
-serves it through a pinned llama.cpp with the settings measured on the M4 Max 48 GiB:
+1M context) is a stronger coding agent than Qwen3-Coder-Next. Red Lite's own Metal code matches its CPU reference
+on two Qwen4 files over prompts of up to 68 tokens, at 33 tok/s decode and 103 tok/s prompt on ISTA-DASLab's IQ3_S
+(M4 Max, a first measurement), far below llama.cpp; so the launcher serves Qwen4 through a pinned llama.cpp with
+the settings measured on the M4 Max 48 GiB:
 
 - Unsloth's UD-Q4_K_XL with the MTP head: 106 tok/s decode, 880 to 915 tok/s prompt ingestion, a 262,144-token
   context (three passphrases found in a 251K-token prompt, decode still 88 tok/s there).
