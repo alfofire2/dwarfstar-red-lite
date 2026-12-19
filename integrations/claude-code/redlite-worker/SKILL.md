@@ -22,8 +22,9 @@ TASK
   background when you expect more than a couple of minutes, and do not start a second one meanwhile.
 - `--session NAME` keeps the worker's conversation: use the same name for every follow-up on the same piece of work
   (it remembers what it read and wrote, and a correction costs seconds). Use a new name for unrelated work.
-- `--thinking high` is the default. `low` for mechanical edits (renames, formatting, boilerplate); `xhigh` for
-  algorithms and hard bugs.
+- `--thinking high` is the default. `low` for mechanical edits (renames, formatting, boilerplate). `xhigh` is rarely
+  worth it: on ten hard tasks (one run per setting) it passed no more than `high` and took about twice the time; if
+  you pick it, pass a longer `--timeout`.
 - The command prints `DELEGATE DONE`, or `DELEGATE STOPPED` (time limit, or the model's reasoning was looping: its
   partial work stays in the directory), or `DELEGATE FAILED`. A command the worker starts that never returns (a
   server in the foreground, a prompt waiting on input) is killed after `--tool-timeout` seconds (default 600) so the

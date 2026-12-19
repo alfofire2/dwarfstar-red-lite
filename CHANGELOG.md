@@ -135,6 +135,9 @@
   - GPU-routed decode when the cache holds every expert (dev21's design: all experts preloaded at open, `rl_route` on
     the residency table, one command buffer per token): 46.64 -> 62.56 tok/s decode, 102.3 -> 109.0 tok/s prompt,
     same text. `RL_QWEN4_GPU_ROUTED=0` for A/B. Concurrent encoders (dev38) did not pay and were reverted.
+- **Qwen3-Next regression on this branch** (M4 Max 48 GiB, 2026-12-19, at e96fad1): `scripts/regress_m4.sh` on the
+  reference IQ2_XXS file, pass=60 fail=0 skip=0. The Qwen4 Metal decode changes that came after it touch only
+  `native/redmetal_qwen4.m`, which no Qwen3-Next binary links.
 
 ## 0.9.8 — 2026-10-21
 

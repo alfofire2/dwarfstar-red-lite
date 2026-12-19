@@ -11,8 +11,8 @@ no dependency on third-party engines.
 
 ## 1. State
 
-Branch `dev86/qwen4`, 17 commits ahead of `main` at b7ec31b, local only (not pushed, no PR). `make test` passes
-on b7ec31b (154 tests); `scripts/dev/local_ci.sh` passed on 7b2b82c and is still to run on the tip.
+Branch `dev86/qwen4`, pushed, draft PR 87 to `main` (not merged). `make test` passes (156 tests);
+`scripts/dev/local_ci.sh` passed on ea4cc85; the Qwen3-Next regression (A1) passed on e96fad1 (M4 Max 48 GiB).
 
 | Piece | State | Checked how |
 |---|---|---|
@@ -75,7 +75,7 @@ These close the work done so far. None needs new code.
 
 | # | Test | Command | Passes when | Needs |
 |---|---|---|---|---|
-| A1 | Qwen3 regression, because the shared GGUF reader and quant reference changed | `scripts/regress_m4.sh models/Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2_XXS.gguf` | every check passes as on `main` | the user's OK for Metal runs on the M4 Max |
+| A1 | Qwen3 regression, because the shared GGUF reader and quant reference changed | `scripts/regress_m4.sh models/Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2_XXS.gguf` | every check passes as on `main` | run on 2026-12-19 on the M4 Max 48 GiB at e96fad1: pass=60 fail=0 skip=0 |
 | A2 | Long parity on the two other files | `scripts/dev/qwen4_parity.sh FILE --long` for UD-IQ3_XXS and UD-Q6_K_XL | `parity: OK`, 0 expert-set and block-set mismatches | 17 min of CPU each |
 | A3 | Parity deeper into the sparse selection: 8K and 32K positions, where 75 % and 94 % of the blocks are dropped | the parity tool with a longer fixture (`--ref-from` near the end) | same criterion; record how many near-ties and their gaps | 1 to 4 hours of CPU at 2.6 tok/s, or a faster reference first |
 | A4 | The Qwen4 step of `.github/workflows/mac-m4-field-validation.yml` | run the workflow on the M4 Pro | the step's grep passes | the M4 Pro online, repository variables `REDLITE_QWEN4_MODEL_PATH`, `REDLITE_QWEN4_LLAMA_DIR` |
