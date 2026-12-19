@@ -246,6 +246,33 @@ static NSString * const kQwen4Source = @
 "    for (uint c = 0; c < n; ++c) acc = fma(s[c], vc[ulong(ct[c]) * p.kvw + kvh * D + i], acc);\n"
 "    gated[gid] = acc * q4_sigmoid(qfull[h * 2u * D + D + i]);\n"
 "}\n"
+/* ---- decode matrix products of Q8_0 (type 8) and F32 (type 0) rows: a threadgroup per row, each thread 8 values per
+ *      step (a quarter of a Q8_0 block), float4 activation loads; the long rows of few-row matrices get up to 8 SIMD groups.
+ *      Q8_0 rows shorter than 1024 keep the engine's kernel (4 rows of 256 per SIMD group were faster than this) ---- */
+"kernel void q4_rows_wide(device const uchar *w [[buffer(0)]], constant uint &ncols [[buffer(1)]], device const float *x [[buffer(2)]], device float *out [[buffer(3)]],\n"
+"    constant uint &type [[buffer(4)]], uint row [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]], uint ntg [[threads_per_threadgroup]],\n"
+"    ushort lane [[thread_index_in_simdgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {\n"
+"    threadgroup float part[8];\n"
+"    const uint chunks = ncols / 8u; float acc = 0.0f;\n"
+"    if (type == 8u) {\n"
+"        device const uchar *rp = w + ulong(row) * (ncols / 32u) * 34u;\n"
+"        for (uint c = tid; c < chunks; c += ntg) {\n"
+"            device const uchar *bp = rp + (c >> 2) * 34u; const float d = float(as_type<half>(*(device const ushort *)bp));\n"
+"            device const ushort *q = (device const ushort *)(bp + 2u + (c & 3u) * 8u);\n"
+"            const char2 a = as_type<char2>(q[0]), b = as_type<char2>(q[1]), e = as_type<char2>(q[2]), f = as_type<char2>(q[3]);\n"
+"            const float4 x0 = *(device const float4 *)(x + c * 8u), x1 = *(device const float4 *)(x + c * 8u + 4u);\n"
+"            acc += d * (dot(x0, float4(a.x, a.y, b.x, b.y)) + dot(x1, float4(e.x, e.y, f.x, f.y)));\n"
+"        }\n"
+"    } else {\n"
+"        device const float4 *rp = (device const float4 *)(w + ulong(row) * ncols * 4u);\n"
+"        for (uint c = tid; c < chunks; c += ntg) acc += dot(rp[2u * c], *(device const float4 *)(x + c * 8u)) + dot(rp[2u * c + 1u], *(device const float4 *)(x + c * 8u + 4u));\n"
+"    }\n"
+"    acc = simd_sum(acc);\n"
+"    if (ntg == 32u) { if (lane == 0) out[row] = acc; return; }\n"
+"    if (lane == 0) part[sg] = acc;\n"
+"    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"    if (tid == 0) { float t = 0.0f; for (uint s = 0; s < ntg / 32u; ++s) t += part[s]; out[row] = t; }\n"
+"}\n"
 /* ---- shared expert ---- */
 "kernel void q4_sh_act(device const float *g [[buffer(0)]], device const float *u [[buffer(1)]], device float *act [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
 "    act[i] = q4_silu(g[i]) * u[i];\n"
@@ -347,6 +374,8 @@ typedef struct {
     int attn_engine;                          /* decode over every position: the engine's kernels (RL_QWEN4_ATTN=0: the naive ones) */
     id<MTLComputePipelineState> p_dn_state_sg;
     int state_sg;                             /* DeltaNet recurrence: a SIMD group per state row (RL_QWEN4_STATE_SG=0: a thread) */
+    id<MTLComputePipelineState> p_rows_wide;
+    int rows_wide;                            /* decode Q8_0 / F32 products: q4_rows_wide (RL_QWEN4_ROWS_WIDE=0: the engine's row kernels) */
     id<MTLBuffer> agate, attn_ml, attn_acc;
     id<MTLComputePipelineState> p_route;      /* the engine's rl_route (dev21): router top-k on the GPU from the residency table */
     NSMutableArray *keep;
@@ -611,7 +640,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                 {&g->p_dn_conv, lib, @"q4_dn_conv"}, {&g->p_dn_state, lib, @"q4_dn_state"}, {&g->p_dn_state_sg, lib, @"q4_dn_state_sg"}, {&g->p_dn_tail, lib, @"q4_dn_tail"},
                 {&g->p_idx_pool, lib, @"q4_idx_pool"}, {&g->p_idx_qprep, lib, @"q4_idx_qprep"}, {&g->p_idx_score, lib, @"q4_idx_score"},
                 {&g->p_attn_prep, lib, @"q4_attn_prep"}, {&g->p_attn_score, lib, @"q4_attn_score"}, {&g->p_attn_soft, lib, @"q4_attn_soft"},
-                {&g->p_attn_out, lib, @"q4_attn_out"}, {&g->p_sh_act, lib, @"q4_sh_act"}, {&g->p_ple_gate, lib, @"q4_ple_gate"}, {&g->p_ple_conv, lib, @"q4_ple_conv"},
+                {&g->p_attn_out, lib, @"q4_attn_out"}, {&g->p_sh_act, lib, @"q4_sh_act"}, {&g->p_rows_wide, lib, @"q4_rows_wide"}, {&g->p_ple_gate, lib, @"q4_ple_gate"}, {&g->p_ple_conv, lib, @"q4_ple_conv"},
                 {&g->p_ple_ring, lib, @"q4_ple_ring"}, {&g->p_attn_gqa, e->lib, @"attn_gqa"}, {&g->p_attn_split, e->lib, @"attn_gqa_split"}, {&g->p_attn_split_g, e->lib, @"attn_gqa_split_g"},
                 {&g->p_attn_merge, e->lib, @"attn_gqa_merge"}, {&g->p_route, e->lib, @"rl_route"},
                 {&g->p_rowsb[0], pf_lib, @"rl_rowsb_f32"}, {&g->p_rowsb[1], pf_lib, @"rl_rowsb_q8"}, {&g->p_rowsb[2], pf_lib, @"rl_rowsb_q4k"},
@@ -692,6 +721,8 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
             if (!g->attn_ml || !g->attn_acc) { snprintf(error, cap, "attention partial allocation failed"); goto fail; }
             const char *se = getenv("RL_QWEN4_STATE_SG");
             g->state_sg = (!se || atoi(se) != 0) && S % 32u == 0u && S <= 128u;
+            const char *we = getenv("RL_QWEN4_ROWS_WIDE");
+            g->rows_wide = (!we || atoi(we) != 0) && g->p_rows_wide.maxTotalThreadsPerThreadgroup >= 256u;
         }
         /* routed experts: the expert cache of the Qwen3-Next engine, on this file's expert map */
         if (!rl_native_build_expert_map(m->gguf.path, in->n_expert, &g->map, error, cap)) goto fail;
@@ -850,6 +881,22 @@ static void q4m_gemv_mark(Q4Metal *g, const mweight *w, int before, uint32_t nto
 /* out[r] = W[r] . x for every row: the engine's decode row kernels (emit_rows of redmetal_engine.m, with offsets) */
 static void q4m_rows(Q4Metal *g, const mweight *w, id<MTLBuffer> x, NSUInteger xoff, id<MTLBuffer> out, NSUInteger ooff) {
     rl_metal_engine *e = g->eng;
+    if (g->rows_wide && ((w->type == 8u && w->cols >= 1024u) || (w->type == 0u && w->cols % 8u == 0u))) {
+        NSUInteger tg = 32u;   /* at least two steps per thread */
+        while (tg < 256u && tg * 2u <= w->cols / 8u) tg <<= 1;
+        q4m_gemv_mark(g, w, 1, 1u);
+        id<MTLComputeCommandEncoder> enc = g->enc;
+        [enc setComputePipelineState:g->p_rows_wide];
+        [enc setBuffer:w->buf offset:w->off atIndex:0];
+        [enc setBytes:&w->cols length:sizeof(w->cols) atIndex:1];
+        [enc setBuffer:x offset:xoff atIndex:2];
+        [enc setBuffer:out offset:ooff atIndex:3];
+        [enc setBytes:&w->type length:sizeof(w->type) atIndex:4];
+        [enc dispatchThreadgroups:MTLSizeMake(w->rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+        g->n_disp++;
+        q4m_gemv_mark(g, w, 0, 1u);
+        return;
+    }
     id<MTLComputePipelineState> p = nil;
     uint32_t items = 0, lanes = 1u;
     switch (w->type) {
