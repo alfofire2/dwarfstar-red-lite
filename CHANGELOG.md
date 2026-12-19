@@ -57,6 +57,12 @@
     equal, logits within 1.88e-5 (M4 Max; `redlite-qwen4-metal-test`, in `make native`).
   - It has not run on a real model: nothing of it is field-validated and no speed is claimed.
     `redlite-qwen4 metal-parity MODEL` is the real-model check, not yet run.
+- **Batched prefill of Qwen4 on Metal** (dev86, stage 4 of the port): `rl_qwen4_metal_prefill` feeds a chunk of
+  tokens layer by layer, every matrix product and the experts batched over the chunk; `redlite-qwen4 metal-parity
+  --batch N`, `generate --metal --batch N`.
+  - Model-free parity only: on the synthetic GGUF, chunks of 1, 3, 8, 16 and 40 tokens then 8 decode steps against the
+    Metal decode and the CPU reference: router ids and kept blocks equal, streams and logits within 3.8e-5 (M4 Max;
+    `redlite-qwen4-metal-test`). Not run on a real model; no speed is claimed.
 - **Native tokenizer for Qwen4** (dev86): `redlite-qwen4 tokenize` and `redlite-qwen4 generate` (greedy text in, text
   out on the CPU reference or with `--metal`). `scripts/dev/qwen4_tokenizer_check.sh` compares 71 lines with
   llama.cpp in three modes: identical on UD-Q4_K_XL and ISTA-DASLab's IQ3_XXS (M4 Max). `generate --metal` has not

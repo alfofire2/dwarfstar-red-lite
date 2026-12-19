@@ -729,6 +729,15 @@ static void prefill_map_experts(rl_engine *e, rl_metal_engine *m, struct rl_meta
     pf->mapped = 1;
 }
 
+/* dev86: the prefill kernel library alone (the Qwen4 backend's batched row kernels rl_rowsb_*, redmetal_qwen4.m) */
+id<MTLLibrary> rl_metal_prefill_library(id<MTLDevice> dev, NSError **err) {
+    char *iq3 = rl_iq3_metal_source();
+    if (!iq3) return nil;
+    NSString *src = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n%s%s\n%@", rl_kv_defines(), iq3, kPrefillSource];
+    free(iq3);
+    return [dev newLibraryWithSource:src options:nil error:err];
+}
+
 static struct rl_metal_prefill *prefill_create(rl_engine *e, rl_metal_engine *m, uint32_t cap, char *error, size_t ecap) {
     const rl_engine_info *in = &e->info;
     if (in->d_conv > 8u) { set_error(error, ecap, "batched prefill supports d_conv <= 8"); return NULL; }

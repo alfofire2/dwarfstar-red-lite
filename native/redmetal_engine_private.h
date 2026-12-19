@@ -119,6 +119,7 @@ int commit_wait(id<MTLCommandBuffer> cb, const char *what, double *gpu_ms, char 
 
 /* defined in redmetal_engine_prefill.m */
 void rl_metal_prefill_destroy(struct rl_metal_prefill *pf);
+id<MTLLibrary> rl_metal_prefill_library(id<MTLDevice> dev, NSError **err);
 
 /* dev66: grouped split-K block by context length (kernel-bench crossover between 8K and 16K positions) */
 static inline uint32_t rl_attn_auto_blk(uint32_t seq_len) { return seq_len >= 12288u ? 256u : 128u; }

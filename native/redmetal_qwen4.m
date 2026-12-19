@@ -14,6 +14,20 @@
  * GPU syncs per token: one per layer (the router's top-k decides which experts are loaded), one for the output head,
  * and one more per attention layer once there are more finished blocks than the indexer keeps (the block choice).
  * A layer's experts and its residual write are committed without waiting; the next layer queues behind them.
+ *
+ * dev86 stage 4: batched prompt ingestion (rl_qwen4_metal_prefill) runs the same layer loop over a chunk of tokens
+ * (q4m_forward; a decode step is the same loop over one token with the decode kernels and the decode expert executor).
+ * Per chunk and layer:
+ *   batched  every matrix product (rl_rowsb_* of the Qwen3-Next prefill: each weight block decoded once for eight
+ *            tokens), the routed experts ((expert, token) pairs through redmetal_topk_gateup_mm / down_mm / sum_b), and
+ *            every element-wise or per-head kernel (one dispatch over the chunk);
+ *   in-kernel loops over the chunk  the DeltaNet convolution and recurrence (one thread per channel / state row, as in
+ *            decode); the attention over each token's own list of kept positions (one dispatch, naive per-(token, head,
+ *            position) kernels, not the tiled ones of Qwen3-Next);
+ *   CPU      per token: the embedding and n-gram rows, cos/sin, the router's top-k, the block choice.
+ * GPU syncs per chunk: one per layer, one more per attention layer when a token of the chunk has more finished blocks
+ * than the indexer keeps, one for the head; with a bounded expert cache one more per extra expert group when the
+ * chunk's union of experts exceeds half a layer's slots (as in Qwen3-Next's prefill).
  */
 
 #import <Foundation/Foundation.h>
@@ -39,86 +53,100 @@ static NSString * const kQwen4Source = @
 "static inline float q4_sigmoid(float x) { return 1.0f / (1.0f + exp(-clamp(x, -80.0f, 80.0f))); }\n"
 "static inline float q4_silu(float x) { return x * q4_sigmoid(x); }\n"
 /* G groups of n values, one threadgroup of 256 threads each. mode 0: y = x / sqrt(mean(x^2) + eps) * w;
- * mode 1: y = x / sqrt(sum(x^2) + eps). xs / ys / ws: distance between the groups in x, y and w (ws 0: one weight). */
-"struct q4_rms_p { uint n, groups, xs, ys, ws, mode; float eps; };\n"
+ * mode 1: y = x / sqrt(sum(x^2) + eps). The groups come in rows of `per` (a token): group g is number g % per of row
+ * g / per; xs / ys / ws: distance between the groups of a row in x, y and w (ws 0: one weight), rs: between the rows. */
+"struct q4_rms_p { uint n, groups, xs, ys, ws, mode; float eps; uint per, rs; };\n"
 "kernel void q4_rms(device const float *x [[buffer(0)]], device const float *w [[buffer(1)]], device float *y [[buffer(2)]], constant q4_rms_p &p [[buffer(3)]],\n"
 "    uint gid [[thread_position_in_grid]], uint tid [[thread_position_in_threadgroup]],\n"
 "    ushort simd_lane [[thread_index_in_simdgroup]], ushort simd_id [[simdgroup_index_in_threadgroup]]) {\n"
 "    threadgroup float partial[8];\n"
-"    const uint g = gid / 256u;\n"
-"    device const float *xg = x + g * p.xs; float ss = 0.0f;\n"
+"    const uint g = gid / 256u; const uint gt = g / p.per; const uint gs = g - gt * p.per;\n"
+"    device const float *xg = x + gt * p.rs + gs * p.xs; float ss = 0.0f;\n"
 "    for (uint i = tid; i < p.n; i += 256u) ss = fma(xg[i], xg[i], ss);\n"
 "    ss = simd_sum(ss); if (simd_lane == 0) partial[simd_id] = ss; threadgroup_barrier(mem_flags::mem_threadgroup);\n"
 "    float total = 0.0f; for (uint k = 0; k < 8u; ++k) total += partial[k];\n"
-"    device float *yg = y + g * p.ys;\n"
+"    device float *yg = y + gt * p.rs + gs * p.ys;\n"
 "    if (p.mode == 1u) { const float inv = rsqrt(total + p.eps); for (uint i = tid; i < p.n; i += 256u) yg[i] = xg[i] * inv; }\n"
-"    else { const float inv = rsqrt(total / float(p.n) + p.eps); device const float *wg = w + g * p.ws; for (uint i = tid; i < p.n; i += 256u) yg[i] = xg[i] * inv * wg[i]; }\n"
+"    else { const float inv = rsqrt(total / float(p.n) + p.eps); device const float *wg = w + gs * p.ws; for (uint i = tid; i < p.n; i += 256u) yg[i] = xg[i] * inv * wg[i]; }\n"
 "}\n"
-/* ---- hyper-connections ---- */
-/* rows [0, rank) of down_inject: silu(v / hc), the input of `up`; rows [rank, rank + hc): the write weights */
-"kernel void q4_hc_lo(device float *lo [[buffer(0)]], device float *inject [[buffer(1)]], constant uint &rank [[buffer(2)]], constant uint &hc [[buffer(3)]],\n"
-"    uint i [[thread_position_in_grid]]) {\n"
-"    const float v = lo[i] / float(hc);\n"
-"    if (i < rank) lo[i] = q4_silu(v); else inject[i - rank] = v;\n"
+/* ---- hyper-connections (every kernel over the tokens of a chunk: one token is the decode step) ---- */
+/* per token, rows [0, rank) of down_inject: silu(v / hc) into act (the input of `up`); rows [rank, rank + hc): the write weights */
+"kernel void q4_hc_lo(device const float *lo [[buffer(0)]], device float *inject [[buffer(1)]], constant uint &rank [[buffer(2)]], constant uint &hc [[buffer(3)]],\n"
+"    device float *act [[buffer(4)]], uint gid [[thread_position_in_grid]]) {\n"
+"    const uint t = gid / (rank + hc); const uint i = gid - t * (rank + hc);\n"
+"    const float v = lo[gid] / float(hc);\n"
+"    if (i < rank) act[t * rank + i] = q4_silu(v); else inject[t * hc + i - rank] = v;\n"
 "}\n"
 "kernel void q4_hc_mix(device const float *xn [[buffer(0)]], device const float *gate [[buffer(1)]], device float *mixed [[buffer(2)]],\n"
-"    constant uint &H [[buffer(3)]], constant uint &hc [[buffer(4)]], uint i [[thread_position_in_grid]]) {\n"
+"    constant uint &H [[buffer(3)]], constant uint &hc [[buffer(4)]], uint gid [[thread_position_in_grid]]) {\n"
+"    const uint t = gid / H; const uint i = gid - t * H; device const float *x = xn + t * hc * H; device const float *gt = gate + t * hc * H;\n"
 "    float acc = 0.0f;\n"
-"    for (uint s = 0; s < hc; ++s) acc += xn[s * H + i] * q4_sigmoid(gate[s * H + i]);\n"
-"    mixed[i] = acc / float(hc);\n"
+"    for (uint s = 0; s < hc; ++s) acc += x[s * H + i] * q4_sigmoid(gt[s * H + i]);\n"
+"    mixed[gid] = acc / float(hc);\n"
 "}\n"
 /* res_s += 2 * sigmoid(inject_s) * out, out = a (token mixer) or a + b * sigmoid(scalar) (routed + gated shared expert) */
 "kernel void q4_hc_write(device float *res [[buffer(0)]], device const float *inject [[buffer(1)]], device const float *a [[buffer(2)]],\n"
 "    device const float *b [[buffer(3)]], device const float *scalar [[buffer(4)]], constant uint &H [[buffer(5)]], constant uint &use_b [[buffer(6)]],\n"
-"    uint gid [[thread_position_in_grid]]) {\n"
-"    const uint s = gid / H; const uint i = gid - s * H;\n"
-"    float o = a[i];\n"
-"    if (use_b != 0u) o += b[i] * q4_sigmoid(scalar[0]);\n"
-"    res[gid] += 2.0f * q4_sigmoid(inject[s]) * o;\n"
+"    constant uint &hc [[buffer(7)]], uint gid [[thread_position_in_grid]]) {\n"
+"    const uint t = gid / (H * hc); const uint i = gid % H;\n"
+"    float o = a[t * H + i];\n"
+"    if (use_b != 0u) o += b[t * H + i] * q4_sigmoid(scalar[t]);\n"
+"    res[gid] += 2.0f * q4_sigmoid(inject[gid / H]) * o;\n"
 "}\n"
-/* ---- Gated DeltaNet ---- */
-"struct q4_dn_p { uint S, nk, nv, d_conv; float eps, scale; };\n"
+/* ---- Gated DeltaNet: the convolution and the recurrence step through the ntok tokens of a chunk in order ---- */
+"struct q4_dn_p { uint S, nk, nv, d_conv; float eps, scale; uint ntok; };\n"
 /* causal convolution over [state, new] of one channel, SiLU; the state keeps the last d_conv - 1 inputs */
 "kernel void q4_dn_conv(device const float *qkvz [[buffer(0)]], device const float *kw [[buffer(1)]], device float *state [[buffer(2)]], device float *cs [[buffer(3)]],\n"
 "    constant q4_dn_p &p [[buffer(4)]], uint c [[thread_position_in_grid]]) {\n"
 "    const uint ns = p.d_conv - 1u; device float *st = state + c * ns; device const float *k = kw + c * p.d_conv;\n"
-"    float acc = qkvz[c] * k[ns];\n"
-"    for (uint j = 0; j < ns; ++j) acc += st[j] * k[j];\n"
-"    cs[c] = q4_silu(acc);\n"
-"    for (uint j = 0; j + 1u < ns; ++j) st[j] = st[j + 1u];\n"
-"    st[ns - 1u] = qkvz[c];\n"
+"    const uint channels = 2u * p.S * p.nk + p.S * p.nv; const uint xs = channels + p.S * p.nv;\n"
+"    for (uint t = 0; t < p.ntok; ++t) {\n"
+"        const float xin = qkvz[t * xs + c];\n"
+"        float acc = xin * k[ns];\n"
+"        for (uint j = 0; j < ns; ++j) acc += st[j] * k[j];\n"
+"        cs[t * channels + c] = q4_silu(acc);\n"
+"        for (uint j = 0; j + 1u < ns; ++j) st[j] = st[j + 1u];\n"
+"        st[ns - 1u] = xin;\n"
+"    }\n"
 "}\n"
 /* one thread per state row j of value head h (key head h % nk): M_j *= decay; delta = (v_j - M_j . k) * beta;
  * M_j += k * delta; out_j = M_j . q / sqrt(S). The rows of a head do not depend on one another. */
 "kernel void q4_dn_state(device const float *cs [[buffer(0)]], device const float *ba [[buffer(1)]], device const float *dt [[buffer(2)]], device const float *a [[buffer(3)]],\n"
 "    device float *rec [[buffer(4)]], device float *core [[buffer(5)]], constant q4_dn_p &p [[buffer(6)]], uint gid [[thread_position_in_grid]]) {\n"
 "    const uint S = p.S; const uint h = gid / S; const uint j = gid - h * S; const uint kh = h % p.nk; const uint key_dim = S * p.nk;\n"
-"    device const float *q = cs + kh * S; device const float *k = cs + key_dim + kh * S;\n"
-"    const float v = cs[2u * key_dim + h * S + j];\n"
-"    const float beta = q4_sigmoid(ba[h]);\n"
-"    const float x = ba[p.nv + h] + dt[h];\n"
-"    const float ex = exp(min(x, 20.0f));\n"
-"    const float sp = x > 20.0f ? x : (x < -8.0f ? ex * (1.0f - 0.5f * ex) : log(1.0f + ex));\n"
-"    const float decay = exp(sp * a[h]);\n"
+"    const uint channels = 2u * key_dim + S * p.nv;\n"
 "    device float *row = rec + (ulong(h) * S + j) * S;\n"
-"    float sum = 0.0f;\n"
-"    for (uint i = 0; i < S; ++i) { const float r = row[i] * decay; row[i] = r; sum += r * k[i]; }\n"
-"    const float delta = (v - sum) * beta;\n"
-"    float o = 0.0f;\n"
-"    for (uint i = 0; i < S; ++i) { const float r = row[i] + k[i] * delta; row[i] = r; o += r * q[i]; }\n"
-"    core[h * S + j] = o * p.scale;\n"
+"    for (uint t = 0; t < p.ntok; ++t) {\n"
+"        device const float *ct = cs + t * channels; device const float *bt = ba + t * 2u * p.nv;\n"
+"        device const float *q = ct + kh * S; device const float *k = ct + key_dim + kh * S;\n"
+"        const float v = ct[2u * key_dim + h * S + j];\n"
+"        const float beta = q4_sigmoid(bt[h]);\n"
+"        const float x = bt[p.nv + h] + dt[h];\n"
+"        const float ex = exp(min(x, 20.0f));\n"
+"        const float sp = x > 20.0f ? x : (x < -8.0f ? ex * (1.0f - 0.5f * ex) : log(1.0f + ex));\n"
+"        const float decay = exp(sp * a[h]);\n"
+"        float sum = 0.0f;\n"
+"        for (uint i = 0; i < S; ++i) { const float r = row[i] * decay; row[i] = r; sum += r * k[i]; }\n"
+"        const float delta = (v - sum) * beta;\n"
+"        float o = 0.0f;\n"
+"        for (uint i = 0; i < S; ++i) { const float r = row[i] + k[i] * delta; row[i] = r; o += r * q[i]; }\n"
+"        core[t * S * p.nv + h * S + j] = o * p.scale;\n"
+"    }\n"
 "}\n"
-/* RMSNorm per value head, times sigmoid(z) */
+/* RMSNorm per value head, times sigmoid(z); one thread per (token, value head) */
 "kernel void q4_dn_tail(device float *core [[buffer(0)]], device const float *norm [[buffer(1)]], device const float *z [[buffer(2)]],\n"
 "    constant q4_dn_p &p [[buffer(3)]], uint h [[thread_position_in_grid]]) {\n"
-"    const uint S = p.S; device float *y = core + h * S; device const float *zh = z + h * S;\n"
+"    const uint S = p.S; const uint t = h / p.nv; const uint xs = 2u * S * p.nk + 2u * S * p.nv;\n"
+"    device float *y = core + h * S; device const float *zh = z + t * xs + (h - t * p.nv) * S;\n"
 "    float ss = 0.0f;\n"
 "    for (uint i = 0; i < S; ++i) ss = fma(y[i], y[i], ss);\n"
 "    const float inv = rsqrt(ss / float(S) + p.eps);\n"
 "    for (uint i = 0; i < S; ++i) y[i] = y[i] * inv * norm[i] * q4_sigmoid(zh[i]);\n"
 "}\n"
 /* ---- attention ---- */
-"struct q4_at_p { uint D, nq, nkv, n_rot, kvw, n_cells, max_cells, idx_heads, idx_dim, kpool, n_vis; float eps, scale, idx_scale; };\n"
+/* tokens of a chunk: token t is at position pos0 + t, its cos/sin at cs + t * n_rot, its kept positions at
+ * cells + t * max_cells (nc[t] of them); n_cells is the stride of the score threads, n_vis that of the block scores */
+"struct q4_at_p { uint D, nq, nkv, n_rot, kvw, n_cells, max_cells, idx_heads, idx_dim, kpool, n_vis; float eps, scale, idx_scale; uint pos0; };\n"
 /* y = RMSNorm(x) * w, then the NeoX rotation of the first n_rot values by cs = cos[n_rot / 2], sin[n_rot / 2] */
 "static inline void q4_norm_rope(device const float *x, device const float *w, device float *y, uint n, float eps, device const float *cs, uint n_rot) {\n"
 "    float ss = 0.0f;\n"
@@ -128,52 +156,57 @@ static NSString * const kQwen4Source = @
 "    const uint hf = n_rot / 2u;\n"
 "    for (uint i = 0; i < hf; ++i) { const float c = cs[i]; const float s = cs[hf + i]; const float x0 = y[i]; const float x1 = y[hf + i]; y[i] = x0 * c - x1 * s; y[hf + i] = x0 * s + x1 * c; }\n"
 "}\n"
-/* the pooled key of a finished block: mean of its kpool raw keys, normed, rotated to the block's first position */
+/* the pooled key of a finished block (one thread per block): mean of its kpool raw keys, normed, rotated to the
+ * block's first position */
 "kernel void q4_idx_pool(device const float *raw [[buffer(0)]], device const float *norm [[buffer(1)]], device const float *cs [[buffer(2)]], device float *dst [[buffer(3)]],\n"
-"    device float *mean [[buffer(4)]], constant q4_at_p &p [[buffer(5)]], uint t [[thread_position_in_grid]]) {\n"
-"    if (t != 0u) return;\n"
-"    const uint D = p.idx_dim;\n"
-"    for (uint i = 0; i < D; ++i) { float acc = 0.0f; for (uint j = 0; j < p.kpool; ++j) acc += raw[j * D + i]; mean[i] = acc / float(p.kpool); }\n"
-"    q4_norm_rope(mean, norm, dst, D, p.eps, cs, p.n_rot);\n"
+"    device float *mean [[buffer(4)]], constant q4_at_p &p [[buffer(5)]], uint b [[thread_position_in_grid]]) {\n"
+"    const uint D = p.idx_dim; device const float *rb = raw + b * p.kpool * D; device float *mb = mean + b * D;\n"
+"    for (uint i = 0; i < D; ++i) { float acc = 0.0f; for (uint j = 0; j < p.kpool; ++j) acc += rb[j * D + i]; mb[i] = acc / float(p.kpool); }\n"
+"    q4_norm_rope(mb, norm, dst + b * D, D, p.eps, cs + b * p.n_rot, p.n_rot);\n"
 "}\n"
 "kernel void q4_idx_qprep(device float *qi [[buffer(0)]], device const float *norm [[buffer(1)]], device const float *cs [[buffer(2)]], constant q4_at_p &p [[buffer(3)]],\n"
 "    uint h [[thread_position_in_grid]]) {\n"
-"    q4_norm_rope(qi + h * p.idx_dim, norm, qi + h * p.idx_dim, p.idx_dim, p.eps, cs, p.n_rot);\n"
+"    q4_norm_rope(qi + h * p.idx_dim, norm, qi + h * p.idx_dim, p.idx_dim, p.eps, cs + (h / p.idx_heads) * p.n_rot, p.n_rot);\n"
 "}\n"
-/* score of block b: sum over the indexer heads of the rectified dot product with the pooled key */
+/* score of block b for token t: sum over the indexer heads of the rectified dot product with the pooled key; only
+ * the blocks finished at the token's position */
 "kernel void q4_idx_score(device const float *qi [[buffer(0)]], device const float *pool [[buffer(1)]], device float *score [[buffer(2)]], constant q4_at_p &p [[buffer(3)]],\n"
-"    uint b [[thread_position_in_grid]]) {\n"
-"    const uint D = p.idx_dim; device const float *kb = pool + ulong(b) * D; float total = 0.0f;\n"
-"    for (uint h = 0; h < p.idx_heads; ++h) { device const float *qh = qi + h * D; float d = 0.0f; for (uint i = 0; i < D; ++i) d = fma(qh[i], kb[i], d); total += max(d, 0.0f); }\n"
-"    score[b] = total * p.idx_scale;\n"
+"    uint gid [[thread_position_in_grid]]) {\n"
+"    const uint t = gid / p.n_vis; const uint b = gid - t * p.n_vis;\n"
+"    if (b >= (p.pos0 + t + 1u) / p.kpool) return;\n"
+"    const uint D = p.idx_dim; device const float *kb = pool + ulong(b) * D; device const float *qt = qi + t * p.idx_heads * D; float total = 0.0f;\n"
+"    for (uint h = 0; h < p.idx_heads; ++h) { device const float *qh = qt + h * D; float d = 0.0f; for (uint i = 0; i < D; ++i) d = fma(qh[i], kb[i], d); total += max(d, 0.0f); }\n"
+"    score[gid] = total * p.idx_scale;\n"
 "}\n"
-/* threads [0, nq): the query of head t from [query | gate]; threads [nq, nq + nkv): the key of this position */
+/* per token, threads [0, nq): the query of each head from [query | gate]; threads [nq, nq + nkv): the token's key */
 "kernel void q4_attn_prep(device const float *qfull [[buffer(0)]], device const float *kraw [[buffer(1)]], device const float *q_norm [[buffer(2)]], device const float *k_norm [[buffer(3)]],\n"
-"    device const float *cs [[buffer(4)]], device float *query [[buffer(5)]], device float *key [[buffer(6)]], constant q4_at_p &p [[buffer(7)]], uint t [[thread_position_in_grid]]) {\n"
-"    const uint D = p.D;\n"
-"    if (t < p.nq) q4_norm_rope(qfull + t * 2u * D, q_norm, query + t * D, D, p.eps, cs, p.n_rot);\n"
-"    else q4_norm_rope(kraw + (t - p.nq) * D, k_norm, key + (t - p.nq) * D, D, p.eps, cs, p.n_rot);\n"
+"    device const float *cs [[buffer(4)]], device float *query [[buffer(5)]], device float *key [[buffer(6)]], constant q4_at_p &p [[buffer(7)]], uint gid [[thread_position_in_grid]]) {\n"
+"    const uint D = p.D; const uint tok = gid / (p.nq + p.nkv); const uint t = gid - tok * (p.nq + p.nkv); device const float *c = cs + tok * p.n_rot;\n"
+"    if (t < p.nq) q4_norm_rope(qfull + (tok * p.nq + t) * 2u * D, q_norm, query + (tok * p.nq + t) * D, D, p.eps, c, p.n_rot);\n"
+"    else q4_norm_rope(kraw + tok * p.kvw + (t - p.nq) * D, k_norm, key + tok * p.kvw + (t - p.nq) * D, D, p.eps, c, p.n_rot);\n"
 "}\n"
 "kernel void q4_attn_score(device const float *query [[buffer(0)]], device const float *kc [[buffer(1)]], device const uint *cells [[buffer(2)]], device float *sc [[buffer(3)]],\n"
-"    constant q4_at_p &p [[buffer(4)]], uint gid [[thread_position_in_grid]]) {\n"
-"    const uint h = gid / p.n_cells; const uint c = gid - h * p.n_cells; const uint kvh = h / (p.nq / p.nkv);\n"
-"    device const float *q = query + h * p.D; device const float *k = kc + ulong(cells[c]) * p.kvw + kvh * p.D;\n"
+"    constant q4_at_p &p [[buffer(4)]], device const uint *nc [[buffer(5)]], uint gid [[thread_position_in_grid]]) {\n"
+"    const uint tok = gid / (p.nq * p.n_cells); const uint r = gid - tok * p.nq * p.n_cells;\n"
+"    const uint h = r / p.n_cells; const uint c = r - h * p.n_cells; const uint kvh = h / (p.nq / p.nkv);\n"
+"    if (c >= nc[tok]) return;\n"
+"    device const float *q = query + (tok * p.nq + h) * p.D; device const float *k = kc + ulong(cells[tok * p.max_cells + c]) * p.kvw + kvh * p.D;\n"
 "    float acc = 0.0f;\n"
 "    for (uint i = 0; i < p.D; ++i) acc = fma(q[i], k[i], acc);\n"
-"    sc[h * p.max_cells + c] = acc * p.scale;\n"
+"    sc[(tok * p.nq + h) * p.max_cells + c] = acc * p.scale;\n"
 "}\n"
-"kernel void q4_attn_soft(device float *sc [[buffer(0)]], constant q4_at_p &p [[buffer(1)]], uint h [[thread_position_in_grid]]) {\n"
-"    device float *s = sc + h * p.max_cells; float mx = s[0]; float denom = 0.0f;\n"
-"    for (uint c = 1; c < p.n_cells; ++c) mx = max(mx, s[c]);\n"
-"    for (uint c = 0; c < p.n_cells; ++c) { const float e = exp(s[c] - mx); s[c] = e; denom += e; }\n"
-"    for (uint c = 0; c < p.n_cells; ++c) s[c] = s[c] / denom;\n"
+"kernel void q4_attn_soft(device float *sc [[buffer(0)]], constant q4_at_p &p [[buffer(1)]], device const uint *nc [[buffer(2)]], uint h [[thread_position_in_grid]]) {\n"
+"    device float *s = sc + h * p.max_cells; const uint n = nc[h / p.nq]; float mx = s[0]; float denom = 0.0f;\n"
+"    for (uint c = 1; c < n; ++c) mx = max(mx, s[c]);\n"
+"    for (uint c = 0; c < n; ++c) { const float e = exp(s[c] - mx); s[c] = e; denom += e; }\n"
+"    for (uint c = 0; c < n; ++c) s[c] = s[c] / denom;\n"
 "}\n"
 /* value i of head h: the attended values weighted by the probabilities, times sigmoid of the head's gate */
 "kernel void q4_attn_out(device const float *sc [[buffer(0)]], device const float *vc [[buffer(1)]], device const uint *cells [[buffer(2)]], device const float *qfull [[buffer(3)]],\n"
-"    device float *gated [[buffer(4)]], constant q4_at_p &p [[buffer(5)]], uint gid [[thread_position_in_grid]]) {\n"
-"    const uint D = p.D; const uint h = gid / D; const uint i = gid - h * D; const uint kvh = h / (p.nq / p.nkv);\n"
-"    device const float *s = sc + h * p.max_cells; float acc = 0.0f;\n"
-"    for (uint c = 0; c < p.n_cells; ++c) acc = fma(s[c], vc[ulong(cells[c]) * p.kvw + kvh * D + i], acc);\n"
+"    device float *gated [[buffer(4)]], constant q4_at_p &p [[buffer(5)]], device const uint *nc [[buffer(6)]], uint gid [[thread_position_in_grid]]) {\n"
+"    const uint D = p.D; const uint h = gid / D; const uint i = gid - h * D; const uint tok = h / p.nq; const uint kvh = (h - tok * p.nq) / (p.nq / p.nkv);\n"
+"    device const float *s = sc + h * p.max_cells; device const uint *ct = cells + tok * p.max_cells; const uint n = nc[tok]; float acc = 0.0f;\n"
+"    for (uint c = 0; c < n; ++c) acc = fma(s[c], vc[ulong(ct[c]) * p.kvw + kvh * D + i], acc);\n"
 "    gated[gid] = acc * q4_sigmoid(qfull[h * 2u * D + D + i]);\n"
 "}\n"
 /* ---- shared expert ---- */
@@ -181,49 +214,59 @@ static NSString * const kQwen4Source = @
 "    act[i] = q4_silu(g[i]) * u[i];\n"
 "}\n"
 /* ---- n-gram embedding ---- */
-"struct q4_ple_p { uint H, hc, K, pos; uint slot[8]; float eps; };\n"
-/* one threadgroup of 256 threads per stream: gate = sigmoid(signed sqrt(normed key . normed stream / sqrt(H))),
+/* pos: the ring slot of the chunk's first token; dil: the n-gram size; hist = (K - 1) * dil: the ring's slots */
+"struct q4_ple_p { uint H, hc, K, pos, dil, hist, ntok; float eps; };\n"
+/* one threadgroup of 256 threads per (token, stream): gate = sigmoid(signed sqrt(normed key . normed stream / sqrt(H))),
  * gated = value * gate, normed = RMSNorm(gated) * w */
 "kernel void q4_ple_gate(device const float *key [[buffer(0)]], device const float *value [[buffer(1)]], device const float *res [[buffer(2)]], device const float *nk [[buffer(3)]],\n"
 "    device const float *nq [[buffer(4)]], device const float *nc [[buffer(5)]], device float *gated [[buffer(6)]], device float *normed [[buffer(7)]], constant q4_ple_p &p [[buffer(8)]],\n"
 "    uint gid [[thread_position_in_grid]], uint tid [[thread_position_in_threadgroup]],\n"
 "    ushort simd_lane [[thread_index_in_simdgroup]], ushort simd_id [[simdgroup_index_in_threadgroup]]) {\n"
 "    threadgroup float pa[8]; threadgroup float pb[8]; threadgroup float pc[8]; threadgroup float pd[8];\n"
-"    const uint H = p.H; const uint o = (gid / 256u) * H;\n"
+"    const uint H = p.H; const uint g = gid / 256u; const uint o = g * H; const uint wo = (g % p.hc) * H;\n"
+"    device const float *value_t = value + (g / p.hc) * H;\n"
 "    float a = 0.0f, b = 0.0f;\n"
 "    for (uint i = tid; i < H; i += 256u) { a = fma(key[o + i], key[o + i], a); b = fma(res[o + i], res[o + i], b); }\n"
 "    a = simd_sum(a); b = simd_sum(b); if (simd_lane == 0) { pa[simd_id] = a; pb[simd_id] = b; } threadgroup_barrier(mem_flags::mem_threadgroup);\n"
 "    float ta = 0.0f, tb = 0.0f; for (uint k = 0; k < 8u; ++k) { ta += pa[k]; tb += pb[k]; }\n"
 "    const float ik = rsqrt(ta / float(H) + p.eps); const float iq = rsqrt(tb / float(H) + p.eps);\n"
 "    float d = 0.0f;\n"
-"    for (uint i = tid; i < H; i += 256u) d = fma(key[o + i] * ik * nk[o + i], res[o + i] * iq * nq[o + i], d);\n"
+"    for (uint i = tid; i < H; i += 256u) d = fma(key[o + i] * ik * nk[wo + i], res[o + i] * iq * nq[wo + i], d);\n"
 "    d = simd_sum(d); if (simd_lane == 0) pc[simd_id] = d; threadgroup_barrier(mem_flags::mem_threadgroup);\n"
 "    float dot_ = 0.0f; for (uint k = 0; k < 8u; ++k) dot_ += pc[k];\n"
 "    dot_ = dot_ / sqrt(float(H));\n"
 "    const float mag = sqrt(max(fabs(dot_), 1e-6f));\n"
-"    const float g = q4_sigmoid(dot_ > 0.0f ? mag : (dot_ < 0.0f ? -mag : 0.0f));\n"
+"    const float gv = q4_sigmoid(dot_ > 0.0f ? mag : (dot_ < 0.0f ? -mag : 0.0f));\n"
 "    float e = 0.0f;\n"
-"    for (uint i = tid; i < H; i += 256u) { const float v = value[i] * g; gated[o + i] = v; e = fma(v, v, e); }\n"
+"    for (uint i = tid; i < H; i += 256u) { const float v = value_t[i] * gv; gated[o + i] = v; e = fma(v, v, e); }\n"
 "    e = simd_sum(e); if (simd_lane == 0) pd[simd_id] = e; threadgroup_barrier(mem_flags::mem_threadgroup);\n"
 "    float te = 0.0f; for (uint k = 0; k < 8u; ++k) te += pd[k];\n"
 "    const float ig = rsqrt(te / float(H) + p.eps);\n"
-"    for (uint i = tid; i < H; i += 256u) normed[o + i] = gated[o + i] * ig * nc[o + i];\n"
+"    for (uint i = tid; i < H; i += 256u) normed[o + i] = gated[o + i] * ig * nc[wo + i];\n"
 "}\n"
-/* depthwise causal convolution dilated by the n-gram size over a ring of the last (K - 1) * ngram inputs:
- * res += gated + silu(w[K - 1] * x + sum_k w[k] * ring[slot[k]]); the ring slot of the oldest input takes x */
-"kernel void q4_ple_conv(device float *res [[buffer(0)]], device const float *gated [[buffer(1)]], device const float *normed [[buffer(2)]], device float *ring [[buffer(3)]],\n"
-"    device const float *w [[buffer(4)]], constant q4_ple_p &p [[buffer(5)]], uint c [[thread_position_in_grid]]) {\n"
-"    const uint W = p.H * p.hc; device const float *wc = w + c * p.K;\n"
-"    float acc = wc[p.K - 1u] * normed[c];\n"
-"    for (uint k = 0; k + 1u < p.K; ++k) acc += wc[k] * ring[p.slot[k] * W + c];\n"
-"    res[c] += gated[c] + q4_silu(acc);\n"
-"    ring[p.pos * W + c] = normed[c];\n"
+/* depthwise causal convolution dilated by the n-gram size over the last (K - 1) * ngram inputs, one thread per (token,
+ * channel): res += gated + silu(w[K - 1] * x + sum_k w[k] * x[-(K - 1 - k) * dil]); an input before the chunk comes
+ * from the ring (token t's slot is (pos + t) % hist) */
+"kernel void q4_ple_conv(device float *res [[buffer(0)]], device const float *gated [[buffer(1)]], device const float *normed [[buffer(2)]], device const float *ring [[buffer(3)]],\n"
+"    device const float *w [[buffer(4)]], constant q4_ple_p &p [[buffer(5)]], uint gid [[thread_position_in_grid]]) {\n"
+"    const uint W = p.H * p.hc; const uint t = gid / W; const uint c = gid - t * W; device const float *wc = w + c * p.K;\n"
+"    float acc = wc[p.K - 1u] * normed[gid];\n"
+"    for (uint k = 0; k + 1u < p.K; ++k) {\n"
+"        const uint lag = (p.K - 1u - k) * p.dil;\n"
+"        acc += wc[k] * (t >= lag ? normed[gid - lag * W] : ring[((p.pos + t + p.hist - lag) % p.hist) * W + c]);\n"
+"    }\n"
+"    res[gid] += gated[gid] + q4_silu(acc);\n"
+"}\n"
+/* after the convolution: the chunk's last min(ntok, hist) inputs into their ring slots */
+"kernel void q4_ple_ring(device float *ring [[buffer(0)]], device const float *normed [[buffer(1)]], constant q4_ple_p &p [[buffer(2)]], uint gid [[thread_position_in_grid]]) {\n"
+"    const uint W = p.H * p.hc; const uint t = p.ntok - min(p.ntok, p.hist) + gid / W; const uint c = gid % W;\n"
+"    ring[((p.pos + t) % p.hist) * W + c] = normed[t * W + c];\n"
 "}\n";
 
-typedef struct { uint32_t n, groups, xs, ys, ws, mode; float eps; } q4_rms_p;
-typedef struct { uint32_t S, nk, nv, d_conv; float eps, scale; } q4_dn_p;
-typedef struct { uint32_t D, nq, nkv, n_rot, kvw, n_cells, max_cells, idx_heads, idx_dim, kpool, n_vis; float eps, scale, idx_scale; } q4_at_p;
-typedef struct { uint32_t H, hc, K, pos; uint32_t slot[8]; float eps; } q4_ple_p;
+typedef struct { uint32_t n, groups, xs, ys, ws, mode; float eps; uint32_t per, rs; } q4_rms_p;
+typedef struct { uint32_t S, nk, nv, d_conv; float eps, scale; uint32_t ntok; } q4_dn_p;
+typedef struct { uint32_t D, nq, nkv, n_rot, kvw, n_cells, max_cells, idx_heads, idx_dim, kpool, n_vis; float eps, scale, idx_scale; uint32_t pos0; } q4_at_p;
+typedef struct { uint32_t H, hc, K, pos, dil, hist, ntok; float eps; } q4_ple_p;
 
 typedef struct {
     mweight hc_di[2], hc_up[2];
@@ -241,20 +284,22 @@ typedef struct {
 @public
     rl_metal_engine *eng;   /* the engine's device, queue and row kernels (only those fields are set) */
     id<MTLComputePipelineState> p_rms, p_hc_lo, p_hc_mix, p_hc_write, p_dn_conv, p_dn_state, p_dn_tail, p_idx_pool, p_idx_qprep,
-        p_idx_score, p_attn_prep, p_attn_score, p_attn_soft, p_attn_out, p_sh_act, p_ple_gate, p_ple_conv;
+        p_idx_score, p_attn_prep, p_attn_score, p_attn_soft, p_attn_out, p_sh_act, p_ple_gate, p_ple_conv, p_ple_ring;
+    id<MTLComputePipelineState> p_rowsb[7];   /* stage 4: the prefill's batched row kernels, in the order q4m_mm picks them */
     NSMutableArray *keep;
     q4m_layer *layers;
     mweight output, out_hc_di, out_hc_up;
     id<MTLBuffer> out_hc_norm;
-    id<MTLBuffer> res, xn, lo, inject, gate, mixed, branch, final, logits;
+    /* scratch of up to scratch_tokens tokens (q4m_scratch; one token for decode, a chunk for prefill) */
+    id<MTLBuffer> res, xn, lo, act, inject, gate, mixed, branch, final, logits;
     id<MTLBuffer> qkvz, ba, cs, core;
-    id<MTLBuffer> qfull, kraw, query, gated, qi, idx_mean, blk_score, cells, att_sc, rope;
+    id<MTLBuffer> qfull, kraw, query, gated, qi, idx_mean, blk_score, cells, ncells, att_sc, rope, pool_rope;
     id<MTLBuffer> router_logits, shg, shu, shact, sh_out, scalar, routed;
     id<MTLBuffer> emb, ple_keyb, ple_valueb, ple_gated, ple_normed, ple_ring;
     rl_expert_map map;
     int have_map;
     rl_native_metal_runtime *experts;
-    uint32_t max_cells, ple_hist, ple_pos, position;
+    uint32_t max_cells, ple_hist, ple_pos, position, scratch_tokens;
     int32_t prev[RL_QWEN4_MAX_NGRAM];
     rl_qwen4_metal_stats stats;
 }
@@ -319,6 +364,31 @@ static int q4m_wrap(Q4Metal *g, const rl_gguf_model *gm, const q4_mat *w, mweigh
     return 1;
 }
 
+/* The per-token scratch for B tokens (grown, never shrunk; none of it carries state from one call to the next). */
+static int q4m_scratch(Q4Metal *g, const rl_qwen4_info *in, uint32_t B, char *error, size_t cap) {
+    if (B <= g->scratch_tokens) return 1;
+    const size_t H = in->hidden, W = (size_t)in->hc * H, S = in->d_state, D = in->head_dim, kvw = (size_t)in->n_head_kv * D;
+    const size_t value_dim = S * in->n_v_heads, channels = 2u * S * in->n_k_heads + value_dim, FM = in->ffn_shexp;
+    const size_t nb = B / in->kpool + 1u;   /* blocks a chunk of B tokens can finish */
+    struct { __strong id<MTLBuffer> *slot; size_t floats; } bufs[] = {
+        {&g->res, B * W}, {&g->xn, B * W}, {&g->lo, B * ((size_t)in->hc_rank + in->hc)}, {&g->act, B * (size_t)in->hc_rank}, {&g->inject, B * (size_t)in->hc},
+        {&g->gate, B * W}, {&g->mixed, B * H}, {&g->branch, B * H}, {&g->final, H}, {&g->logits, in->vocab},
+        {&g->qkvz, B * (channels + value_dim)}, {&g->ba, B * 2u * in->n_v_heads}, {&g->cs, B * channels}, {&g->core, B * value_dim},
+        {&g->qfull, B * in->n_head * 2u * D}, {&g->kraw, B * kvw}, {&g->query, B * in->n_head * D}, {&g->gated, B * in->n_head * D},
+        {&g->qi, B * in->idx_heads * in->idx_dim}, {&g->idx_mean, nb * in->idx_dim}, {&g->blk_score, B * ((size_t)in->context / in->kpool + 1u)},
+        {&g->cells, B * g->max_cells}, {&g->ncells, B}, {&g->att_sc, B * in->n_head * g->max_cells}, {&g->rope, B * in->rope_dims},
+        {&g->pool_rope, nb * in->rope_dims}, {&g->router_logits, B * in->n_expert}, {&g->shg, B * FM}, {&g->shu, B * FM}, {&g->shact, B * FM},
+        {&g->sh_out, B * H}, {&g->scalar, B}, {&g->routed, B * H},
+        {&g->emb, B * H}, {&g->ple_keyb, B * W}, {&g->ple_valueb, B * H}, {&g->ple_gated, B * W}, {&g->ple_normed, B * W},
+    };
+    for (size_t i = 0; i < sizeof(bufs) / sizeof(bufs[0]); ++i) {
+        *bufs[i].slot = [g->eng->dev newBufferWithLength:(bufs[i].floats ? bufs[i].floats : 4u) * sizeof(float) options:MTLResourceStorageModeShared];
+        if (!*bufs[i].slot) { g->scratch_tokens = 0; snprintf(error, cap, "Qwen4 Metal scratch allocation failed (%u tokens)", B); return 0; }
+    }
+    g->scratch_tokens = B;
+    return 1;
+}
+
 static void q4m_free_engine(rl_metal_engine *e) {
     if (!e) return;
     e->p_rows_f32 = e->p_rows_q8 = e->p_rows_q4k = e->p_rows_q5k = e->p_rows_q6k = e->p_rows_iq2xxs = e->p_rows_iq3 = nil;
@@ -375,7 +445,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
     @autoreleasepool {
         Q4Metal *g = [Q4Metal new];
         NSError *le = nil;
-        id<MTLLibrary> lib = nil;
+        id<MTLLibrary> lib = nil, pf_lib = nil;
         m->metal = (__bridge_retained void *)g;
         g->keep = [NSMutableArray array];
         rl_metal_engine *e = (rl_metal_engine *)calloc(1, sizeof(*e));
@@ -388,7 +458,8 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
         e->queue = [e->dev newCommandQueue];
         e->lib = rl_metal_engine_library(e->dev, &le);
         lib = e->lib ? [e->dev newLibraryWithSource:kQwen4Source options:nil error:&le] : nil;
-        if (!e->queue || !e->lib || !lib) { snprintf(error, cap, "Metal library compile failed: %s", le.localizedDescription.UTF8String ?: "unknown"); goto fail; }
+        pf_lib = lib ? rl_metal_prefill_library(e->dev, &le) : nil;
+        if (!e->queue || !e->lib || !lib || !pf_lib) { snprintf(error, cap, "Metal library compile failed: %s", le.localizedDescription.UTF8String ?: "unknown"); goto fail; }
         {
             struct { __strong id<MTLComputePipelineState> *slot; id<MTLLibrary> lib; NSString *name; } pipes[] = {
                 {&e->p_rows_f32, e->lib, @"rl_rows_f32"}, {&e->p_rows_q8, e->lib, @"rl_rows_q8"}, {&e->p_rows_q4k, e->lib, @"rl_rows_q4k"},
@@ -400,6 +471,10 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                 {&g->p_idx_pool, lib, @"q4_idx_pool"}, {&g->p_idx_qprep, lib, @"q4_idx_qprep"}, {&g->p_idx_score, lib, @"q4_idx_score"},
                 {&g->p_attn_prep, lib, @"q4_attn_prep"}, {&g->p_attn_score, lib, @"q4_attn_score"}, {&g->p_attn_soft, lib, @"q4_attn_soft"},
                 {&g->p_attn_out, lib, @"q4_attn_out"}, {&g->p_sh_act, lib, @"q4_sh_act"}, {&g->p_ple_gate, lib, @"q4_ple_gate"}, {&g->p_ple_conv, lib, @"q4_ple_conv"},
+                {&g->p_ple_ring, lib, @"q4_ple_ring"},
+                {&g->p_rowsb[0], pf_lib, @"rl_rowsb_f32"}, {&g->p_rowsb[1], pf_lib, @"rl_rowsb_q8"}, {&g->p_rowsb[2], pf_lib, @"rl_rowsb_q4k"},
+                {&g->p_rowsb[3], pf_lib, @"rl_rowsb_q5k"}, {&g->p_rowsb[4], pf_lib, @"rl_rowsb_q6k"}, {&g->p_rowsb[5], pf_lib, @"rl_rowsb_iq2xxs"},
+                {&g->p_rowsb[6], pf_lib, @"rl_rowsb_iq3"},
             };
             for (size_t i = 0; i < sizeof(pipes) / sizeof(pipes[0]); ++i) {
                 *pipes[i].slot = make_pipe(e->dev, pipes[i].lib, pipes[i].name, error, cap);
@@ -460,23 +535,11 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
         }
 #undef Q4M_WRAP
 #undef Q4M_FLOATS
-        /* scratch */
+        /* scratch of one token; a prefill chunk grows it (q4m_scratch) */
         g->max_cells = in->idx_top_k + in->kpool;
         g->ple_hist = (in->ple_conv_kernel - 1u) * in->ple_ngram;
-        const uint32_t FM = in->ffn_shexp;
-        struct { __strong id<MTLBuffer> *slot; size_t floats; } bufs[] = {
-            {&g->res, W}, {&g->xn, W}, {&g->lo, in->hc_rank + hc}, {&g->inject, hc}, {&g->gate, W}, {&g->mixed, H}, {&g->branch, H}, {&g->final, H},
-            {&g->logits, in->vocab}, {&g->qkvz, channels + value_dim}, {&g->ba, 2u * in->n_v_heads}, {&g->cs, channels}, {&g->core, value_dim},
-            {&g->qfull, (size_t)in->n_head * 2u * D}, {&g->kraw, kvw}, {&g->query, (size_t)in->n_head * D}, {&g->gated, (size_t)in->n_head * D},
-            {&g->qi, (size_t)in->idx_heads * in->idx_dim}, {&g->idx_mean, in->idx_dim}, {&g->blk_score, (size_t)in->context / in->kpool + 1u},
-            {&g->cells, g->max_cells}, {&g->att_sc, (size_t)in->n_head * g->max_cells}, {&g->rope, 2u * (size_t)in->rope_dims},
-            {&g->router_logits, in->n_expert}, {&g->shg, FM}, {&g->shu, FM}, {&g->shact, FM}, {&g->sh_out, H}, {&g->scalar, 4u}, {&g->routed, H},
-            {&g->emb, H}, {&g->ple_keyb, W}, {&g->ple_valueb, H}, {&g->ple_gated, W}, {&g->ple_normed, W}, {&g->ple_ring, (size_t)g->ple_hist * W},
-        };
-        for (size_t i = 0; i < sizeof(bufs) / sizeof(bufs[0]); ++i) {
-            *bufs[i].slot = q4m_buf(g, bufs[i].floats * sizeof(float));
-            if (!*bufs[i].slot) { snprintf(error, cap, "Qwen4 Metal scratch allocation failed"); goto fail; }
-        }
+        g->ple_ring = q4m_buf(g, (size_t)g->ple_hist * W * sizeof(float));
+        if (!g->ple_ring || !q4m_scratch(g, in, 1u, error, cap)) goto fail;
         /* routed experts: the expert cache of the Qwen3-Next engine, on this file's expert map */
         if (!rl_native_build_expert_map(m->gguf.path, in->n_expert, &g->map, error, cap)) goto fail;
         g->have_map = 1;
@@ -498,7 +561,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
     }
 }
 
-/* ---- encoders ---- */
+/* ---- encoders: each over the ntok tokens of a chunk (a decode step is one token) ---- */
 
 static void q4m_1d(id<MTLComputeCommandEncoder> enc, id<MTLComputePipelineState> p, NSUInteger n) {
     const NSUInteger tg = MIN((NSUInteger)256u, p.maxTotalThreadsPerThreadgroup);
@@ -535,133 +598,163 @@ static void q4m_rows(Q4Metal *g, id<MTLComputeCommandEncoder> enc, const mweight
     [enc dispatchThreads:MTLSizeMake(threads, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
 }
 
-static void q4m_rms(Q4Metal *g, id<MTLComputeCommandEncoder> enc, id<MTLBuffer> x, id<MTLBuffer> w, id<MTLBuffer> y, q4_rms_p p) {
+/* out[t][r] = W[r] . x[t] for t < ntok, one dispatch: the batched row kernels of the Qwen3-Next prefill (rl_rowsb_*,
+ * enc_rowsb of redmetal_engine_prefill.m), which decode each weight block once for eight tokens. One token takes the
+ * decode kernels above. */
+static void q4m_mm(Q4Metal *g, id<MTLComputeCommandEncoder> enc, const mweight *w, id<MTLBuffer> x, NSUInteger xoff, id<MTLBuffer> out, NSUInteger ooff, uint32_t ntok) {
+    if (ntok == 1u) { q4m_rows(g, enc, w, x, xoff, out, ooff); return; }
+    const int k = w->type == 0u ? 0 : w->type == 8u ? 1 : w->type == 12u ? 2 : w->type == 13u ? 3 : w->type == 14u ? 4 : w->type == 16u ? 5 : 6;
+    const uint32_t lanes = lanes_for(w->type, w->cols);
+    [enc setComputePipelineState:g->p_rowsb[k]];
+    [enc setBuffer:w->buf offset:w->off atIndex:0];
+    [enc setBytes:&w->cols length:sizeof(w->cols) atIndex:1];
+    [enc setBuffer:x offset:xoff atIndex:2];
+    [enc setBuffer:out offset:ooff atIndex:3];
+    [enc setBytes:&w->rows length:sizeof(w->rows) atIndex:4];
+    [enc setBytes:&lanes length:sizeof(lanes) atIndex:5];
+    [enc setBytes:&ntok length:sizeof(ntok) atIndex:6];
+    if (w->type == 16u) [enc setBuffer:g->eng->grid offset:0 atIndex:7];
+    if (rl_iq3_supported(w->type)) [enc setBytes:&w->type length:sizeof(w->type) atIndex:8];
+    const NSUInteger threads = (((NSUInteger)w->rows * lanes) + 31u) & ~(NSUInteger)31u;
+    [enc dispatchThreads:MTLSizeMake(threads, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+}
+
+static void q4m_rms(Q4Metal *g, id<MTLComputeCommandEncoder> enc, id<MTLBuffer> x, NSUInteger xoff, id<MTLBuffer> w, id<MTLBuffer> y, q4_rms_p p) {
     [enc setComputePipelineState:g->p_rms];
-    [enc setBuffer:x offset:0 atIndex:0]; [enc setBuffer:w offset:0 atIndex:1]; [enc setBuffer:y offset:0 atIndex:2];
+    [enc setBuffer:x offset:xoff atIndex:0]; [enc setBuffer:w offset:0 atIndex:1]; [enc setBuffer:y offset:0 atIndex:2];
     [enc setBytes:&p length:sizeof(p) atIndex:3];
     [enc dispatchThreads:MTLSizeMake((NSUInteger)p.groups * 256u, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
 }
 
-/* read of the streams: mixed [hidden]; the write weights go to g->inject when the matrix carries them */
-static void q4m_hc_read(Q4Metal *g, id<MTLComputeCommandEncoder> enc, const rl_qwen4_info *in, id<MTLBuffer> gamma, const mweight *di, const mweight *up, id<MTLBuffer> mixed) {
+/* read of the streams of ntok tokens (g->res from byte offset roff): mixed [ntok][hidden]; the write weights go to
+ * g->inject when the matrix carries them */
+static void q4m_hc_read(Q4Metal *g, id<MTLComputeCommandEncoder> enc, const rl_qwen4_info *in, id<MTLBuffer> gamma, const mweight *di, const mweight *up,
+                        id<MTLBuffer> mixed, NSUInteger roff, uint32_t ntok) {
     const uint32_t H = in->hidden, hc = in->hc, rank = in->hc_rank;
-    q4m_rms(g, enc, g->res, gamma, g->xn, (q4_rms_p){ H, hc, H, H, H, 0u, in->rms_eps });
-    q4m_rows(g, enc, di, g->xn, 0, g->lo, 0);
+    q4m_rms(g, enc, g->res, roff, gamma, g->xn, (q4_rms_p){ H, ntok * hc, H, H, H, 0u, in->rms_eps, hc, hc * H });
+    q4m_mm(g, enc, di, g->xn, 0, g->lo, 0, ntok);
     [enc setBuffer:g->lo offset:0 atIndex:0]; [enc setBuffer:g->inject offset:0 atIndex:1];
-    [enc setBytes:&rank length:4 atIndex:2]; [enc setBytes:&hc length:4 atIndex:3];
-    q4m_1d(enc, g->p_hc_lo, di->rows);
-    q4m_rows(g, enc, up, g->lo, 0, g->gate, 0);
+    [enc setBytes:&rank length:4 atIndex:2]; [enc setBytes:&hc length:4 atIndex:3]; [enc setBuffer:g->act offset:0 atIndex:4];
+    q4m_1d(enc, g->p_hc_lo, (NSUInteger)di->rows * ntok);
+    q4m_mm(g, enc, up, g->act, 0, g->gate, 0, ntok);
     [enc setBuffer:g->xn offset:0 atIndex:0]; [enc setBuffer:g->gate offset:0 atIndex:1]; [enc setBuffer:mixed offset:0 atIndex:2];
     [enc setBytes:&H length:4 atIndex:3]; [enc setBytes:&hc length:4 atIndex:4];
-    q4m_1d(enc, g->p_hc_mix, H);
+    q4m_1d(enc, g->p_hc_mix, (NSUInteger)H * ntok);
 }
 
-static void q4m_hc_write(Q4Metal *g, id<MTLComputeCommandEncoder> enc, const rl_qwen4_info *in, id<MTLBuffer> a, id<MTLBuffer> b) {
-    const uint32_t H = in->hidden, use_b = b ? 1u : 0u;
+static void q4m_hc_write(Q4Metal *g, id<MTLComputeCommandEncoder> enc, const rl_qwen4_info *in, id<MTLBuffer> a, id<MTLBuffer> b, uint32_t ntok) {
+    const uint32_t H = in->hidden, hc = in->hc, use_b = b ? 1u : 0u;
     [enc setBuffer:g->res offset:0 atIndex:0]; [enc setBuffer:g->inject offset:0 atIndex:1]; [enc setBuffer:a offset:0 atIndex:2];
     [enc setBuffer:b ? b : a offset:0 atIndex:3]; [enc setBuffer:g->scalar offset:0 atIndex:4];
-    [enc setBytes:&H length:4 atIndex:5]; [enc setBytes:&use_b length:4 atIndex:6];
-    q4m_1d(enc, g->p_hc_write, (NSUInteger)H * in->hc);
+    [enc setBytes:&H length:4 atIndex:5]; [enc setBytes:&use_b length:4 atIndex:6]; [enc setBytes:&hc length:4 atIndex:7];
+    q4m_1d(enc, g->p_hc_write, (NSUInteger)H * hc * ntok);
 }
 
-static void q4m_deltanet(Q4Metal *g, id<MTLComputeCommandEncoder> enc, const rl_qwen4_info *in, const q4m_layer *t) {
+static void q4m_deltanet(Q4Metal *g, id<MTLComputeCommandEncoder> enc, const rl_qwen4_info *in, const q4m_layer *t, uint32_t ntok) {
     const uint32_t S = in->d_state, nk = in->n_k_heads, nv = in->n_v_heads, key_dim = S * nk, value_dim = S * nv, channels = 2u * key_dim + value_dim;
-    const q4_dn_p p = { S, nk, nv, in->d_conv, in->rms_eps, 1.0f / sqrtf((float)S) };
-    q4m_rows(g, enc, &t->qkvz, g->mixed, 0, g->qkvz, 0);
-    q4m_rows(g, enc, &t->ba, g->mixed, 0, g->ba, 0);
+    const q4_dn_p p = { S, nk, nv, in->d_conv, in->rms_eps, 1.0f / sqrtf((float)S), ntok };
+    q4m_mm(g, enc, &t->qkvz, g->mixed, 0, g->qkvz, 0, ntok);
+    q4m_mm(g, enc, &t->ba, g->mixed, 0, g->ba, 0, ntok);
     [enc setBuffer:g->qkvz offset:0 atIndex:0]; [enc setBuffer:t->conv offset:0 atIndex:1]; [enc setBuffer:t->conv_state offset:0 atIndex:2];
     [enc setBuffer:g->cs offset:0 atIndex:3]; [enc setBytes:&p length:sizeof(p) atIndex:4];
-    q4m_1d(enc, g->p_dn_conv, channels);
-    q4m_rms(g, enc, g->cs, g->cs, g->cs, (q4_rms_p){ S, 2u * nk, S, S, 0u, 1u, in->rms_eps });   /* q and k per key head */
+    q4m_1d(enc, g->p_dn_conv, channels);   /* each channel steps through the chunk */
+    q4m_rms(g, enc, g->cs, 0, g->cs, g->cs, (q4_rms_p){ S, ntok * 2u * nk, S, S, 0u, 1u, in->rms_eps, 2u * nk, channels });   /* q and k per key head */
     [enc setBuffer:g->cs offset:0 atIndex:0]; [enc setBuffer:g->ba offset:0 atIndex:1]; [enc setBuffer:t->dt offset:0 atIndex:2];
     [enc setBuffer:t->a offset:0 atIndex:3]; [enc setBuffer:t->rec_state offset:0 atIndex:4]; [enc setBuffer:g->core offset:0 atIndex:5];
     [enc setBytes:&p length:sizeof(p) atIndex:6];
+    /* ponytail: one thread per state row steps through the chunk (the decode kernel's loop); a simdgroup per row as in
+     * Qwen3-Next's dn_state_seq_sg, with the h % n_k pairing, if the recurrence shows in a prefill profile */
     q4m_1d(enc, g->p_dn_state, (NSUInteger)nv * S);
     [enc setBuffer:g->core offset:0 atIndex:0]; [enc setBuffer:t->ssm_norm offset:0 atIndex:1];
     [enc setBuffer:g->qkvz offset:(NSUInteger)channels * 4u atIndex:2]; [enc setBytes:&p length:sizeof(p) atIndex:3];
-    q4m_1d(enc, g->p_dn_tail, nv);
-    q4m_rows(g, enc, &t->ssm_out, g->core, 0, g->branch, 0);
+    q4m_1d(enc, g->p_dn_tail, (NSUInteger)nv * ntok);
+    q4m_mm(g, enc, &t->ssm_out, g->core, 0, g->branch, 0, ntok);
 }
 
-static q4_at_p q4m_at_params(Q4Metal *g, const rl_qwen4_info *in, uint32_t n_cells, uint32_t n_vis) {
+static q4_at_p q4m_at_params(Q4Metal *g, const rl_qwen4_info *in, uint32_t n_cells, uint32_t n_vis, uint32_t pos0) {
     const q4_at_p p = { in->head_dim, in->n_head, in->n_head_kv, in->rope_dims, in->n_head_kv * in->head_dim, n_cells, g->max_cells,
                         in->idx_heads, in->idx_dim, in->kpool, n_vis, in->rms_eps, (float)(1.0 / sqrt((double)in->head_dim)),
-                        (float)(1.0 / sqrt((double)in->idx_dim)) };
+                        (float)(1.0 / sqrt((double)in->idx_dim)), pos0 };
     return p;
 }
 
-/* the indexer's key of this position, the pooled key when the position finishes a block and, with `score`, the
- * score of every finished block (read by the CPU, which chooses the blocks) */
-static void q4m_indexer(Q4Metal *g, id<MTLComputeCommandEncoder> enc, const rl_qwen4_info *in, const q4m_layer *t, int score) {
-    const uint32_t Dx = in->idx_dim, kpool = in->kpool, pos = g->position, n_vis = (pos + 1u) / kpool;
-    const q4_at_p p = q4m_at_params(g, in, 0u, n_vis);
-    q4m_rows(g, enc, &t->idx_k, g->mixed, 0, t->idx_raw, (NSUInteger)pos * Dx * 4u);
-    if ((pos + 1u) % kpool == 0u) {
-        [enc setBuffer:t->idx_raw offset:(NSUInteger)(pos + 1u - kpool) * Dx * 4u atIndex:0]; [enc setBuffer:t->idx_k_norm offset:0 atIndex:1];
-        [enc setBuffer:g->rope offset:(NSUInteger)in->rope_dims * 4u atIndex:2];   /* the block's first position */
-        [enc setBuffer:t->idx_pool offset:(NSUInteger)(pos / kpool) * Dx * 4u atIndex:3]; [enc setBuffer:g->idx_mean offset:0 atIndex:4];
+/* the indexer's keys of the chunk (positions p0 ...), the pooled keys of the blocks it finishes and, with `score`, the
+ * score of every block finished at each token's position (read by the CPU, which chooses the blocks) */
+static void q4m_indexer(Q4Metal *g, id<MTLComputeCommandEncoder> enc, const rl_qwen4_info *in, const q4m_layer *t, uint32_t p0, uint32_t ntok, int score) {
+    const uint32_t Dx = in->idx_dim, kpool = in->kpool, nf0 = p0 / kpool, nf1 = (p0 + ntok) / kpool;
+    const q4_at_p p = q4m_at_params(g, in, 0u, nf1, p0);
+    q4m_mm(g, enc, &t->idx_k, g->mixed, 0, t->idx_raw, (NSUInteger)p0 * Dx * 4u, ntok);
+    if (nf1 > nf0) {
+        [enc setBuffer:t->idx_raw offset:(NSUInteger)nf0 * kpool * Dx * 4u atIndex:0]; [enc setBuffer:t->idx_k_norm offset:0 atIndex:1];
+        [enc setBuffer:g->pool_rope offset:0 atIndex:2];   /* each block's first position */
+        [enc setBuffer:t->idx_pool offset:(NSUInteger)nf0 * Dx * 4u atIndex:3]; [enc setBuffer:g->idx_mean offset:0 atIndex:4];
         [enc setBytes:&p length:sizeof(p) atIndex:5];
-        q4m_1d(enc, g->p_idx_pool, 1u);
+        q4m_1d(enc, g->p_idx_pool, nf1 - nf0);
     }
     if (!score) return;
-    q4m_rows(g, enc, &t->idx_q, g->mixed, 0, g->qi, 0);
+    q4m_mm(g, enc, &t->idx_q, g->mixed, 0, g->qi, 0, ntok);
     [enc setBuffer:g->qi offset:0 atIndex:0]; [enc setBuffer:t->idx_q_norm offset:0 atIndex:1]; [enc setBuffer:g->rope offset:0 atIndex:2];
     [enc setBytes:&p length:sizeof(p) atIndex:3];
-    q4m_1d(enc, g->p_idx_qprep, in->idx_heads);
+    q4m_1d(enc, g->p_idx_qprep, (NSUInteger)in->idx_heads * ntok);
     [enc setBuffer:g->qi offset:0 atIndex:0]; [enc setBuffer:t->idx_pool offset:0 atIndex:1]; [enc setBuffer:g->blk_score offset:0 atIndex:2];
     [enc setBytes:&p length:sizeof(p) atIndex:3];
-    q4m_1d(enc, g->p_idx_score, n_vis);
+    q4m_1d(enc, g->p_idx_score, (NSUInteger)nf1 * ntok);
 }
 
-/* attention over the n_cells positions listed in g->cells (written by the CPU before this is committed) */
-static void q4m_attention(Q4Metal *g, id<MTLComputeCommandEncoder> enc, const rl_qwen4_info *in, const q4m_layer *t, uint32_t n_cells) {
-    const uint32_t D = in->head_dim, nq = in->n_head, nkv = in->n_head_kv, kvw = nkv * D, pos = g->position;
-    const q4_at_p p = q4m_at_params(g, in, n_cells, 0u);
-    const NSUInteger at = (NSUInteger)pos * kvw * 4u;
-    q4m_rows(g, enc, &t->q, g->mixed, 0, g->qfull, 0);
-    q4m_rows(g, enc, &t->k, g->mixed, 0, g->kraw, 0);
-    q4m_rows(g, enc, &t->v, g->mixed, 0, t->vcache, at);
+/* attention of each token over the positions listed in its row of g->cells (g->ncells of them, written by the CPU
+ * before this is committed); n_cells: the score threads per (token, head), the count itself for one token */
+static void q4m_attention(Q4Metal *g, id<MTLComputeCommandEncoder> enc, const rl_qwen4_info *in, const q4m_layer *t, uint32_t p0, uint32_t n_cells, uint32_t ntok) {
+    const uint32_t D = in->head_dim, nq = in->n_head, nkv = in->n_head_kv, kvw = nkv * D;
+    const q4_at_p p = q4m_at_params(g, in, n_cells, 0u, p0);
+    const NSUInteger at = (NSUInteger)p0 * kvw * 4u;
+    q4m_mm(g, enc, &t->q, g->mixed, 0, g->qfull, 0, ntok);
+    q4m_mm(g, enc, &t->k, g->mixed, 0, g->kraw, 0, ntok);
+    q4m_mm(g, enc, &t->v, g->mixed, 0, t->vcache, at, ntok);
     [enc setBuffer:g->qfull offset:0 atIndex:0]; [enc setBuffer:g->kraw offset:0 atIndex:1]; [enc setBuffer:t->q_norm offset:0 atIndex:2];
     [enc setBuffer:t->k_norm offset:0 atIndex:3]; [enc setBuffer:g->rope offset:0 atIndex:4]; [enc setBuffer:g->query offset:0 atIndex:5];
     [enc setBuffer:t->kcache offset:at atIndex:6]; [enc setBytes:&p length:sizeof(p) atIndex:7];
-    q4m_1d(enc, g->p_attn_prep, nq + nkv);
+    q4m_1d(enc, g->p_attn_prep, (NSUInteger)(nq + nkv) * ntok);
+    /* ponytail: naive kernels over each token's kept positions (a thread per score, one per output value); the tiled
+     * kernels of Qwen3-Next's prefill (attn_fa_b2) over gathered cells if attention shows in a prefill profile */
     [enc setBuffer:g->query offset:0 atIndex:0]; [enc setBuffer:t->kcache offset:0 atIndex:1]; [enc setBuffer:g->cells offset:0 atIndex:2];
-    [enc setBuffer:g->att_sc offset:0 atIndex:3]; [enc setBytes:&p length:sizeof(p) atIndex:4];
-    q4m_1d(enc, g->p_attn_score, (NSUInteger)nq * n_cells);
-    [enc setBuffer:g->att_sc offset:0 atIndex:0]; [enc setBytes:&p length:sizeof(p) atIndex:1];
-    q4m_1d(enc, g->p_attn_soft, nq);
+    [enc setBuffer:g->att_sc offset:0 atIndex:3]; [enc setBytes:&p length:sizeof(p) atIndex:4]; [enc setBuffer:g->ncells offset:0 atIndex:5];
+    q4m_1d(enc, g->p_attn_score, (NSUInteger)nq * n_cells * ntok);
+    [enc setBuffer:g->att_sc offset:0 atIndex:0]; [enc setBytes:&p length:sizeof(p) atIndex:1]; [enc setBuffer:g->ncells offset:0 atIndex:2];
+    q4m_1d(enc, g->p_attn_soft, (NSUInteger)nq * ntok);
     [enc setBuffer:g->att_sc offset:0 atIndex:0]; [enc setBuffer:t->vcache offset:0 atIndex:1]; [enc setBuffer:g->cells offset:0 atIndex:2];
     [enc setBuffer:g->qfull offset:0 atIndex:3]; [enc setBuffer:g->gated offset:0 atIndex:4]; [enc setBytes:&p length:sizeof(p) atIndex:5];
-    q4m_1d(enc, g->p_attn_out, (NSUInteger)nq * D);
-    q4m_rows(g, enc, &t->o, g->gated, 0, g->branch, 0);
+    [enc setBuffer:g->ncells offset:0 atIndex:6];
+    q4m_1d(enc, g->p_attn_out, (NSUInteger)nq * D * ntok);
+    q4m_mm(g, enc, &t->o, g->gated, 0, g->branch, 0, ntok);
 }
 
 /* router logits and the shared expert of the FFN input g->mixed */
-static void q4m_ffn_pre(Q4Metal *g, id<MTLComputeCommandEncoder> enc, const rl_qwen4_info *in, const q4m_layer *t) {
-    q4m_rows(g, enc, &t->router, g->mixed, 0, g->router_logits, 0);
-    q4m_rows(g, enc, &t->sh_gate, g->mixed, 0, g->shg, 0);
-    q4m_rows(g, enc, &t->sh_up, g->mixed, 0, g->shu, 0);
+static void q4m_ffn_pre(Q4Metal *g, id<MTLComputeCommandEncoder> enc, const rl_qwen4_info *in, const q4m_layer *t, uint32_t ntok) {
+    q4m_mm(g, enc, &t->router, g->mixed, 0, g->router_logits, 0, ntok);
+    q4m_mm(g, enc, &t->sh_gate, g->mixed, 0, g->shg, 0, ntok);
+    q4m_mm(g, enc, &t->sh_up, g->mixed, 0, g->shu, 0, ntok);
     [enc setBuffer:g->shg offset:0 atIndex:0]; [enc setBuffer:g->shu offset:0 atIndex:1]; [enc setBuffer:g->shact offset:0 atIndex:2];
-    q4m_1d(enc, g->p_sh_act, in->ffn_shexp);
-    q4m_rows(g, enc, &t->sh_down, g->shact, 0, g->sh_out, 0);
-    q4m_rows(g, enc, &t->sh_gate_inp, g->mixed, 0, g->scalar, 0);
+    q4m_1d(enc, g->p_sh_act, (NSUInteger)in->ffn_shexp * ntok);
+    q4m_mm(g, enc, &t->sh_down, g->shact, 0, g->sh_out, 0, ntok);
+    q4m_mm(g, enc, &t->sh_gate_inp, g->mixed, 0, g->scalar, 0, ntok);
 }
 
-/* the n-gram embedding added to the streams (g->emb holds the table rows of this token) */
-static void q4m_ple(Q4Metal *g, id<MTLComputeCommandEncoder> enc, const rl_qwen4_info *in, const q4m_layer *t) {
-    const uint32_t H = in->hidden, hc = in->hc, K = in->ple_conv_kernel, dil = in->ple_ngram, hist = g->ple_hist;
-    q4_ple_p p = { H, hc, K, g->ple_pos, {0}, in->rms_eps };
-    for (uint32_t k = 0; k + 1u < K; ++k) p.slot[k] = (g->ple_pos + hist - (K - 1u - k) * dil) % hist;   /* the input (K - 1 - k) * dil steps back */
-    q4m_rows(g, enc, &t->ple_key, g->emb, 0, g->ple_keyb, 0);
-    q4m_rows(g, enc, &t->ple_value, g->emb, 0, g->ple_valueb, 0);
+/* the n-gram embedding added to the streams (g->emb holds the table rows of the chunk's tokens) */
+static void q4m_ple(Q4Metal *g, id<MTLComputeCommandEncoder> enc, const rl_qwen4_info *in, const q4m_layer *t, uint32_t ntok) {
+    const uint32_t H = in->hidden, hc = in->hc, hist = g->ple_hist;
+    const q4_ple_p p = { H, hc, in->ple_conv_kernel, g->ple_pos, in->ple_ngram, hist, ntok, in->rms_eps };
+    q4m_mm(g, enc, &t->ple_key, g->emb, 0, g->ple_keyb, 0, ntok);
+    q4m_mm(g, enc, &t->ple_value, g->emb, 0, g->ple_valueb, 0, ntok);
     [enc setBuffer:g->ple_keyb offset:0 atIndex:0]; [enc setBuffer:g->ple_valueb offset:0 atIndex:1]; [enc setBuffer:g->res offset:0 atIndex:2];
     [enc setBuffer:t->ple_norm_key offset:0 atIndex:3]; [enc setBuffer:t->ple_norm_query offset:0 atIndex:4]; [enc setBuffer:t->ple_norm_conv offset:0 atIndex:5];
     [enc setBuffer:g->ple_gated offset:0 atIndex:6]; [enc setBuffer:g->ple_normed offset:0 atIndex:7]; [enc setBytes:&p length:sizeof(p) atIndex:8];
     [enc setComputePipelineState:g->p_ple_gate];
-    [enc dispatchThreads:MTLSizeMake((NSUInteger)hc * 256u, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    [enc dispatchThreads:MTLSizeMake((NSUInteger)hc * ntok * 256u, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     [enc setBuffer:g->res offset:0 atIndex:0]; [enc setBuffer:g->ple_gated offset:0 atIndex:1]; [enc setBuffer:g->ple_normed offset:0 atIndex:2];
     [enc setBuffer:g->ple_ring offset:0 atIndex:3]; [enc setBuffer:t->ple_conv offset:0 atIndex:4]; [enc setBytes:&p length:sizeof(p) atIndex:5];
-    q4m_1d(enc, g->p_ple_conv, (NSUInteger)H * hc);
+    q4m_1d(enc, g->p_ple_conv, (NSUInteger)H * hc * ntok);
+    [enc setBuffer:g->ple_ring offset:0 atIndex:0]; [enc setBuffer:g->ple_normed offset:0 atIndex:1]; [enc setBytes:&p length:sizeof(p) atIndex:2];
+    q4m_1d(enc, g->p_ple_ring, (NSUInteger)H * hc * MIN(ntok, hist));
 }
 
 static id<MTLComputeCommandEncoder> q4m_encoder(Q4Metal *g, id<MTLCommandBuffer> cb) {
@@ -688,81 +781,112 @@ static void q4m_rope_table(uint32_t n_rot, uint32_t position, float freq_base, f
     for (uint32_t i = 0; i < half; ++i) { cs[i] = cosf(theta); cs[half + i] = sinf(theta); theta *= theta_scale; }
 }
 
-/* ---- one token ---- */
+/* ---- n tokens through the whole stack, layer by layer: a decode step (decode != 0: one token, the decode expert
+ * executor) or a prefill chunk (the (expert, token) pairs of the chunk in batched dispatches) ---- */
 
-int rl_qwen4_metal_step(rl_qwen4 *m, uint32_t token, float *logits, rl_qwen4_trace *trace, char *error, size_t cap) {
+static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *logits, rl_qwen4_trace *traces, int decode, char *error, size_t cap) {
     if (!m || !m->metal) { snprintf(error, cap, "the Qwen4 Metal backend is not open"); return 0; }
     Q4Metal *g = (__bridge Q4Metal *)m->metal;
     const rl_qwen4_info *in = &m->info;
-    const uint32_t H = in->hidden, hc = in->hc, W = hc * H, K = in->top_k, pos = g->position;
-    if (token >= in->vocab) { snprintf(error, cap, "token %u outside the vocabulary", token); return 0; }
-    if (pos >= in->context) { snprintf(error, cap, "context of %u positions is full", in->context); return 0; }
-    const uint32_t n_vis = (pos + 1u) / in->kpool, n_top = in->idx_top_k / in->kpool;
-    const int sparse = n_vis > n_top;   /* more finished blocks than the indexer keeps: the CPU chooses them */
-    float *probs = (float *)malloc((size_t)in->n_expert * sizeof(float));
-    q4_scored *scored = sparse ? (q4_scored *)malloc((size_t)n_vis * sizeof(q4_scored)) : NULL;
+    const uint32_t H = in->hidden, hc = in->hc, W = hc * H, K = in->top_k, E = in->n_expert, R = in->rope_dims, kp = in->kpool, p0 = g->position;
+    if (!tokens || !n) { snprintf(error, cap, "no tokens to feed"); return 0; }
+    for (uint32_t i = 0; i < n; ++i) if (tokens[i] >= in->vocab) { snprintf(error, cap, "token %u outside the vocabulary", tokens[i]); return 0; }
+    if (p0 >= in->context || n > in->context - p0) { snprintf(error, cap, "context of %u positions is full", in->context); return 0; }
+    if ((uint64_t)n * K > 512u * 64u) { snprintf(error, cap, "a chunk of %u tokens is more than the batched expert executor takes (%u)", n, 512u * 64u / K); return 0; }
+    if (!q4m_scratch(g, in, n, error, cap)) return 0;
+    const uint32_t n_top = in->idx_top_k / kp, nf0 = p0 / kp, nf1 = (p0 + n) / kp;
+    const int sparse = nf1 > n_top;   /* the last token has more finished blocks than the indexer keeps: the CPU chooses them */
+    const size_t pairs = (size_t)n * K;
+    int want_layers = 0;
+    for (uint32_t i = 0; traces && i < n; ++i) want_layers |= traces[i].layers != NULL;
+    float *probs = (float *)malloc((size_t)E * sizeof(float)), *wts = (float *)malloc(pairs * sizeof(float));
+    uint32_t *ids = (uint32_t *)malloc(pairs * sizeof(uint32_t));
+    q4_scored *scored = sparse ? (q4_scored *)malloc((size_t)nf1 * sizeof(q4_scored)) : NULL;
     rl_native_topk_plan *plan = (rl_native_topk_plan *)calloc(1, sizeof(*plan));
+    /* the chunk's (expert, token) pairs sorted by expert (prefill only) */
+    uint16_t *umap = decode ? NULL : (uint16_t *)malloc((size_t)E * sizeof(uint16_t));
+    uint32_t *uid = decode ? NULL : (uint32_t *)malloc((size_t)E * sizeof(uint32_t)), *expert_start = decode ? NULL : (uint32_t *)malloc(((size_t)E + 1u) * sizeof(uint32_t));
+    uint32_t *fill = decode ? NULL : (uint32_t *)malloc((size_t)E * sizeof(uint32_t)), *pair_token = decode ? NULL : (uint32_t *)malloc(pairs * sizeof(uint32_t));
+    uint32_t *tok_pair = decode ? NULL : (uint32_t *)malloc(pairs * sizeof(uint32_t));
+    float *zero_w = decode ? NULL : (float *)calloc(E, sizeof(float)), *pair_weight = decode ? NULL : (float *)malloc(pairs * sizeof(float));
     int ok = 0;
-    if (!probs || !plan || (sparse && !scored)) { snprintf(error, cap, "step scratch allocation failed"); goto done; }
+    if (!probs || !wts || !ids || !plan || (sparse && !scored) ||
+        (!decode && (!umap || !uid || !expert_start || !fill || !pair_token || !tok_pair || !zero_w || !pair_weight))) {
+        snprintf(error, cap, "step scratch allocation failed"); goto done;
+    }
+    for (uint32_t u = 0; umap && u < E; ++u) umap[u] = UINT16_MAX;
     @autoreleasepool {
         id<MTLCommandBuffer> pending = nil;   /* the previous layer's experts and residual write */
-        {   /* host inputs of the token: embedding row, n-gram rows, rotation tables, the dense cell list */
-            float *res = (float *)g->res.contents;
-            if (!rl_quant_dequant_row(m->token_embd.type, m->token_embd.data + (size_t)token * m->token_embd.row_bytes, H, NULL, res)) {
-                snprintf(error, cap, "token embedding row unreadable"); goto out;
+        uint32_t *cells = (uint32_t *)g->cells.contents, *ncells = (uint32_t *)g->ncells.contents;
+        {   /* host inputs of every token: embedding row, n-gram rows, rotation tables, the dense cell lists */
+            float *res = (float *)g->res.contents, *emb = (float *)g->emb.contents, *rope = (float *)g->rope.contents;
+            int32_t prev[RL_QWEN4_MAX_NGRAM];
+            memcpy(prev, g->prev, sizeof(prev));
+            for (uint32_t i = 0; i < n; ++i) {
+                const uint32_t pos = p0 + i;
+                float *ri = res + (size_t)i * W;
+                if (!rl_quant_dequant_row(m->token_embd.type, m->token_embd.data + (size_t)tokens[i] * m->token_embd.row_bytes, H, NULL, ri)) {
+                    snprintf(error, cap, "token embedding row unreadable"); goto out;
+                }
+                if (traces && traces[i].embed) memcpy(traces[i].embed, ri, (size_t)H * sizeof(float));
+                for (uint32_t s = 1; s < hc; ++s) memcpy(ri + (size_t)s * H, ri, (size_t)H * sizeof(float));
+                if (in->ple_heads) {
+                    uint64_t rows[RL_QWEN4_MAX_PLE_HEADS];
+                    rl_qwen4_ple_rows(in, m->ple_mult, m->ple_off, m->ple_vocab, tokens[i], prev, rows);
+                    for (uint32_t h = 0; h < in->ple_heads; ++h)
+                        if (rows[h] >= m->ple_table.rows ||
+                            !rl_quant_dequant_row(m->ple_table.type, m->ple_table.data + rows[h] * m->ple_table.row_bytes, in->ple_head_dim, NULL,
+                                                  emb + (size_t)i * H + (size_t)h * in->ple_head_dim)) { snprintf(error, cap, "PLE row %llu unreadable", (unsigned long long)rows[h]); goto out; }
+                    for (uint32_t s = RL_QWEN4_MAX_NGRAM - 1u; s > 0; --s) prev[s] = prev[s - 1u];
+                    prev[0] = (int32_t)tokens[i];
+                }
+                q4m_rope_table(R, pos, in->rope_freq_base, rope + (size_t)i * R);
+                if ((pos + 1u) / kp <= n_top) {
+                    for (uint32_t c = 0; c <= pos; ++c) cells[(size_t)i * g->max_cells + c] = c;
+                    ncells[i] = pos + 1u;
+                }
             }
-            if (trace && trace->embed) memcpy(trace->embed, res, (size_t)H * sizeof(float));
-            for (uint32_t s = 1; s < hc; ++s) memcpy(res + (size_t)s * H, res, (size_t)H * sizeof(float));
-            if (in->ple_heads) {
-                uint64_t rows[RL_QWEN4_MAX_PLE_HEADS];
-                float *emb = (float *)g->emb.contents;
-                rl_qwen4_ple_rows(in, m->ple_mult, m->ple_off, m->ple_vocab, token, g->prev, rows);
-                for (uint32_t h = 0; h < in->ple_heads; ++h)
-                    if (rows[h] >= m->ple_table.rows ||
-                        !rl_quant_dequant_row(m->ple_table.type, m->ple_table.data + rows[h] * m->ple_table.row_bytes, in->ple_head_dim, NULL,
-                                              emb + (size_t)h * in->ple_head_dim)) { snprintf(error, cap, "PLE row %llu unreadable", (unsigned long long)rows[h]); goto out; }
-            }
-            float *cs = (float *)g->rope.contents;
-            q4m_rope_table(in->rope_dims, pos, in->rope_freq_base, cs);
-            if ((pos + 1u) % in->kpool == 0u) q4m_rope_table(in->rope_dims, pos + 1u - in->kpool, in->rope_freq_base, cs + in->rope_dims);
-            if (!sparse) { uint32_t *cells = (uint32_t *)g->cells.contents; for (uint32_t c = 0; c <= pos; ++c) cells[c] = c; }
+            for (uint32_t b = nf0; b < nf1; ++b) q4m_rope_table(R, b * kp, in->rope_freq_base, (float *)g->pool_rope.contents + (size_t)(b - nf0) * R);
         }
         for (uint32_t l = 0; l < in->n_layer; ++l) {
             const q4m_layer *t = &g->layers[l];
             const q4_layer *src = &m->layers[l];
             id<MTLCommandBuffer> cb = [g->eng->queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = q4m_encoder(g, cb);
-            if (l == in->ple_layer && in->ple_heads) q4m_ple(g, enc, in, t);
-            q4m_hc_read(g, enc, in, t->hc_norm[0], &t->hc_di[0], &t->hc_up[0], g->mixed);
+            if (l == in->ple_layer && in->ple_heads) q4m_ple(g, enc, in, t, n);
+            q4m_hc_read(g, enc, in, t->hc_norm[0], &t->hc_di[0], &t->hc_up[0], g->mixed, 0, n);
             if (src->recurrent) {
-                q4m_deltanet(g, enc, in, t);
+                q4m_deltanet(g, enc, in, t, n);
             } else {
-                uint32_t n_cells = pos + 1u;
-                q4m_indexer(g, enc, in, t, sparse);
-                if (trace && trace->sel_out) trace->sel_out[(size_t)src->index * n_top] = -1;
-                if (sparse) {   /* scores -> CPU: the n_top best blocks (the reference's order), then the unfinished block */
+                q4m_indexer(g, enc, in, t, p0, n, sparse);
+                for (uint32_t i = 0; traces && i < n; ++i) if (traces[i].sel_out) traces[i].sel_out[(size_t)src->index * n_top] = -1;
+                if (sparse) {   /* scores -> CPU: per token past the indexer's top-k the n_top best blocks (the reference's order), then the unfinished block */
                     [enc endEncoding];
                     [cb commit];
                     if (!q4m_wait(g, cb, "indexer", error, cap)) goto out;
                     const float *score = (const float *)g->blk_score.contents;
-                    uint32_t *cells = (uint32_t *)g->cells.contents;
-                    for (uint32_t b = 0; b < n_vis; ++b) { scored[b].score = score[b]; scored[b].pool = b; }
-                    qsort(scored, n_vis, sizeof(q4_scored), q4_scored_cmp);
-                    n_cells = 0;
-                    for (uint32_t r = 0; r < n_top; ++r) {
-                        if (trace && trace->sel_out) trace->sel_out[(size_t)src->index * n_top + r] = (int32_t)scored[r].pool;
-                        for (uint32_t j = 0; j < in->kpool; ++j) cells[n_cells++] = scored[r].pool * in->kpool + j;
+                    for (uint32_t i = 0; i < n; ++i) {
+                        const uint32_t pos = p0 + i, n_vis = (pos + 1u) / kp;
+                        if (n_vis <= n_top) continue;
+                        uint32_t *ci = cells + (size_t)i * g->max_cells, nc = 0;
+                        for (uint32_t b = 0; b < n_vis; ++b) { scored[b].score = score[(size_t)i * nf1 + b]; scored[b].pool = b; }
+                        qsort(scored, n_vis, sizeof(q4_scored), q4_scored_cmp);
+                        for (uint32_t r = 0; r < n_top; ++r) {
+                            if (traces && traces[i].sel_out) traces[i].sel_out[(size_t)src->index * n_top + r] = (int32_t)scored[r].pool;
+                            for (uint32_t j = 0; j < kp; ++j) ci[nc++] = scored[r].pool * kp + j;
+                        }
+                        for (uint32_t c = n_vis * kp; c <= pos; ++c) ci[nc++] = c;
+                        ncells[i] = nc;
                     }
-                    for (uint32_t c = n_vis * in->kpool; c <= pos; ++c) cells[n_cells++] = c;
                     cb = [g->eng->queue commandBuffer];
                     enc = q4m_encoder(g, cb);
                 }
-                q4m_attention(g, enc, in, t, n_cells);
-                if (trace) trace->attended = n_cells;
+                q4m_attention(g, enc, in, t, p0, n == 1u ? ncells[0] : g->max_cells, n);
+                for (uint32_t i = 0; traces && i < n; ++i) traces[i].attended = ncells[i];
             }
-            q4m_hc_write(g, enc, in, g->branch, nil);
-            q4m_hc_read(g, enc, in, t->hc_norm[1], &t->hc_di[1], &t->hc_up[1], g->mixed);
-            q4m_ffn_pre(g, enc, in, t);
+            q4m_hc_write(g, enc, in, g->branch, nil, n);
+            q4m_hc_read(g, enc, in, t->hc_norm[1], &t->hc_di[1], &t->hc_up[1], g->mixed, 0, n);
+            q4m_ffn_pre(g, enc, in, t, n);
             [enc endEncoding];
             [cb commit];
             if (!q4m_wait(g, cb, "layer", error, cap)) goto out;
@@ -770,34 +894,84 @@ int rl_qwen4_metal_step(rl_qwen4 *m, uint32_t token, float *logits, rl_qwen4_tra
                 pending = nil;
                 if (!rl_native_metal_release_topk(g->experts, plan, NULL, error, cap)) goto out;
             }
-            /* router on the CPU, with the reference's own choice */
-            uint32_t ids[RL_QWEN4_MAX_TOPK];
-            float weights[RL_QWEN4_MAX_TOPK];
-            double wsum = 0.0;
-            memcpy(probs, g->router_logits.contents, (size_t)in->n_expert * sizeof(float));
-            q4_route(probs, in->n_expert, K, ids);
-            for (uint32_t r = 0; r < K; ++r) wsum += probs[ids[r]];
-            for (uint32_t r = 0; r < K; ++r) weights[r] = (float)((double)probs[ids[r]] / wsum);
-            if (trace && trace->router_ids) memcpy(trace->router_ids + (size_t)l * K, ids, (size_t)K * sizeof(uint32_t));
-            if (!rl_native_metal_prepare_topk(g->experts, &g->map, l, ids, weights, K, plan, error, cap)) goto out;
-            cb = [g->eng->queue commandBuffer];
-            if (!rl_native_metal_encode_topk(g->experts, plan, (__bridge void *)cb, (__bridge void *)g->mixed, 0u, (__bridge void *)g->routed, 0u, error, cap)) {
-                [cb commit]; pending = cb; goto out;
+            /* router on the CPU, with the reference's own choice, per token */
+            for (uint32_t i = 0; i < n; ++i) {
+                uint32_t *ii = ids + (size_t)i * K;
+                float *wi = wts + (size_t)i * K;
+                double wsum = 0.0;
+                memcpy(probs, (const float *)g->router_logits.contents + (size_t)i * E, (size_t)E * sizeof(float));
+                q4_route(probs, E, K, ii);
+                for (uint32_t r = 0; r < K; ++r) wsum += probs[ii[r]];
+                for (uint32_t r = 0; r < K; ++r) wi[r] = (float)((double)probs[ii[r]] / wsum);
+                if (traces && traces[i].router_ids) memcpy(traces[i].router_ids + (size_t)l * K, ii, (size_t)K * sizeof(uint32_t));
             }
-            enc = q4m_encoder(g, cb);
-            q4m_hc_write(g, enc, in, g->routed, g->sh_out);
-            [enc endEncoding];
-            [cb commit];
-            pending = cb;
-            if (trace && trace->layers) {
-                if (!q4m_wait(g, cb, "experts", error, cap)) goto out;
-                memcpy(trace->layers + (size_t)l * W, g->res.contents, (size_t)W * sizeof(float));
+            if (decode) {
+                if (!rl_native_metal_prepare_topk(g->experts, &g->map, l, ids, wts, K, plan, error, cap)) goto out;
+                cb = [g->eng->queue commandBuffer];
+                if (!rl_native_metal_encode_topk(g->experts, plan, (__bridge void *)cb, (__bridge void *)g->mixed, 0u, (__bridge void *)g->routed, 0u, error, cap)) {
+                    [cb commit]; pending = cb; goto out;
+                }
+                enc = q4m_encoder(g, cb);
+                q4m_hc_write(g, enc, in, g->routed, g->sh_out, 1u);
+                [enc endEncoding];
+                [cb commit];
+                pending = cb;
+            } else {
+                /* the chunk's tokens in consecutive groups whose union of experts fits one plan of the expert cache
+                 * (half a layer's slots, so a group never evicts its own experts), as in redmetal_engine_prefill.m;
+                 * the residual write of the whole chunk follows the last group */
+                const uint32_t half = rl_native_metal_layer_capacity(g->experts, l) / 2u, limit = half < K ? K : half > 512u ? 512u : half;
+                for (uint32_t g0 = 0; g0 < n;) {
+                    uint32_t g1 = g0, U = 0;
+                    while (g1 < n) {
+                        uint32_t added = 0;
+                        for (uint32_t k = 0; k < K; ++k) {
+                            const uint32_t ex = ids[(size_t)g1 * K + k];
+                            if (umap[ex] == UINT16_MAX) { umap[ex] = (uint16_t)(U + added); uid[U + added] = ex; added++; }
+                        }
+                        if (U + added > limit && g1 > g0) {
+                            for (uint32_t k = 0; k < added; ++k) umap[uid[U + k]] = UINT16_MAX;
+                            break;
+                        }
+                        U += added; g1++;
+                    }
+                    memset(expert_start, 0, ((size_t)U + 1u) * sizeof(uint32_t));
+                    for (uint32_t i = g0; i < g1; ++i) for (uint32_t k = 0; k < K; ++k) expert_start[umap[ids[(size_t)i * K + k]] + 1u]++;
+                    for (uint32_t u = 0; u < U; ++u) expert_start[u + 1u] += expert_start[u];
+                    memcpy(fill, expert_start, (size_t)U * sizeof(uint32_t));
+                    for (uint32_t i = g0; i < g1; ++i)
+                        for (uint32_t k = 0; k < K; ++k) {
+                            const uint32_t pidx = fill[umap[ids[(size_t)i * K + k]]]++;
+                            pair_token[pidx] = i; pair_weight[pidx] = wts[(size_t)i * K + k]; tok_pair[(size_t)(i - g0) * K + k] = pidx;
+                        }
+                    for (uint32_t u = 0; u < U; ++u) umap[uid[u]] = UINT16_MAX;
+                    if (!rl_native_metal_prepare_topk(g->experts, &g->map, l, uid, zero_w, U, plan, error, cap)) goto out;
+                    cb = [g->eng->queue commandBuffer];
+                    if (!rl_native_metal_encode_topk_batched(g->experts, plan, (__bridge void *)cb, g0, g1 - g0, K, pair_token, pair_weight, expert_start, tok_pair,
+                                                             (__bridge void *)g->mixed, 0u, (__bridge void *)g->routed, 0u, error, cap)) goto out;
+                    if (g1 == n) {
+                        enc = q4m_encoder(g, cb);
+                        q4m_hc_write(g, enc, in, g->routed, g->sh_out, n);
+                        [enc endEncoding];
+                        [cb commit];
+                        pending = cb;
+                    } else {
+                        [cb commit];
+                        if (!q4m_wait(g, cb, "experts", error, cap) || !rl_native_metal_release_topk(g->experts, plan, NULL, error, cap)) goto out;
+                    }
+                    g0 = g1;
+                }
+            }
+            if (want_layers) {
+                if (!q4m_wait(g, pending, "experts", error, cap)) goto out;
+                for (uint32_t i = 0; i < n; ++i)
+                    if (traces[i].layers) memcpy(traces[i].layers + (size_t)l * W, (const float *)g->res.contents + (size_t)i * W, (size_t)W * sizeof(float));
             }
         }
-        {   /* the final read stands in for the output norm */
+        {   /* the final read of the last token stands in for the output norm */
             id<MTLCommandBuffer> cb = [g->eng->queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = q4m_encoder(g, cb);
-            q4m_hc_read(g, enc, in, g->out_hc_norm, &g->out_hc_di, &g->out_hc_up, g->final);
+            q4m_hc_read(g, enc, in, g->out_hc_norm, &g->out_hc_di, &g->out_hc_up, g->final, (NSUInteger)(n - 1u) * W * 4u, 1u);
             if (logits) q4m_rows(g, enc, &g->output, g->final, 0, g->logits, 0);
             [enc endEncoding];
             [cb commit];
@@ -810,14 +984,16 @@ int rl_qwen4_metal_step(rl_qwen4 *m, uint32_t token, float *logits, rl_qwen4_tra
                 g->stats.cache_hits = tel.cache_hits; g->stats.cache_misses = tel.cache_misses;
                 g->stats.resident_slots = tel.resident_slots; g->stats.slot_capacity = tel.slot_capacity;
             }
-            if (trace && trace->final_norm) memcpy(trace->final_norm, g->final.contents, (size_t)H * sizeof(float));
+            if (traces && traces[n - 1u].final_norm) memcpy(traces[n - 1u].final_norm, g->final.contents, (size_t)H * sizeof(float));
             if (logits) memcpy(logits, g->logits.contents, (size_t)in->vocab * sizeof(float));
         }
-        for (uint32_t s = RL_QWEN4_MAX_NGRAM - 1u; s > 0; --s) g->prev[s] = g->prev[s - 1u];
-        g->prev[0] = (int32_t)token;
-        if (in->ple_heads) g->ple_pos = (g->ple_pos + 1u) % g->ple_hist;
-        g->position++;
-        g->stats.tokens++;
+        for (uint32_t i = 0; i < n; ++i) {
+            for (uint32_t s = RL_QWEN4_MAX_NGRAM - 1u; s > 0; --s) g->prev[s] = g->prev[s - 1u];
+            g->prev[0] = (int32_t)tokens[i];
+        }
+        if (in->ple_heads) g->ple_pos = (g->ple_pos + n) % g->ple_hist;
+        g->position += n;
+        g->stats.tokens += n;
         ok = 1;
     out:
         if (!ok && plan->active) {   /* a failure left experts in flight: let the queue drain before releasing them */
@@ -829,6 +1005,15 @@ int rl_qwen4_metal_step(rl_qwen4 *m, uint32_t token, float *logits, rl_qwen4_tra
         pending = nil;
     }
 done:
-    free(probs); free(scored); free(plan);
+    free(probs); free(wts); free(ids); free(scored); free(plan);
+    free(umap); free(uid); free(expert_start); free(fill); free(pair_token); free(tok_pair); free(zero_w); free(pair_weight);
     return ok;
+}
+
+int rl_qwen4_metal_step(rl_qwen4 *m, uint32_t token, float *logits, rl_qwen4_trace *trace, char *error, size_t cap) {
+    return q4m_forward(m, &token, 1u, logits, trace, 1, error, cap);
+}
+
+int rl_qwen4_metal_prefill(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *logits, rl_qwen4_trace *traces, char *error, size_t cap) {
+    return q4m_forward(m, tokens, n, logits, traces, 0, error, cap);
 }

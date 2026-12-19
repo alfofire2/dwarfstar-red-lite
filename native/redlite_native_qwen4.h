@@ -108,6 +108,11 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
 void rl_qwen4_metal_close(rl_qwen4 *m);
 void rl_qwen4_metal_reset(rl_qwen4 *m);
 int rl_qwen4_metal_step(rl_qwen4 *m, uint32_t token, float *logits, rl_qwen4_trace *trace, char *error, size_t cap);
+/* Batched prompt ingestion (stage 4): the n tokens of a chunk through the GPU layer by layer, every matrix product over
+ * the whole chunk. Leaves every piece of state as n Metal steps of the same tokens would; logits: the last token's.
+ * traces: NULL or n of them, one per token (embed, layers, router_ids, sel_out, attended; final_norm only on the
+ * last). n * top_k may not pass 32768. */
+int rl_qwen4_metal_prefill(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *logits, rl_qwen4_trace *traces, char *error, size_t cap);
 void rl_qwen4_metal_get_stats(const rl_qwen4 *m, rl_qwen4_metal_stats *out);
 
 /* Tensor table of the audited model (types, bytes per expert), for `redlite-qwen4 audit`. */

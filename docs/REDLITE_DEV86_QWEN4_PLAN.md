@@ -137,7 +137,20 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
      user turn with thinking off). `scripts/dev/qwen4_tokenizer_check.sh`: 71 lines in three modes identical to
      llama.cpp at the Qwen4 pin on UD-Q4_K_XL and on ISTA-DASLab's IQ3_XXS (M4 Max, CPU). The chat template is not
      rendered natively beyond that one-turn prefix.
-4. Batched prefill.
+4. Batched prefill. **Implemented, model-free parity only** (`rl_qwen4_metal_prefill`, `native/redmetal_qwen4.m`):
+   a chunk of tokens goes through the stack layer by layer; every matrix product over the whole chunk (the
+   `rl_rowsb_*` kernels of the Qwen3-Next prefill), the experts as (expert, token) pairs through the batched expert
+   executor, the element-wise and per-head kernels in one dispatch per chunk. Still per token inside a dispatch: the
+   DeltaNet convolution and recurrence (a thread per channel or state row steps through the chunk) and the attention
+   (naive kernels over each token's kept positions, not tiled). On the CPU between syncs: router top-k and block
+   choice. GPU syncs per chunk: one per layer, one per attention layer once a token passes the indexer's top-k, one
+   for the head, one per extra expert group when a small cache splits the chunk's experts.
+   - `redlite-qwen4-metal-test`: on the synthetic GGUF (blocks of 2, and of 4 with a 2 MiB expert cache), 40 tokens
+     in chunks of 1, 3, 8, 16 and 40 then 8 decode steps: router ids and kept blocks equal to the Metal decode's,
+     streams and logits within 3.8e-5 of the decode and of the CPU reference, bit-identical after a reset; decode
+     itself unchanged bit for bit (M4 Max).
+   - `redlite-qwen4 metal-parity MODEL --batch N` and `generate --metal --batch N` are the real-model checks, not yet
+     run; no prompt speed is claimed.
 5. MTP, the server (template, reasoning, tool calls), state checkpoints.
 6. Long context: 8-bit or half KV, selection cost at 262K and beyond.
 7. 24 GiB: bounded cache with 4 to 5 bit experts against the 3-bit file, on the M4 Pro; Red Lite mixes.

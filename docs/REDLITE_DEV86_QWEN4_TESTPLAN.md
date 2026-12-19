@@ -24,7 +24,8 @@ on b7ec31b (154 tests); `scripts/dev/local_ci.sh` passed on 7b2b82c and is still
 | Routed-expert decoder: Q5_K, Q6_K and IQ2_XXS on CPU and Metal; IQ2_XS and IQ1_M rows in the CPU quant reference | done, model-free | bit-identical to the dense dequantizers; Metal executor on 26 type pairs, 2.68e-7 |
 | Metal decode of Qwen4 (`native/redmetal_qwen4.m`, H1) | implemented, model-free parity only | synthetic 16-layer GGUF, 40 tokens CPU against Metal: router ids and kept blocks equal, logits 1.88e-5; not run on a real model |
 | Tokenizer (`qwen4` pre-tokenizer), `redlite-qwen4 tokenize` / `generate` (H7, tokenizer part) | done | 71 lines in three modes identical to llama.cpp on UD-Q4_K_XL and ISTA IQ3_XXS (M4 Max) |
-| Batched prefill, MTP block, chat template beyond one user turn, server, checkpoints for Qwen4 | not started | |
+| Batched Metal prefill of Qwen4 (`rl_qwen4_metal_prefill`, H5) | implemented, model-free parity only | synthetic GGUF, chunks of 1 to 40 tokens against the Metal decode and the CPU reference: router ids and kept blocks equal, 3.8e-5; not run on a real model |
+| MTP block, chat template beyond one user turn, server, checkpoints for Qwen4 | not started | |
 | Anything on 24 GiB | not measured | the M4 Pro was offline |
 
 Files on disk (`models/qwen4/`, 111 GB on 2026-12-12): UD-Q4_K_XL, UD-Q6_K_XL, UD-IQ3_XXS, the MTP head. The Qwen3 Red Lite
