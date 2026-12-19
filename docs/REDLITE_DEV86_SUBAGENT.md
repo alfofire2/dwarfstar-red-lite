@@ -177,7 +177,7 @@ The existing hard suite (6 tasks), pi alone, UD-Q4_K_XL, context 65536, MTP 2 dr
 | off | 6/6 | 244 s | 7439 | 86810 | 87.9 tok/s | 737 tok/s | 4781/5234 (91 %) | 0 | 4 |
 | low | 6/6 | 167 s | 7795 | 40441 | 92.1 tok/s | 740 tok/s | 4806/5918 (81 %) | 6801 | 1 |
 | high | 6/6 | 198 s | 10031 | 43190 | 90.3 tok/s | 755 tok/s | 6207/7584 (82 %) | 10152 | 0 |
-| xhigh | 6/6 | 522 s | 30965 | 121463 | 96.7 tok/s | 737 tok/s | 19030/23760 (80 %) | 43758 | 2 |
+| xhigh | 6/6 | 522 s | 30965 | 121463 | 96.7 tok/s | 737 tok/s | 19030/23760 (80 %) | 43758 || 4 |
 
 Every effort passes 6 of 6: this suite no longer separates anything for Qwen4. Thinking off is not the fastest: it
 took more turns and evaluated about twice the prompt tokens of `low`. `low` was the fastest, and `xhigh` took 2.6
@@ -203,8 +203,8 @@ UD-Q4_K_XL, context 65536, M4 Max, 2026-12-18 22:11 to 23:28. Bench: `qwen4_benc
 
 (Speeds in tok/s.) The MTP head gives +29 % on code and +15 % on prose at depth 1, +41 % and +17 % at depth 2, for
 the same or less GPU energy per token. Depths 3 and 4 add 3 to 4 % on code and lose 3 to 10 % on prose, with more
-energy per prose token. A probability floor of 0.6 on the drafts (`--spec-draft-p-min 0.6`) trades 2 to 8 % of
-speed for 10 to 15 % less GPU energy per token; it is not a default, and whether to offer it is open. llama.cpp's
+energy per prose token. A probability floor of 0.6 on the drafts (`--spec-draft-p-min 0.6`) costs 2 to 6 % of
+speed against the same depth without it, for 10 to 19 % less GPU energy per token; it is not a default, and whether to offer it is open. llama.cpp's
 n-gram lookup (`ngram-mod`) on top of the MTP head gave no gain. The launcher keeps depth 2. The failures in the
 last column are one task (`two_bugs`) wandering to the time limit in 2 of 8 runs, and one hung tool call: one run
 per setting is not enough to rank anything on pass rate.
