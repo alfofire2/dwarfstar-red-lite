@@ -23,10 +23,10 @@ on b7ec31b (154 tests); `scripts/dev/local_ci.sh` passed on 7b2b82c and is still
 | `redlite-qwen4`: CPU reference of the whole graph (about 2.6 tok/s, an oracle) | done | against llama.cpp on Metal on the M4 Max: UD-Q4_K_XL short and 2200-token checks; short checks (48 and 60 tokens, two greedy continuations) on UD-IQ3_XXS, UD-Q6_K_XL, ISTA-DASLab's IQ3_S and IQ3_XXS and Swift's IQ3_S, the last three with unsloth's n-gram table |
 | GGUF reader: `qwen4exp.*`, integer metadata arrays, IQ4_NL, BF16, split part 2 | done | offline test, fuzz, `make sanitize` |
 | Routed-expert decoder: Q5_K, Q6_K and IQ2_XXS on CPU and Metal; IQ2_XS and IQ1_M rows in the CPU quant reference | done, model-free | bit-identical to the dense dequantizers; Metal executor on 26 type pairs, 2.68e-7 |
-| Metal decode of Qwen4 (`native/redmetal_qwen4.m`, H1) | implemented, model-free parity only | synthetic 16-layer GGUF with 4 residual streams, 40 tokens CPU against Metal: router ids and kept blocks equal, logits 2.25e-5; not run on a real model |
+| Metal decode of Qwen4 (`native/redmetal_qwen4.m`, H1, H2 in part) | implemented; real-model parity on two files, short | synthetic 16-layer GGUF with 4 residual streams, 40 tokens: router ids and kept blocks equal, logits 2.25e-5. Real model, M4 Max, cache 4096 MiB, 2026-12-19: 24 tokens against the CPU reference on ISTA-DASLab IQ3_S (worst layer 1.59e-6, logits 1.4e-5) and UD-Q4_K_XL (1.46e-6, 1.0e-5), router sets equal, plus the decoded tokens after each prefill run below; no position past 2048. Decode 32.9 tok/s on ISTA IQ3_S with a 17408 MiB cache, one prompt, three runs (llama.cpp: 110.7 with MTP) |
 | Metal open check without the GPU (`rl_qwen4_metal_check`, in `redlite-qwen4 audit` on macOS) | done, tensor directories only | ISTA-DASLab IQ3_S: OK, 241 MiB of float32 copies (BF16); UD-Q4_K_XL: OK, 130 MiB; every expert type pair of both has a decoder and runs in the model-free Metal test (M4 Max). Says nothing about the numbers on a real model |
 | Tokenizer (`qwen4` pre-tokenizer), `redlite-qwen4 tokenize` / `generate` (H7, tokenizer part) | done | 71 lines in three modes identical to llama.cpp on UD-Q4_K_XL and ISTA IQ3_XXS (M4 Max) |
-| Batched Metal prefill of Qwen4 (`rl_qwen4_metal_prefill`, H5) | implemented, model-free parity only | synthetic GGUF, chunks of 1 to 40 tokens against the Metal decode and the CPU reference: router ids and kept blocks equal, 3.8e-5; not run on a real model |
+| Batched Metal prefill of Qwen4 (`rl_qwen4_metal_prefill`, H5 in part) | implemented; real-model parity on two files, short | synthetic GGUF, chunks of 1 to 40 tokens and a fresh backend whose plans span new slabs: 3.8e-5. Real model, M4 Max, cache 4096 MiB: 60 chat ids in chunks of 16, 24 ids in chunks of 5, 60 in one chunk, each then decoding, on ISTA IQ3_S and UD-Q4_K_XL: worst layer 7.4e-6, logits 5.2e-5, every set equal, a 40-token chat answer identical to the CPU's. Prompt 103.4 tok/s on 1546 tokens of ISTA IQ3_S (llama.cpp: 1101.7 on 3440). The first run failed from the second chunk on: expert slabs not resident (WHAT_DID_NOT_WORK), fixed |
 | MTP block, chat template beyond one user turn, server, checkpoints for Qwen4 | not started | |
 | Anything on 24 GiB | not measured | the M4 Pro was offline |
 
@@ -50,17 +50,20 @@ one run each unless said). SUBAGENT is [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86
 | B6, B10 | partly: two xhard runs (thinking high, `redlite delegate`) on UD-Q4_K_XL, ISTA IQ3_S, ISTA IQ3_XXS, Swift IQ3_S and Swift Q4_K_XL, with different loop rules: 7 to 9 of 10 tasks per run on every file, no ranking; against the base build of the same quantization in the same run, Swift wrote 8 to 28 % fewer tokens in all four pairs. Not run on 24 GiB, so neither file choice is made; the hard suite saturates (Swift Q4_K_XL 5 of 6, the others 6 of 6) | SUBAGENT, sections 3 and 8 |
 | C1 | partly: the five files above, two runs instead of three, the two with different loop rules; wall time and GPU energy are not comparable across runs (the power state changed) | SUBAGENT, section 8 |
 | C2 | on the existing hard suite: 6 of 6 at every effort, 167 s at low to 522 s at xhigh. On xhard (section 4's harder suite), Swift IQ3_S, one run each on the 100 W charger: low 9, high 9, xhigh 7 of 10 tasks (xhigh lost one to the 1200 s limit with every test passing); tokens 137K, 179K, 308K; GPU 54, 65, 112 kJ. No ranking; UD-Q4_K_XL was not run at low or xhigh on xhard | SUBAGENT, sections 4 and 9 |
-| C8 | partly: `review` (one self-review round) ran the xhard suite once on Swift IQ3_S: 8 of 10 against 9 at high without it, 1.4 times the tokens, 1.6 times the GPU energy, 2.4 times the wall time. `claude` ran one smoke task; its xhard run is invalid (the supervisor's account hit its usage limit, every task ended in under 2 s), so the supervised comparison has not run. One run, not the three asked for | SUBAGENT, sections 7 and 9 |
+| C8 | partly: `review` (one self-review round) ran the xhard suite once on Swift IQ3_S: 8 of 10 against 9 at high without it, 1.4 times the tokens, 1.6 times the GPU energy, 2.4 times the wall time. `claude` ran one smoke task; its full xhard run is invalid (the supervisor's account hit its usage limit, every task ended in under 2 s). It then ran the three tasks plain `delegate` had failed at high on this build (supervisor sonnet): 3 of 3, every hidden test passed; the other seven tasks were not run with it, so the supervised comparison is partial. One run, not the three asked for | SUBAGENT, sections 7 and 9 |
 | C9 | a loop guard in `redlite delegate` (client side, not in the server). xhard at thinking high: the first rule stopped 3 of 50 tasks (one proven false positive, two without a log), the back-to-back rule 0 of 50; on Swift IQ3_S at low, high (with retries and with self review) and xhigh, 0 of 40 | SUBAGENT, sections 6, 8 and 9 |
 | F1 | depths 1 to 4 and no MTP, with and without a draft probability floor, on code and prose with GPU J/token | SUBAGENT, section 5 |
 | F2 | partly: n-gram lookup beside MTP depth 2 gave no gain; lookup without MTP not measured | WHAT_DID_NOT_WORK |
 | H1 | done | PLAN, stage 3 |
+| H2 | partly: 24 decode tokens and the decode after each prefill run on ISTA IQ3_S and UD-Q4_K_XL, router and block sets equal; not past 2048 positions, SSD bytes during GPU compute not measured; decode 32.9 tok/s (ISTA IQ3_S, one prompt, three runs) | PLAN, stage 3 |
+| H5 | partly: parity in chunks of 16, 5 and one chunk on both files; prompt 103.4 tok/s on 1546 tokens against llama.cpp's 1101.7 on 3440 | PLAN, stages 3 and 4 |
 | H7 | the tokenizer part is done; the template byte for byte, every reasoning level and tools are not | PLAN, stage 3 |
 
 Open decisions that are the user's (approvals of 2026-12-18 noted):
 
 - Real-model runs of Red Lite's own Metal code on the M4 Max (macOS 27.0.1 has panicked in `IOGPUFamily` under
-  that kind of work): allowed on 2026-12-18 for this weekend, to run last, after the push; not run yet.
+  that kind of work): allowed on 2026-12-18 for this weekend; run on 2026-12-19 (the Qwen4 Metal checks on two files
+  and three speed runs), with no panic.
 - Downloading ISTA-DASLab's files (section 3): allowed and done (four builds, part 1 only).
 - Push and PR of `dev86/qwen4`: allowed at the end of the weekend run, without merge.
 - Whether and when Hermes moves to Qwen4 (the rule of the wiki page `modelli-e-instradamento` applies): its
@@ -323,5 +326,6 @@ from zero and not a fork, and names DwarfStar among the engines of the time.
 - Numbers quoted from colibri or Strata are theirs, on their machines; none was reproduced.
 - Every Red Lite number in section 1 is from the Apple M4 Max 48 GiB.
 - The results in section 1 come from one run per setting unless a row says otherwise; files and settings were
-  measured through llama.cpp. The Metal decode of Qwen4 has passed model-free parity only. The xhard results are
+  measured through llama.cpp. The Metal decode and prefill of Qwen4 match the CPU reference on two files over at
+  most 68 tokens (M4 Max), with one first speed figure; nothing past 2048 positions. The xhard results are
   summarized in section 1 and tabled in REDLITE_DEV86_SUBAGENT.md, sections 8 and 9.

@@ -446,7 +446,30 @@ suite it was the fastest, section 4); `xhigh` and `--review 1` cost 1.4 to 1.7 t
 the wall time for no gain measured here, so neither is a default. A caller who picks `xhigh` should allow a longer
 `--timeout`; one who picks `--review 1` should expect a task to run up to three times `--timeout`. `--retries 1`
 costs nothing when nothing stops.
-Whether a stronger supervisor (the `claude` driver) does better is not measured: its run was invalid (section 7).
+
+**The `claude` driver on three tasks.** After the invalid run (section 7), the `claude` driver (headless Claude Code
+with supervisor model sonnet plans and reviews; the local model writes) ran the three tasks that plain `delegate` at
+`high` failed at least once on this build: `interp`, `refactor_split`, `db_migrate`. Same build, settings and charger
+as the runs above, 2026-12-19 17:17 to 17:34, one run (record `benchmarks/m4max-dev86-qwen4-xhard-settings.json`,
+run `high_claude_3tasks`):
+
+| Task | Hidden tests | Wall s | Delegations | Tokens written by Qwen4 | GPU kJ | Supervisor turns | Supervisor cost |
+|---|---|---:|---:|---:|---:|---:|---:|
+| interp | 79/79 | 368 | 1 | 29293 | 10.5 | 8 | $0.13 |
+| refactor_split | 32/32 | 468 | 2 | 33942 | 12.1 | 12 | $0.38 |
+| db_migrate | 29/29 | 132 | 2 | 8597 | 3.9 | 5 | $0.11 |
+
+3 of 3 passed with every hidden test. One run of three tasks: each of them also passed in some plain `delegate` run
+of the table above, so this shows the driver working on hard tasks, not that it passes more. The other seven tasks
+were not run with it. The record lists no supervisor write to the tasks' files; in `interp` one supervisor shell
+command wrote a probe script into a temporary directory.
+
+**The speed bench on the stronger charger.** `qwen4_bench.py` repeated at 17:14 to 17:17 on the charger of these
+runs (`pmset` reported a 70 W adapter at the start of each) agrees with section 3's quick pass, so those numbers
+stand. Code / prose tok/s and prompt tok/s at 3440 tokens, against section 3: SWIFT-ISTA-IQ3_S 109.1 / 89.5 and
+1104.8 (109.2 / 89.1 and 1139.1); ISTA-IQ3_S 106.8 / 87.9 and 1099.8 (110.7 / 91.3 and 1101.7); UD-Q4_K_XL 102.8 /
+88.1 and 1102.0 (97.8 / 81.4 and 1054.1). The IQ3_S builds are within 4 %; UD-Q4_K_XL measured 5 to 8 % faster
+here, which keeps it the slowest of the three on code.
 
 ### Unloading the model when idle
 
@@ -488,15 +511,19 @@ to 70 s after the last request; the same readings asleep; two more requests.
 - The loop guard, the tool-call timeout and the retries are tested with fake pi scripts only. The retries have not
   acted in a real run (the one xhard run with `--retries 1` stopped no task), and the loop guard's rule has not met
   a real loop: in the second xhard run and in section 9 it stopped nothing in 90 tasks.
-- The `claude` driver was smoke-tested on one task, and its one xhard run is invalid (the supervisor's account had
-  reached its usage limit): the supervised comparison is not measured. The `delegate` driver ran the xhard suite
+- The `claude` driver was smoke-tested on one task; its full xhard run is invalid (the supervisor's account had
+  reached its usage limit), and a later run of three xhard tasks passed 3 of 3 (section 9). That is one run of three
+  tasks, each of which plain `delegate` also passed in some run: the supervised comparison is not measured. The `delegate` driver ran the xhard suite
   twice on five files and three more times on one; the `review` driver ran it once, with one round.
 - GPU energy is the GPU counter only; the CPU and memory counters do not move without root on macOS 27.
 - The KL divergence of the Swift builds is a distance from the base model, mixing quantization and fine-tuning.
 - No caller other than pi and the evaluation's headless Claude Code ran against the server in these notes; Hermes'
   configuration was not changed, and no run over the network with an API key is recorded.
-- Red Lite's native Metal decode of Qwen4 passed only model-free parity on a synthetic GGUF. It has not run on a
-  real model, and no speed of it is claimed.
+- Red Lite's native Metal decode of Qwen4 matches its CPU reference on two files over at most 68 tokens (M4 Max,
+  [REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md), stage 3); its first speed figure is far below
+  llama.cpp's, and nothing in this file runs on it.
+- The speed bench repeated on the stronger charger (section 9) is one more median of three per build, on three of
+  the five builds.
 - The xhard suite ran twice per file on five builds (section 8). The two runs used different loop rules, so they
   are not two samples of one setup, and with one run per file per round they rank no file. Their wall time and GPU
   energy were taken under a power state that was not controlled and do not compare files.
