@@ -452,6 +452,8 @@ def run_task(task: dict, args) -> dict:
         log_start = Path(args.server_log).stat().st_size
         m0 = read_metrics(args.port)
         env = {**os.environ, "PI_CODING_AGENT_DIR": args.agent_dir, "PI_OFFLINE": "1"}
+        from qwen4_bench import Energy   # dev86: GPU Joules of the whole machine while the task runs (scripts/dev/energy.c)
+        energy = Energy(args.energy).__enter__()
         t0 = time.monotonic()
         answer, rc, err = "", 0, ""
         prompts = task.get("prompts") or [task["prompt"]]
@@ -479,6 +481,7 @@ def run_task(task: dict, args) -> dict:
             if rc != 0:
                 break
         wall = time.monotonic() - t0
+        energy.__exit__()
         m1 = read_metrics(args.port)
         events = driven
         if args.qwen4 and driven is None:
@@ -527,6 +530,8 @@ def run_task(task: dict, args) -> dict:
     result = {"id": task["id"], "pass": not problems, "problems": problems, "wall_s": round(wall, 1),
               "requests": len(reqs), "prompt_tokens": prompt, "cached_tokens": cached,
               "completion_tokens": sum(r[2] for r in reqs), "answer": answer.strip()[-300:]}
+    if energy.joules:
+        result["gpu_j"] = round(energy.joules.get("gpu_j", 0.0), 1)
     if score:
         result["score"] = score
     if events:
@@ -563,6 +568,7 @@ def main() -> int:
                     "model writes through `redlite delegate` (uses the Claude account of this machine)")
     ap.add_argument("--review-rounds", type=int, default=1, help="dev86: reviews at most with --driver review")
     ap.add_argument("--supervisor-model", default="sonnet", help="dev86: the model of --driver claude")
+    ap.add_argument("--energy", help="dev86: path of the energy sampler (scripts/dev/energy.c): GPU Joules per task")
     ap.add_argument("--json", help="write the results here")
     args = ap.parse_args()
     if args.driver != "pi" and not args.qwen4:
