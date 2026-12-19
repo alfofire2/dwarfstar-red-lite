@@ -45,10 +45,10 @@ scripts/bootstrap_qwen4.sh      # dev86: second pinned llama.cpp (.deps/llama.cp
 bash scripts/build_qwen4.sh     # dev86: redlite-qwen4 (Qwen4 CPU reference: audit, parity, greedy) + its model-free offline test
 scripts/dev/qwen4_parity.sh MODEL [--long]   # dev86: redlite-qwen4 vs llama.cpp at the Qwen4 pin (oracle: REDLITE_LLAMA_DIR=.deps/llama.cpp-qwen4 REDLITE_REF_NAME=redlite-ref-llama-qwen4 bash scripts/dev/build_ref_llama.sh)
 bash scripts/build_qwen4_metal.sh   # dev86: redlite-qwen4-metal-test (Qwen4 Metal decode vs the CPU reference on a synthetic GGUF; model-free, in make native)
-.deps/redmetal/redlite-qwen4 metal-parity MODEL --tokens IDS [--cache-mib N] [--max-tokens N]   # dev86: Qwen4 Metal decode vs the CPU reference on a real model (not run yet)
-scripts/dev/qwen4_metal_check.sh MODEL   # dev86: Qwen4 Metal decode and batched prefill vs the CPU reference on a real model, plus one greedy chat answer (not run yet; REDLITE_QWEN4_PLE, REDLITE_QWEN4_CACHE_MIB)
+.deps/redmetal/redlite-qwen4 metal-parity MODEL --tokens IDS [--cache-mib N] [--max-tokens N] [--batch N]   # dev86: Qwen4 Metal decode (--batch N: prefill in chunks) vs the CPU reference on a real model
+scripts/dev/qwen4_metal_check.sh MODEL   # dev86: Qwen4 Metal decode and batched prefill vs the CPU reference on a real model, plus one greedy chat answer (passes on ISTA IQ3_S and UD-Q4_K_XL on the M4 Max; REDLITE_QWEN4_PLE, REDLITE_QWEN4_CACHE_MIB)
 .deps/redmetal/redlite-qwen4 tokenize MODEL --text "..." | --file F [--no-special] [--chat]   # dev86: native Qwen4 tokenizer, ids as the oracle prints them
-.deps/redmetal/redlite-qwen4 generate MODEL --prompt "..." [--chat] [--metal] [--max-tokens N]   # dev86: greedy text on the CPU reference (--metal: the Metal decode, not run on a real model yet)
+.deps/redmetal/redlite-qwen4 generate MODEL --prompt "..." [--chat] [--metal [--batch N]] [--max-tokens N] [--cache-mib N]   # dev86: greedy text on the CPU reference (--metal: the Metal path; full residency of ISTA IQ3_S needs --cache-mib 17408)
 scripts/dev/qwen4_tokenizer_check.sh MODEL   # dev86: native tokenizer vs llama.cpp at the Qwen4 pin, 71 lines in three modes (REDLITE_QWEN4_PLE=FILE for a build without its part 2)
 redlite serve --qwen4 NAME [--idle-unload S]   # dev86: a Qwen4 build by path, alias or folder (ista-iq3s, swift-q4, ISTA-IQ3_S); a build without its n-gram table borrows one (--ple); --idle-unload: llama-server --sleep-idle-seconds S
 redlite download qwen4-ista-iq3s | qwen4-ista-iq3xxs | qwen4-swift-iq3s | qwen4-swift-q4 | qwen4-table   # dev86: part 1 of ISTA-DASLab's / Swift's builds, or the n-gram table alone (11.52 GB)
@@ -188,8 +188,9 @@ router near-tie at position 1035 is documented in `docs/REDLITE_DEV18_ENGINE.md`
    agent against `redlite serve --qwen4` (llama.cpp), watches pi's event stream (loop guard, tool-call timeout,
    retries), keeps the event logs and writes the report a planner reads; it never talks to the model itself. Its
    tests use fake pi scripts (`tests/test_worker.py`). The native files are `redlite_native_qwen4.[ch]` (CPU
-   reference of the whole graph, the oracle), `redmetal_qwen4.m` (Metal decode behind `rl_qwen4`, model-free
-   parity only), `redlite_native_qwen4_private.h`, `redlite_native_qwen4_cli.c` (`redlite-qwen4`),
+   reference of the whole graph, the oracle), `redmetal_qwen4.m` (Metal decode and prefill behind `rl_qwen4`,
+   its own queue: it must attach the expert pool's slab residency set, as `redmetal_engine.m` does; real-model parity
+   on two files, short prompts), `redlite_native_qwen4_private.h`, `redlite_native_qwen4_cli.c` (`redlite-qwen4`),
    `redlite_native_qwen4_fixture.[ch]` (the synthetic `qwen4exp` GGUF shared by `redlite_native_qwen4_offline_test.c`
    and `redlite_native_qwen4_metal_test.c`); `scripts/qwen4_metal_sources.sh` lists the Metal sources.
 

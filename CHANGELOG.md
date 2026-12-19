@@ -57,25 +57,22 @@
   - Model-free parity only: on a synthetic 16-layer GGUF with 4 residual streams as in the real files, 40 tokens
     CPU against Metal, router ids and kept blocks equal, logits within 2.25e-5 (M4 Max; `redlite-qwen4-metal-test`,
     in `make native`).
-  - It has not run on a real model: nothing of it is field-validated and no speed is claimed.
-    `redlite-qwen4 metal-parity MODEL` is the real-model check, not yet run.
+  - Real-model parity on two files, short prompts: see the last dev86 bullet.
   - Open check without the GPU (`rl_qwen4_metal_check`, printed by `redlite-qwen4 audit` on macOS): every dense
     matrix of every layer has a row kernel or becomes a float32 copy (at most 4 GiB), the routed expert tensors slice
     per expert and each layer's gate/down pair has a decoder (two different legacy-grid types, IQ2_XS with IQ1_M,
     are now refused at open instead of at the first token). From the tensor directories only: ISTA-DASLab's IQ3_S
     passes with 241 MiB of float32 copies (its BF16 tensors), UD-Q4_K_XL with 130 MiB; every expert pair of both has
-    a decoder. The audit lists every dense role over all layers with its types. Model-free parity only, not run on a
-    real model.
+    a decoder. The audit lists every dense role over all layers with its types.
 - **Batched prefill of Qwen4 on Metal** (dev86, stage 4 of the port): `rl_qwen4_metal_prefill` feeds a chunk of
   tokens layer by layer, every matrix product and the experts batched over the chunk; `redlite-qwen4 metal-parity
   --batch N`, `generate --metal --batch N`.
   - Model-free parity only: on the synthetic GGUF, chunks of 1, 3, 8, 16 and 40 tokens then 8 decode steps against the
     Metal decode and the CPU reference: router ids and kept blocks equal, streams and logits within 3.8e-5 (M4 Max;
-    `redlite-qwen4-metal-test`). Not run on a real model; no speed is claimed.
+    `redlite-qwen4-metal-test`). Real-model parity and a first prompt speed: see the last dev86 bullet.
 - **Native tokenizer for Qwen4** (dev86): `redlite-qwen4 tokenize` and `redlite-qwen4 generate` (greedy text in, text
   out on the CPU reference or with `--metal`). `scripts/dev/qwen4_tokenizer_check.sh` compares 71 lines with
-  llama.cpp in three modes: identical on UD-Q4_K_XL and ISTA-DASLab's IQ3_XXS (M4 Max). `generate --metal` has not
-  run on a real model.
+  llama.cpp in three modes: identical on UD-Q4_K_XL and ISTA-DASLab's IQ3_XXS (M4 Max).
 - **Evaluation** (dev86). `scripts/dev/agent_tasks_xhard.py`: ten self-contained coding tasks of several minutes,
   graded by hidden tests with partial credit, with a self-test; `scripts/dev/xhard_report.py` tabulates the runs.
   `agent_eval.py --driver pi|delegate|review|claude` chooses who does each task, and `--energy` records its GPU
@@ -94,7 +91,7 @@
   and the `qwen4_xhard` chart.
   - `redlite-qwen4` passes the short parity checks against llama.cpp on Metal on ISTA-DASLab's IQ3_S and IQ3_XXS and
     Swift's IQ3_S, each with unsloth's n-gram table: same argmax on 48 document and 60 chat tokens, logits within
-    1.3e-4, greedy text identical. CPU reference only; the Metal decode has still not run on a real model.
+    1.3e-4, greedy text identical. CPU reference only.
 - **`redlite serve --qwen4 --idle-unload SECONDS`** (dev86) passes `--sleep-idle-seconds` to llama-server: the model
   leaves memory after that many seconds without a request and the next request loads it again. Off by default; the
   server `redlite delegate` starts by itself does not pass it.
@@ -106,10 +103,25 @@
   Swift IQ3_S, one run each, all on the 100 W charger). `high` with `--retries 1`: 9 of 10 tasks, 179K tokens, 65 kJ
   of GPU, 36 min (no task was stopped, so the retry did not act); one self-review round: 8, 250K, 102 kJ, 86 min;
   `low`: 9, 137K, 54 kJ, 40 min; `xhigh`: 7, 308K, 112 kJ, 78 min, one task lost to the 1200 s limit with every
-  hidden test passing. It ranks no setting; the defaults of `redlite delegate` stay. A run with the `claude` driver
-  is invalid (the supervisor's account had reached its usage limit), so the supervised comparison is not measured.
-  `docs/REDLITE_DEV86_SUBAGENT.md` (section 9), `benchmarks/m4max-dev86-qwen4-xhard-settings.json` and the
-  `qwen4_xhard_settings` chart.
+  hidden test passing. It ranks no setting; the defaults of `redlite delegate` stay. A full run with the `claude`
+  driver is invalid (the supervisor's account had reached its usage limit); a later run on the three tasks plain
+  `delegate` had failed at least once (`interp`, `refactor_split`, `db_migrate`; supervisor sonnet) passed 3 of 3
+  with every hidden test, one run, the other seven not run with it. The speed bench repeated on the stronger
+  charger agrees with the published one. `docs/REDLITE_DEV86_SUBAGENT.md` (section 9),
+  `benchmarks/m4max-dev86-qwen4-xhard-settings.json` and the `qwen4_xhard_settings` chart.
+- **The Qwen4 Metal decode and prefill on real models** (dev86, M4 Max 48 GiB, macOS 27.0.1, 2026-12-19).
+  - Fix: the backend attaches the expert slabs' residency set to its queue, as the Qwen3-Next engine does. The batched
+    expert encoder makes no slab resident when a plan spans more than three, so from the second prefill chunk on a
+    new slab was read as zeros (worst layer 5.2 relative, 1750 expert-set mismatches with chunks of 16).
+    `redlite-qwen4-metal-test` gained the case that shows it: a fresh backend, 64 experts per layer, one-token
+    chunks, then one chunk of 24 (`docs/WHAT_DID_NOT_WORK.md`).
+  - `scripts/dev/qwen4_metal_check.sh` on ISTA-DASLab's IQ3_S and UD-Q4_K_XL (expert cache 4096 MiB): 24 decoded
+    tokens, 60 chat ids in chunks of 16, 24 ids in chunks of 5 (a new case), 60 in one chunk, each followed by decoded
+    tokens, against the CPU reference: argmax, router sets and kept blocks equal, worst layer 7.4e-6, logits within
+    5.2e-5; a chat answer identical to the CPU's. Nothing past 2048 positions on a real model.
+  - First speed figure, not a tuned benchmark: ISTA IQ3_S, 17408 MiB cache (no eviction), 1546-token prompt, three
+    runs: 103.4 tok/s prompt, 32.9 tok/s decode. llama.cpp on the same file: 1101.7 and 110.7 (MTP depth 2).
+    `docs/REDLITE_DEV86_QWEN4_PLAN.md`, stage 3.
 
 ## 0.9.8 — 2026-10-21
 
