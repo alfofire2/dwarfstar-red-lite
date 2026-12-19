@@ -182,9 +182,14 @@ static NSString * const kQwen4Source = @
 "}\n"
 /* per token, threads [0, nq): the query of each head from [query | gate]; threads [nq, nq + nkv): the token's key */
 "kernel void q4_attn_prep(device const float *qfull [[buffer(0)]], device const float *kraw [[buffer(1)]], device const float *q_norm [[buffer(2)]], device const float *k_norm [[buffer(3)]],\n"
-"    device const float *cs [[buffer(4)]], device float *query [[buffer(5)]], device float *key [[buffer(6)]], constant q4_at_p &p [[buffer(7)]], uint gid [[thread_position_in_grid]]) {\n"
+"    device const float *cs [[buffer(4)]], device float *query [[buffer(5)]], device float *key [[buffer(6)]], constant q4_at_p &p [[buffer(7)]], device float *gate [[buffer(8)]],\n"
+"    uint gid [[thread_position_in_grid]]) {\n"
 "    const uint D = p.D; const uint tok = gid / (p.nq + p.nkv); const uint t = gid - tok * (p.nq + p.nkv); device const float *c = cs + tok * p.n_rot;\n"
-"    if (t < p.nq) q4_norm_rope(qfull + (tok * p.nq + t) * 2u * D, q_norm, query + (tok * p.nq + t) * D, D, p.eps, c, p.n_rot);\n"
+"    if (t < p.nq) {   /* the query, and the head's gate as its own row (the engine's decode attention reads it there) */\n"
+"        device const float *src = qfull + (tok * p.nq + t) * 2u * D;\n"
+"        q4_norm_rope(src, q_norm, query + (tok * p.nq + t) * D, D, p.eps, c, p.n_rot);\n"
+"        for (uint i = 0; i < D; ++i) gate[(tok * p.nq + t) * D + i] = src[D + i];\n"
+"    }\n"
 "    else q4_norm_rope(kraw + tok * p.kvw + (t - p.nq) * D, k_norm, key + tok * p.kvw + (t - p.nq) * D, D, p.eps, c, p.n_rot);\n"
 "}\n"
 "kernel void q4_attn_score(device const float *query [[buffer(0)]], device const float *kc [[buffer(1)]], device const uint *cells [[buffer(2)]], device float *sc [[buffer(3)]],\n"
@@ -306,6 +311,9 @@ typedef struct {
     id<MTLComputePipelineState> p_rms, p_hc_lo, p_hc_mix, p_hc_write, p_dn_conv, p_dn_state, p_dn_tail, p_idx_pool, p_idx_qprep,
         p_idx_score, p_attn_prep, p_attn_score, p_attn_soft, p_attn_out, p_sh_act, p_ple_gate, p_ple_conv, p_ple_ring;
     id<MTLComputePipelineState> p_rowsb[7];   /* stage 4: the prefill's batched row kernels, in the order q4m_mm picks them */
+    id<MTLComputePipelineState> p_attn_gqa, p_attn_split, p_attn_split_g, p_attn_merge;   /* the engine's decode attention (dev18, dev26, dev35) */
+    int attn_engine;                          /* decode over every position: the engine's kernels (RL_QWEN4_ATTN=0: the naive ones) */
+    id<MTLBuffer> agate, attn_ml, attn_acc;
     NSMutableArray *keep;
     q4m_layer *layers;
     mweight output, out_hc_di, out_hc_up;
@@ -436,7 +444,7 @@ static int q4m_scratch(Q4Metal *g, const rl_qwen4_info *in, uint32_t B, char *er
         {&g->res, B * W}, {&g->xn, B * W}, {&g->lo, B * ((size_t)in->hc_rank + in->hc)}, {&g->act, B * (size_t)in->hc_rank}, {&g->inject, B * (size_t)in->hc},
         {&g->gate, B * W}, {&g->mixed, B * H}, {&g->branch, B * H}, {&g->final, H}, {&g->logits, in->vocab},
         {&g->qkvz, B * (channels + value_dim)}, {&g->ba, B * 2u * in->n_v_heads}, {&g->cs, B * channels}, {&g->core, B * value_dim},
-        {&g->qfull, B * in->n_head * 2u * D}, {&g->kraw, B * kvw}, {&g->query, B * in->n_head * D}, {&g->gated, B * in->n_head * D},
+        {&g->qfull, B * in->n_head * 2u * D}, {&g->kraw, B * kvw}, {&g->query, B * in->n_head * D}, {&g->gated, B * in->n_head * D}, {&g->agate, B * in->n_head * D},
         {&g->qi, B * in->idx_heads * in->idx_dim}, {&g->idx_mean, nb * in->idx_dim}, {&g->blk_score, B * ((size_t)in->context / in->kpool + 1u)},
         {&g->cells, B * g->max_cells}, {&g->ncells, B}, {&g->att_sc, B * in->n_head * g->max_cells}, {&g->rope, B * in->rope_dims},
         {&g->pool_rope, nb * in->rope_dims}, {&g->router_logits, B * in->n_expert}, {&g->shg, B * FM}, {&g->shu, B * FM}, {&g->shact, B * FM},
@@ -565,7 +573,8 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                 {&g->p_idx_pool, lib, @"q4_idx_pool"}, {&g->p_idx_qprep, lib, @"q4_idx_qprep"}, {&g->p_idx_score, lib, @"q4_idx_score"},
                 {&g->p_attn_prep, lib, @"q4_attn_prep"}, {&g->p_attn_score, lib, @"q4_attn_score"}, {&g->p_attn_soft, lib, @"q4_attn_soft"},
                 {&g->p_attn_out, lib, @"q4_attn_out"}, {&g->p_sh_act, lib, @"q4_sh_act"}, {&g->p_ple_gate, lib, @"q4_ple_gate"}, {&g->p_ple_conv, lib, @"q4_ple_conv"},
-                {&g->p_ple_ring, lib, @"q4_ple_ring"},
+                {&g->p_ple_ring, lib, @"q4_ple_ring"}, {&g->p_attn_gqa, e->lib, @"attn_gqa"}, {&g->p_attn_split, e->lib, @"attn_gqa_split"}, {&g->p_attn_split_g, e->lib, @"attn_gqa_split_g"},
+                {&g->p_attn_merge, e->lib, @"attn_gqa_merge"},
                 {&g->p_rowsb[0], pf_lib, @"rl_rowsb_f32"}, {&g->p_rowsb[1], pf_lib, @"rl_rowsb_q8"}, {&g->p_rowsb[2], pf_lib, @"rl_rowsb_q4k"},
                 {&g->p_rowsb[3], pf_lib, @"rl_rowsb_q5k"}, {&g->p_rowsb[4], pf_lib, @"rl_rowsb_q6k"}, {&g->p_rowsb[5], pf_lib, @"rl_rowsb_iq2xxs"},
                 {&g->p_rowsb[6], pf_lib, @"rl_rowsb_iq3"},
@@ -634,6 +643,15 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
         g->ple_hist = (in->ple_conv_kernel - 1u) * in->ple_ngram;
         g->ple_ring = q4m_buf(g, (size_t)g->ple_hist * W * sizeof(float));
         if (!g->ple_ring || !q4m_scratch(g, in, 1u, error, cap)) goto fail;
+        {   /* the engine's split-K partials (as redmetal_engine.m sizes them: blocks of down to 32 positions); its kernels
+             * read float K/V rows [position][kv head][head_dim] as this backend keeps them */
+            const char *ae = getenv("RL_QWEN4_ATTN");
+            const size_t nblocks = ((size_t)in->context + 31u) / 32u;
+            g->attn_engine = (!ae || atoi(ae) != 0) && rl_kv_elem_bytes() == 4u && D <= 256u;
+            g->attn_ml = q4m_buf(g, (size_t)in->n_head * nblocks * 2u * sizeof(float));
+            g->attn_acc = q4m_buf(g, (size_t)in->n_head * nblocks * D * sizeof(float));
+            if (!g->attn_ml || !g->attn_acc) { snprintf(error, cap, "attention partial allocation failed"); goto fail; }
+        }
         /* routed experts: the expert cache of the Qwen3-Next engine, on this file's expert map */
         if (!rl_native_build_expert_map(m->gguf.path, in->n_expert, &g->map, error, cap)) goto fail;
         g->have_map = 1;
@@ -893,10 +911,42 @@ static void q4m_attention(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *
     id<MTLComputeCommandEncoder> enc = g->enc;
     [enc setBuffer:g->qfull offset:0 atIndex:0]; [enc setBuffer:g->kraw offset:0 atIndex:1]; [enc setBuffer:t->q_norm offset:0 atIndex:2];
     [enc setBuffer:t->k_norm offset:0 atIndex:3]; [enc setBuffer:g->rope offset:0 atIndex:4]; [enc setBuffer:g->query offset:0 atIndex:5];
-    [enc setBuffer:t->kcache offset:at atIndex:6]; [enc setBytes:&p length:sizeof(p) atIndex:7];
+    [enc setBuffer:t->kcache offset:at atIndex:6]; [enc setBytes:&p length:sizeof(p) atIndex:7]; [enc setBuffer:g->agate offset:0 atIndex:8];
     q4m_1d(g, g->p_attn_prep, (NSUInteger)(nq + nkv) * ntok);
-    /* ponytail: naive kernels over each token's kept positions (a thread per score, one per output value); the tiled
-     * kernels of Qwen3-Next's prefill (attn_fa_b2) over gathered cells if attention shows in a prefill profile */
+    if (ntok == 1u && n_cells == p0 + 1u && g->attn_engine) {
+        /* one token over every position 0..p0: the engine's decode attention, as emit_attention_mid dispatches it (one
+         * threadgroup per head up to 256 positions; above, split-K over blocks per KV head, then the per-head merge) */
+        const uint32_t seq_len = n_cells;
+        if (seq_len > 256u) {
+            const int grouped = D == 256u && nq % nkv == 0u && nq / nkv <= 8u;
+            const uint32_t blk = grouped ? rl_attn_auto_blk(seq_len) : 256u, nblocks = (seq_len + blk - 1u) / blk;
+            [enc setComputePipelineState:grouped ? g->p_attn_split_g : g->p_attn_split];
+            [enc setBuffer:g->query offset:0 atIndex:0]; [enc setBuffer:t->kcache offset:0 atIndex:1]; [enc setBuffer:t->vcache offset:0 atIndex:2];
+            [enc setBuffer:g->attn_ml offset:0 atIndex:3]; [enc setBuffer:g->attn_acc offset:0 atIndex:4];
+            [enc setBytes:&D length:4 atIndex:5]; [enc setBytes:&nq length:4 atIndex:6]; [enc setBytes:&nkv length:4 atIndex:7]; [enc setBytes:&seq_len length:4 atIndex:8];
+            [enc setBytes:&blk length:4 atIndex:9];
+            [enc dispatchThreadgroups:MTLSizeMake(nblocks, grouped ? nkv : nq, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            [enc setComputePipelineState:g->p_attn_merge];
+            [enc setBuffer:g->attn_ml offset:0 atIndex:0]; [enc setBuffer:g->attn_acc offset:0 atIndex:1];
+            [enc setBuffer:g->agate offset:0 atIndex:2]; [enc setBuffer:g->gated offset:0 atIndex:3];
+            [enc setBytes:&D length:4 atIndex:4]; [enc setBytes:&seq_len length:4 atIndex:5]; [enc setBytes:&blk length:4 atIndex:6];
+            [enc dispatchThreadgroups:MTLSizeMake(nq, 1, 1) threadsPerThreadgroup:MTLSizeMake(D, 1, 1)];
+            g->n_disp += 2u;
+        } else {
+            [enc setComputePipelineState:g->p_attn_gqa];
+            [enc setBuffer:g->query offset:0 atIndex:0]; [enc setBuffer:t->kcache offset:0 atIndex:1]; [enc setBuffer:t->vcache offset:0 atIndex:2];
+            [enc setBuffer:g->agate offset:0 atIndex:3]; [enc setBuffer:g->gated offset:0 atIndex:4];
+            [enc setBytes:&D length:4 atIndex:5]; [enc setBytes:&nq length:4 atIndex:6]; [enc setBytes:&nkv length:4 atIndex:7]; [enc setBytes:&seq_len length:4 atIndex:8];
+            [enc dispatchThreadgroups:MTLSizeMake(nq, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            g->n_disp++;
+        }
+        q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
+        return;
+    }
+    /* ponytail: naive kernels over each token's kept positions (a thread per score, one per output value), for the
+     * prefill and for a decode step past the indexer's top-k (gathered cells; 1 ms per layer at 2000 positions on the
+     * M4 Max); the tiled kernels of Qwen3-Next's prefill (attn_fa_b2), or the split-K decode kernels over gathered
+     * cells, if that shows in a profile */
     [enc setBuffer:g->query offset:0 atIndex:0]; [enc setBuffer:t->kcache offset:0 atIndex:1]; [enc setBuffer:g->cells offset:0 atIndex:2];
     [enc setBuffer:g->att_sc offset:0 atIndex:3]; [enc setBytes:&p length:sizeof(p) atIndex:4]; [enc setBuffer:g->ncells offset:0 atIndex:5];
     q4m_1d(g, g->p_attn_score, (NSUInteger)nq * n_cells * ntok);

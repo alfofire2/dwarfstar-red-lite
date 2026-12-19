@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # dev86: the Qwen4 Metal decode and batched prefill (redmetal_qwen4.m) against the CPU reference, on a real model file.
-#   scripts/dev/qwen4_metal_check.sh MODEL      (REDLITE_QWEN4_PLE=FILE: the n-gram table, when part 2 is not on disk;
-#                                                REDLITE_QWEN4_CACHE_MIB=N: the expert cache, default 4096)
+#   scripts/dev/qwen4_metal_check.sh MODEL [--long]   (REDLITE_QWEN4_PLE=FILE: the n-gram table, when part 2 is not on
+#                                                disk; REDLITE_QWEN4_CACHE_MIB=N: the expert cache, default 4096)
 # Four parity runs (token by token; prefill in chunks of 16, in chunks of 5, in one chunk of 512, each then decoding)
 # and one chat answer written twice, by the CPU reference and by Metal: the text must be the same.
+# --long adds two runs on tests/fixtures/qwen4_long_ids.txt (2545 ids of docs/REDLITE_DEV20_BATCHED_PREFILL.md at
+# 9c84a5e, tokenized with --no-special): its first 600 ids then 8 decoded (decode attention over 600 positions), and all
+# of them then 6 decoded (the block choice drops blocks from position 2051 on). The CPU reference makes the second one
+# take about 20 minutes on the M4 Max.
 # These are Red Lite's own Metal kernels on a real model. On the M4 Max under macOS 27.0.1 such runs have panicked the
 # GPU driver (IOGPUFamily): run it with no other GPU work and nothing unsaved.
 # Needs: bash scripts/build_qwen4.sh
@@ -37,6 +41,11 @@ parity metal_decode_24 "$DOC"
 parity metal_prefill_16 "$CHAT" --batch 16 --max-tokens 4
 parity metal_prefill_5 "$DOC" --batch 5 --max-tokens 4   # five chunks, the last one short: state and expert slabs across chunks
 parity metal_prefill_512 "$CHAT" --batch 512 --max-tokens 8
+if [[ "${2:-}" == "--long" ]]; then
+  LONG="$(cat "$ROOT/tests/fixtures/qwen4_long_ids.txt")"
+  parity metal_long_600 "$(cut -d, -f1-600 <<< "$LONG")" --batch 512 --max-tokens 8
+  parity metal_long_2545 "$LONG" --batch 512 --max-tokens 6
+fi
 
 gen() {   # name, extra arguments: the answer on stdout, the run's own numbers in the log
   "$BIN" generate "$MODEL" --prompt "$PROMPT" --chat --max-tokens 32 --threads "$THREADS" ${PLE[@]+"${PLE[@]}"} "${@:2}" \
