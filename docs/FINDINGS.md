@@ -440,7 +440,7 @@ and energy. One weekend on the M4 Max 48 GiB compared:
 - **eight speculation settings** of the MTP head on UD-Q4_K_XL.
 
 Every number here is llama.cpp 3a4d304 on Metal behind `redlite serve --qwen4`, not Red Lite's own Metal code, and
-nothing was run on a 24 GiB Mac. Each setting ran once, the xhard suite twice. Decode is the median of three 400-token greedy runs; energy is
+nothing was run on a 24 GiB Mac. Each setting ran once, the xhard suite twice per file. Decode is the median of three 400-token greedy runs; energy is
 the GPU counter alone, because the CPU counters do not move without root on macOS 27.
 
 <p align="center"><img src="img/qwen4_files_decode.svg" alt="Decode speed on code and prose of the Qwen4 builds on the M4 Max"></p>
@@ -489,6 +489,18 @@ the second run 332 to 358 hidden tests.
   runs, and the decode rate of the tasks fell into two levels (about 60 to 79 and 91 to 103 tok/s) that follow the
   power situation rather than the file (the cause was not measured). Tables: [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md), section 8; record
   `benchmarks/m4max-dev86-qwen4-xhard.json`.
+
+<p align="center"><img src="img/qwen4_xhard_settings.svg" alt="Tokens written and GPU energy of four xhard runs on Swift IQ3_S at different efforts and with self review"></p>
+
+**More thinking and a self review cost more and passed no more tasks.** Four more xhard runs on Swift's IQ3_S, on
+the M4 Max on the 100 W charger the same afternoon, passed 7 to 9 tasks each. Against `high` (9 tasks, 179K tokens, 65 kJ of GPU,
+36 min), `xhigh` wrote 1.7 times the tokens in 2.2 times the time and lost one task to the 1200 s limit with all its
+tests passing; one round of self review wrote 1.4 times the tokens in 2.4 times the time and passed 8; `low` passed
+9 with 24 % fewer tokens and 17 % less GPU energy. One run each, so this ranks nothing, but it gives no reason to
+make `xhigh` or `--review` the default ([REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md), section 9; record
+`benchmarks/m4max-dev86-qwen4-xhard-settings.json`). `redlite serve --qwen4 --idle-unload SECONDS` now unloads the
+model when idle. Measured with the same llama-server option on the M4 Max, the server's resident set went from 21.0
+and 23.8 GiB to 0.4 GiB and the next request took 1.5 and 1.9 s with the files still cached; the GPU drew nothing loaded or asleep, so this frees memory, not GPU energy.
 
 ## 12. What did not work
 

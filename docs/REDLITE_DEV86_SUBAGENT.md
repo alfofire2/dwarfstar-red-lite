@@ -2,10 +2,12 @@
 
 Status: implemented and used on one machine, an Apple M4 Max 48 GiB (macOS 27.0.1), with Qwen4-35B-A3B served by
 llama.cpp 3a4d304 on Metal behind `redlite serve --qwen4`. The loop guard, the tool-call timeout and the retries are
-synthetically tested (fake pi scripts in `tests/test_worker.py`); the retries have not acted in a real run yet,
-and no record shows the tool-call timeout acting in one. `redlite delegate` ran the xhard suite twice on five
-builds (section 8). Nothing here was measured on a 24 GiB Mac. None of it uses Red Lite's own Metal code: the
-native Metal decode of Qwen4 (`native/redmetal_qwen4.m`) has passed only a model-free parity test.
+synthetically tested (fake pi scripts in `tests/test_worker.py`); the retries have not acted in a real run yet
+(the one xhard run with `--retries 1` stopped no task), and no record shows the tool-call timeout acting in one.
+`redlite delegate` ran the xhard suite twice on five builds (section 8), then four more times on one build with
+other efforts, retries and a self review (section 9); the supervised run with Claude Code is not measured. Nothing
+here was measured on a 24 GiB Mac. None of it uses Red Lite's own Metal code: the native Metal decode of Qwen4
+(`native/redmetal_qwen4.m`) has passed only a model-free parity test.
 
 The aim: the local model as a worker that writes code for the owner's other tools (Claude Code, an agent on another
 machine, the pi coding agent, any OpenAI client), with the best ratio of quality, speed and energy that one Mac can
@@ -26,15 +28,16 @@ redlite delegate --cwd PROJECT --review 1 --task-file brief.txt     # the model 
 One task for Qwen4, run by the pi coding agent (`npm install -g @earendil-works/pi-coding-agent`) in the working
 directory, over the server's OpenAI endpoint (`redlite/worker.py`; nothing in it talks to the model directly). When
 nothing answers `/health` on the port, it starts `redlite serve --qwen4 --port PORT --context CONTEXT` detached,
-logs to `~/.cache/redlite/qwen4-server-PORT.log` and waits up to 600 s for it. pi runs with a provider written to a
-temporary directory, without extensions or skills, offline.
+logs to `~/.cache/redlite/qwen4-server-PORT.log` and waits up to 600 s for it. That server keeps the model loaded
+until it is stopped; for one that unloads when idle, start it yourself with `--idle-unload SECONDS` (section 9).
+pi runs with a provider written to a temporary directory, without extensions or skills, offline.
 
 | Option | Default | What it does |
 |---|---|---|
 | `TASK...` / `--task-file FILE` | | the task in plain words, or read from a file (`-` for stdin) |
 | `--cwd DIR` | `.` | the directory the model works in |
 | `--thinking` | `high` | reasoning effort: `off`, `low`, `high`, `xhigh` (`default` passes none) |
-| `--timeout S` | 3600 | the whole task, retries included |
+| `--timeout S` | 3600 | the whole task, retries included; with `--review`, each conversation (task, review, fix) has this limit of its own |
 | `--tool-timeout S` | 600 | a tool call still running after this long has its commands killed; 0 never (section 5) |
 | `--retries N` | 1 | starts the task again after a loop stop or a hung tool call (section 5) |
 | `--session NAME` | none | keeps the conversation; the same name later continues it |
@@ -95,6 +98,11 @@ the path). In Claude Code: ask for the local worker, or type `/redlite-worker`. 
   session, up to three rounds;
 - requirements, design, secrets, deployment, git history and the final judgement stay with the planner.
 
+The skill's advice on effort predates section 9. In that one run per setting, `xhigh` passed no more tasks than
+`high`, wrote 1.7 times the tokens and took 2.2 times the wall time, and lost one task to the time limit; a planner
+that picks it for a hard problem should give the task a longer `--timeout`. `low` passed as many tasks as `high`
+with 24 % fewer tokens.
+
 **pi.** `redlite setup-pi --qwen4 [--port P] [--context N]` adds the provider `redlite-qwen4` to pi's
 `models.json` (other providers are kept; a new file is created with mode 0600). Then
 `pi --provider redlite-qwen4 --model qwen4-35b-a3b`. The provider maps pi's thinking levels to the four efforts the
@@ -103,12 +111,13 @@ top-p 0.8, presence penalty 1.5 with thinking off.
 
 **Any OpenAI client.** Endpoint `http://HOST:PORT/v1`, model id `qwen4-35b-a3b`, `reasoning_effort` one of `off`,
 `low`, `high`, `xhigh` (llama-server answers 400 to `minimal`, `medium` and `max`). `GET /health` answers once the
-model is loaded; `redlite delegate` uses it to find a running server.
+model is loaded; `redlite delegate` uses it to find a running server. A server started with `--idle-unload
+SECONDS` gives its memory back after that many seconds without a request and reloads on the next one (section 9).
 
 **An agent on another machine.** The server listens on 127.0.0.1 unless told otherwise. For the network:
 
 ```bash
-redlite serve --qwen4 --host 0.0.0.0 --port 8080 --engine-args --api-key-file FILE
+redlite serve --qwen4 --host 0.0.0.0 --port 8080 --idle-unload 600 --engine-args --api-key-file FILE
 ```
 
 `--engine-args` passes the rest to llama-server; the client sends the key as a bearer token. The Hermes agent is one
@@ -131,7 +140,8 @@ unchanged: UD-Q4_K_XL from 40 GiB, UD-IQ3_XXS below. New downloads (part 1 only,
 The catalog fetches part 1 only: ISTA-DASLab ships its n-gram table as BF16 (41.0 GB) or Q8_0 (21.8 GB), and
 Swift's Q4_K_XL part 2 is the same file as unsloth's (below). When part 2 is not next to part 1,
 the launcher passes the smallest `*-00002-of-00002.gguf` under `models/qwen4/` to llama-server as `--ple`, and stops
-with a message when there is none. They get a 131072 context until measured.
+with a message when there is none. They get a 131072 context, the one the xhard runs used (sections 8 and 9);
+262144 was not tried with them.
 
 **The lent table is the same tensor.** Swift's published sha256 of its Q4_K_XL part 2 equals unsloth's UD-Q4_K_XL
 part 2 (11,520,258,240 bytes): the fine-tune did not change the table. On the M4 Max, unsloth's UD-Q4_K_XL and
@@ -184,7 +194,8 @@ The existing hard suite (6 tasks), pi alone, UD-Q4_K_XL, context 65536, MTP 2 dr
 Every effort passes 6 of 6: this suite no longer separates anything for Qwen4. Thinking off is not the fastest: it
 took more turns and evaluated about twice the prompt tokens of `low`. `low` was the fastest, and `xhigh` took 2.6
 times the time of `high` for the same result. Because the pass rate does not move, this sweep does not settle the
-default effort (`high` in `redlite delegate`).
+default effort (`high` in `redlite delegate`). The xhard suite at `low`, `high` and `xhigh` on one build (section 9)
+does not settle it either.
 
 ## 5. Speculation
 
@@ -227,7 +238,7 @@ reach 4 and 5 such repeats. The back-to-back rule fires on none of the 47 blocks
 (`config_parser` with UD-Q4_K_XL and with ISTA IQ3_S, 0 of 75 each) happened before the logs were kept, so nothing
 says what they were. No kept log holds a real loop: the rule in use is tested on written examples only
 (`tests/test_worker.py`). In the second xhard run (50 tasks, section 8) it stopped nothing, and no task of that
-run reached the time limit.
+run reached the time limit. In the 40 tasks of section 9 it stopped nothing either.
 
 The guard reads only the reasoning, so it does not catch an agent that wanders over
 many turns: the two `two_bugs` runs that reached the time limit in the speculation sweep (pi alone, no guard) had
@@ -245,7 +256,8 @@ only.
 **Retries.** After a loop stop or a hung tool call, `redlite delegate` starts the task again, up to `--retries`
 times (CLI default 1; the function's default is 0, so evaluations keep their earlier behaviour), within the same
 `--timeout` and only when at least 60 s are left. The new prompt says that a previous attempt was stopped and that
-files may be partly changed. Tested with a fake pi (`tests/test_worker.py`); it has not run with a real pi yet.
+files may be partly changed. Tested with a fake pi (`tests/test_worker.py`). The one xhard run with `--retries 1`
+(section 9) stopped no task, so the retry has still not acted with a real pi.
 
 ## 7. Evaluation tools
 
@@ -271,7 +283,9 @@ python3 scripts/dev/qwen4_bench.py --port 8091 --json out.json --energy .deps/re
 - Smoke runs, one task each, M4 Max: `--driver delegate` on `rename` passed in 10.3 s; `--driver claude` (Sonnet 5.5
   as supervisor) on `two_bugs` passed in 36.1 s wall with 1 delegation, 8 supervisor turns, 22.5K new and 102K
   cached input tokens, 1775 output tokens and $0.118; the model alone took 91 s on that task. `--driver delegate`
-  then ran the xhard suite twice on five builds (section 8).
+  then ran the xhard suite twice on five builds (section 8) and three more times on one build, `--driver review`
+  once (section 9). A run of the xhard suite with `--driver claude` is not valid: the supervisor's account had
+  reached its usage limit and every task ended in under 2 s, so the supervised comparison is still not measured.
 - The xhard suite (`scripts/dev/agent_tasks_xhard.py`): ten self-contained tasks of several minutes each (an
   interpreter from a specification, a refactor that must keep behaviour, a stale report rebuilt from data, a C
   port, a worker pool, a schema migration, a CLI report, a speed-up against a reference, a config parser, house
@@ -355,17 +369,128 @@ in the direction of Swift's claim of shorter reasoning, from two runs, not a mea
 file are the quick pass's (section 3), measured once per file, not these runs' columns. The default file per RAM
 class stays as it is; nothing here was run on a 24 GiB Mac.
 
+## 9. Effort, retries and self review on one build; unloading when idle
+
+Apple M4 Max 48 GiB (macOS 27.0.1), 2026-12-19 12:41 to 17:12, llama.cpp 3a4d304 on Metal behind `redlite serve
+--qwen4`, all four runs on the 100 W charger. The ten xhard tasks on SWIFT-ISTA-IQ3_S (no stops in section 8, and
+the fewest tokens written over its two runs there), one run per setting: driver `delegate` at thinking `high` with
+`--retries 1`, driver `review` (one round of self-review) at `high`, and driver `delegate` at `low` and at `xhigh`.
+The rest as in section 8: back-to-back loop rule, 600 s tool-call timeout, 1200 s per task, context 131072, MTP
+depth 2, temperature 1.0. Record: `benchmarks/m4max-dev86-qwen4-xhard-settings.json`; tables by
+`scripts/dev/xhard_report.py` on the four result files and the two of section 8, with the decode rate and the GPU
+joules per token written added. The first two rows are section 8's runs of the same build.
+
+| Setting | Power | Tasks passed | Hidden tests (of 360) | Tokens written (K) | Prompt tokens evaluated (K) | Wall min | GPU kJ | Decode tok/s | GPU J/token | Stops |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---|
+| high, retries 0 (section 8, r1) | 48 W, battery draining | 7 | 352 (97.8 %) | 178 | 113 | 52 | 41 | 71.9 | 0.231 | none |
+| high, retries 0 (section 8, r2) | 48 W, battery draining | 9 | 358 (99.4 %) | 172 | 98 | 53 | 39 | 74.4 | 0.229 | none |
+| high, `--retries 1` | 100 W | 9 | 358 (99.4 %) | 179 | 72 | 36 | 65 | 97.2 | 0.361 | none, so no retry |
+| high, self review (1 round) | 100 W | 8 | 353 (98.1 %) | 250 | 278 | 86 | 102 | 95.1 | 0.409 | none |
+| low | 100 W | 9 | 357 (99.2 %) | 137 | 129 | 40 | 54 | 97.5 | 0.392 | none |
+| xhigh | 100 W | 7 | 358 (99.4 %) | 308 | 186 | 78 | 112 | 96.3 | 0.365 | `worker_pool`: 1200 s limit |
+
+Hidden tests passed per task:
+
+| Task | high r1, r2 (section 8) | high, retries 1 | high, self review | low | xhigh |
+|---|---|---|---|---|---|
+| interp | 77/79, 77/79 | 79/79 | 77/79 | 76/79 | 79/79 |
+| refactor_split | 32/32, 32/32 | 30/32 | 27/32 | 32/32 | 32/32 |
+| stale_report | 18/18, 18/18 | 18/18 | 18/18 | 18/18 | 18/18 |
+| c_port | 36/36, 36/36 | 36/36 | 36/36 | 36/36 | 36/36 |
+| worker_pool | 16/16, 16/16 | 16/16 | 16/16 | 16/16 | 16/16 (over the limit) |
+| db_migrate | 27/29, 29/29 | 29/29 | 29/29 | 29/29 | 28/29 |
+| cli_report | 30/30, 30/30 | 30/30 | 30/30 | 30/30 | 30/30 |
+| fast_timeline | 23/23, 23/23 | 23/23 | 23/23 | 23/23 | 23/23 |
+| config_parser | 71/75, 75/75 | 75/75 | 75/75 | 75/75 | 74/75 |
+| house_rules | 22/22, 22/22 | 22/22 | 22/22 | 22/22 | 22/22 |
+
+**How to read it.**
+
+- **One run per setting.** At temperature 1.0 a difference of one or two tasks is noise, and every failed task in
+  these six runs lost at most 5 of its hidden tests or reached the time limit. Pass counts rank no setting.
+- **Costs compare among the four new runs, not with section 8.** All 40 tasks decoded at 91.1 to 103.3 tok/s, the
+  upper of the two levels of section 8; the two earlier runs of this build were at the lower one (66.0 to 84.0
+  tok/s per task in r1, 68.7 to 100.9 in r2, one task above 91). At that lower level the run decoded about a
+  quarter slower and its GPU spent about 36 % less energy per token written (0.23 against 0.36 J). The cause is
+  still not measured. Tokens written do not depend on the power level: the three runs at `high` wrote 172K to 179K.
+  The 100 W charger did not keep the battery up under the first run (45 % at 12:41, 19 % at 13:17), and the script
+  waited 28 min with the server stopped before the review run; it did not wait before `low` and `xhigh`.
+- **A task that passes every hidden test but reaches the limit counts as failed.** `xhigh` `worker_pool` passed 16
+  of 16 at 1200 s. That task also took 945 s at `low` (120 s at `high`): in both runs the mean GPU power over the
+  task was 6.8 W, so most of the time went to commands, not to writing; the event logs show the model running its
+  own stress loops of the pool again and again.
+- **The review driver gives each conversation its own limit.** The task, the review and the fix each get the time
+  left (`--timeout` in `redlite delegate --review` behaves the same way). `refactor_split` ran 1715 s in all: 515 s of
+  work, then a review stopped at 1200 s, so no fix round ran. It is counted on its score, 27 of 32.
+- **The retry did not act.** With `--retries 1` no task was stopped, so this run is a plain `high` run, and the
+  retry is still untested with a real pi.
+
+**What the runs show** (one run each, observations):
+
+- **Self review cost more and passed no more.** Against the `high` run of the same afternoon it wrote 1.4 times the
+  tokens, evaluated 3.9 times the prompt tokens (the reviewer reads the work in a new conversation), used 1.6 times
+  the GPU energy and 2.4 times the wall time, and passed 8 tasks against 9. The reviewer answered `LGTM` on 7 tasks,
+  listed defects on `interp` and `db_migrate`, and reached the limit on `refactor_split`; after the fix `interp` was
+  still at 77 of 79 and `db_migrate` at 29 of 29 (the scores before the fix are not recorded).
+- **`xhigh` cost more and passed no more.** 1.7 times the tokens and the GPU energy of `high`, twice the reasoning
+  characters (587K against 293K), 276 turns against 168, 2.2 times the wall time; 7 tasks passed, one of them lost
+  to the time limit with every test passing, and 358 of 360 hidden tests, the same as `high`.
+- **`low` passed as many tasks as `high` with fewer tokens.** 9 of 10 and 357 of 360, with 24 % fewer tokens and 17 %
+  less GPU energy; its wall time was 13 % longer, because of `worker_pool` above.
+- `interp`, missed by one to three tests in both runs of section 8, passed 79 of 79 at `high` with retries and at
+  `xhigh`: on this build the miss is not systematic.
+
+**For a caller.** One run per setting does not justify changing `redlite delegate`'s defaults, so they stay: keep
+`--thinking high`; `low` is a fair choice when tokens or energy matter (here it passed as many tasks, and on the hard
+suite it was the fastest, section 4); `xhigh` and `--review 1` cost 1.4 to 1.7 times the tokens and more than twice
+the wall time for no gain measured here, so neither is a default. A caller who picks `xhigh` should allow a longer
+`--timeout`; one who picks `--review 1` should expect a task to run up to three times `--timeout`. `--retries 1`
+costs nothing when nothing stops.
+Whether a stronger supervisor (the `claude` driver) does better is not measured: its run was invalid (section 7).
+
+### Unloading the model when idle
+
+```bash
+redlite serve --qwen4 --port 8080 --idle-unload 600     # the model leaves memory after 10 minutes without a request
+```
+
+`--idle-unload SECONDS` passes `--sleep-idle-seconds SECONDS` to llama-server (not passed by default). Measured with
+that llama-server option set to 45 s through `--engine-args`, before the launcher had the option, on the M4 Max at a
+131072 context with MTP, 12:32 to 12:36 on the 100 W charger, by a small script: two requests of an 8-token
+answer with thinking off; the server's resident set (`ps`), its `footprint` and the mean GPU power over 15 s; a wait
+to 70 s after the last request; the same readings asleep; two more requests.
+
+| File | Resident loaded / asleep | `footprint` loaded / asleep | GPU W loaded / asleep | Request warm | First request after sleep |
+|---|---|---|---|---:|---:|
+| ISTA-IQ3_S | 21.04 / 0.38 GiB | 4191 / 220 MB | 0.0 / 0.0 | 0.06 s | 1.50 s |
+| UD-Q4_K_XL | 23.84 / 0.38 GiB | 4193 / 219 MB | 0.0 / 0.0 | 0.06 s | 1.92 s |
+
+- **Unloading frees memory, not GPU power.** A loaded model that serves nothing drew 0.0 W on the GPU counter, as did
+  a sleeping one; CPU power is not measured.
+- **The reload ran with the files still in the file cache.** 1.5 and 1.9 s against 0.06 s warm; a
+  reload from the SSD after the cache was evicted is not measured. The resident set counts the mapped model pages:
+  how much of a loaded server's memory macOS could take back under pressure without the option is not measured
+  either. The resident sets here follow two short answers; section 3's (24.6 and 28.5 GiB at 65536) follow 25.6K-token
+  prompts.
+- **Sleep drops the KV cache** (llama-server's documentation): the next turn of a `--session` reads its whole
+  conversation again. Not measured.
+- `GET /health` answers while the server sleeps and does not wake it (the pinned llama.cpp's server README and
+  source), so `redlite delegate` finds a sleeping server and does not start a second one; not exercised in a run.
+  The server `redlite delegate` starts by itself does not pass the option.
+
 ## Scope boundary
 
 - Every number is from one Apple M4 Max 48 GiB (macOS 27.0.1) through llama.cpp 3a4d304 on Metal. Nothing was run
   on a 24 GiB Mac (the M4 Pro is offline).
 - The sweeps (reasoning effort, speculation) ran once per setting, and the quick pass ran the hard suite once per
-  file. That suite is saturated; none of these runs ranks efforts or files on quality.
+  file. That suite is saturated; none of these runs ranks efforts or files on quality. The xhard runs of efforts,
+  retries and self review (section 9) ran once per setting on one build and rank no setting either.
 - The loop guard, the tool-call timeout and the retries are tested with fake pi scripts only. The retries have not
-  acted in a real run, and the loop guard's rule has not met a real loop: in the second xhard run it stopped
-  nothing in 50 tasks.
-- The `claude` driver was smoke-tested on one task; the `delegate` driver ran the xhard suite twice on five files;
-  the `review` driver has no recorded run here.
+  acted in a real run (the one xhard run with `--retries 1` stopped no task), and the loop guard's rule has not met
+  a real loop: in the second xhard run and in section 9 it stopped nothing in 90 tasks.
+- The `claude` driver was smoke-tested on one task, and its one xhard run is invalid (the supervisor's account had
+  reached its usage limit): the supervised comparison is not measured. The `delegate` driver ran the xhard suite
+  twice on five files and three more times on one; the `review` driver ran it once, with one round.
 - GPU energy is the GPU counter only; the CPU and memory counters do not move without root on macOS 27.
 - The KL divergence of the Swift builds is a distance from the base model, mixing quantization and fine-tuning.
 - No caller other than pi and the evaluation's headless Claude Code ran against the server in these notes; Hermes'
@@ -375,5 +500,10 @@ class stays as it is; nothing here was run on a 24 GiB Mac.
 - The xhard suite ran twice per file on five builds (section 8). The two runs used different loop rules, so they
   are not two samples of one setup, and with one run per file per round they rank no file. Their wall time and GPU
   energy were taken under a power state that was not controlled and do not compare files.
-- In those 100 tasks the retries were off (`--retries 0`); whether the tool-call timeout acted in any of them is not
-  recorded in the result files.
+- In those 100 tasks the retries were off (`--retries 0`); whether the tool-call timeout acted in any of them, or in
+  the 40 tasks of section 9, is not recorded in the result files.
+- Section 9's four runs were all on the 100 W charger and decoded at the upper level; their wall time and GPU energy
+  compare with each other, not with section 8's runs.
+- `--idle-unload` is tested by its command line only (`tests/test_qwen4.py`). The measurement of section 9 used the
+  same llama-server option through `--engine-args`, with the model files in the file cache; a reload from the SSD,
+  the cost of a dropped KV cache and a sleeping server found by `redlite delegate` are not measured.

@@ -95,6 +95,21 @@
   - `redlite-qwen4` passes the short parity checks against llama.cpp on Metal on ISTA-DASLab's IQ3_S and IQ3_XXS and
     Swift's IQ3_S, each with unsloth's n-gram table: same argmax on 48 document and 60 chat tokens, logits within
     1.3e-4, greedy text identical. CPU reference only; the Metal decode has still not run on a real model.
+- **`redlite serve --qwen4 --idle-unload SECONDS`** (dev86) passes `--sleep-idle-seconds` to llama-server: the model
+  leaves memory after that many seconds without a request and the next request loads it again. Off by default; the
+  server `redlite delegate` starts by itself does not pass it.
+  - M4 Max 48 GiB, the same llama-server option at 45 s through `--engine-args`: the server's resident set went from
+    21.04 GiB (ISTA-DASLab IQ3_S) and 23.84 GiB (UD-Q4_K_XL) to 0.38 GiB; the next request took 1.5 and 1.92 s with
+    the files still in the file cache (0.06 s warm). The GPU drew 0.0 W loaded and asleep: it frees memory, not GPU
+    energy. A reload from the SSD is not measured.
+- **xhard at other efforts, with retries and with self review** (dev86, M4 Max 48 GiB, llama.cpp 3a4d304 on Metal,
+  Swift IQ3_S, one run each, all on the 100 W charger). `high` with `--retries 1`: 9 of 10 tasks, 179K tokens, 65 kJ
+  of GPU, 36 min (no task was stopped, so the retry did not act); one self-review round: 8, 250K, 102 kJ, 86 min;
+  `low`: 9, 137K, 54 kJ, 40 min; `xhigh`: 7, 308K, 112 kJ, 78 min, one task lost to the 1200 s limit with every
+  hidden test passing. It ranks no setting; the defaults of `redlite delegate` stay. A run with the `claude` driver
+  is invalid (the supervisor's account had reached its usage limit), so the supervised comparison is not measured.
+  `docs/REDLITE_DEV86_SUBAGENT.md` (section 9), `benchmarks/m4max-dev86-qwen4-xhard-settings.json` and the
+  `qwen4_xhard_settings` chart.
 
 ## 0.9.8 — 2026-10-21
 

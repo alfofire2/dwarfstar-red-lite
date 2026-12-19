@@ -1197,6 +1197,65 @@
    "sources": [
     "benchmarks/m4max-dev86-qwen4-xhard.json"
    ]
+  },
+  {
+   "id": "qwen4_xhard_settings",
+   "title": "Qwen4 on the xhard suite, four settings on Swift IQ3_S (M4 Max 48 GiB, llama.cpp)",
+   "unit": "per run of ten tasks: tokens written in thousands, and GPU kJ; tasks passed of 10 in brackets",
+   "note": "One build (Swift IQ3_S, 16.61 GB), redlite delegate through pi, 1200 s per task, context 131072, MTP depth 2, llama.cpp 3a4d304 on Metal behind redlite serve --qwen4, 2026-12-19, all four runs on the 100 W charger (dev86). One run per setting: a gap of one or two tasks is noise. The retry never acted (no task was stopped). xhigh lost worker_pool to the 1200 s limit with its 16 tests passing. Self review: one round, the same model in a second conversation. GPU energy only; not comparable with the qwen4_xhard runs, most of which ran at a lower power level. Nothing measured on 24 GiB.",
+   "series": [
+    "tokens (K)",
+    "GPU kJ"
+   ],
+   "bars": [
+    {
+     "label": "low",
+     "values": [
+      136.7,
+      53.7
+     ],
+     "texts": [
+      "137K (9/10)",
+      "54 kJ"
+     ]
+    },
+    {
+     "label": "high, retries 1",
+     "values": [
+      179.5,
+      64.7
+     ],
+     "texts": [
+      "179K (9/10)",
+      "65 kJ"
+     ]
+    },
+    {
+     "label": "high, self review",
+     "values": [
+      249.9,
+      102.2
+     ],
+     "texts": [
+      "250K (8/10)",
+      "102 kJ"
+     ]
+    },
+    {
+     "label": "xhigh",
+     "values": [
+      307.9,
+      112.5
+     ],
+     "texts": [
+      "308K (7/10)",
+      "112 kJ"
+     ]
+    }
+   ],
+   "sources": [
+    "benchmarks/m4max-dev86-qwen4-xhard-settings.json"
+   ]
   }
  ]
 }

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="870" height="384" viewBox="0 0 870 384">
+<style>.bg{fill:#ffffff}text{font-family:-apple-system,Helvetica,Arial,sans-serif;fill:#24292f}.t{font-size:15px;font-weight:600}.n{font-size:11px;fill:#57606a}.l{font-size:12px}.v{font-size:12px;font-weight:600}.g{stroke:#d0d7de}@media (prefers-color-scheme:dark){.bg{fill:#0d1117}text{fill:#e6edf3}.n{fill:#8d96a0}.g{stroke:#30363d}}</style>
+<rect class="bg" width="870" height="384"/>
+<text class="t" x="10" y="24">Qwen4 on the xhard suite, four settings on Swift IQ3_S (M4 Max 48 GiB, llama.cpp)</text>
+<rect x="230" y="38" width="12" height="12" fill="#d64545"/><text class="l" x="247" y="48">tokens (K)</text>
+<rect x="340" y="38" width="12" height="12" fill="#3b7dd8"/><text class="l" x="357" y="48">GPU kJ</text>
+<text class="l" x="222" y="98" text-anchor="end">low</text>
+<rect x="230" y="76" width="208.7" height="15" rx="2" fill="#d64545"/><text class="v" x="443.7" y="88">137K (9/10)</text>
+<rect x="230" y="94" width="82.0" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="317.0" y="106">54 kJ</text>
+<text class="l" x="222" y="144" text-anchor="end">high, retries 1</text>
+<rect x="230" y="122" width="274.0" height="15" rx="2" fill="#d64545"/><text class="v" x="509.0" y="134">179K (9/10)</text>
+<rect x="230" y="140" width="98.8" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="333.8" y="152">65 kJ</text>
+<text class="l" x="222" y="190" text-anchor="end">high, self review</text>
+<rect x="230" y="168" width="381.5" height="15" rx="2" fill="#d64545"/><text class="v" x="616.5" y="180">250K (8/10)</text>
+<rect x="230" y="186" width="156.0" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="391.0" y="198">102 kJ</text>
+<text class="l" x="222" y="236" text-anchor="end">xhigh</text>
+<rect x="230" y="214" width="470.0" height="15" rx="2" fill="#d64545"/><text class="v" x="705.0" y="226">308K (7/10)</text>
+<rect x="230" y="232" width="171.7" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="406.7" y="244">112 kJ</text>
+<text class="n" x="10" y="299">per run of ten tasks: tokens written in thousands, and GPU kJ; tasks passed of 10 in brackets. One build (Swift IQ3_S, 16.61</text>
+<text class="n" x="10" y="314">GB), redlite delegate through pi, 1200 s per task, context 131072, MTP depth 2, llama.cpp 3a4d304 on Metal behind redlite</text>
+<text class="n" x="10" y="329">serve --qwen4, 2026-12-19, all four runs on the 100 W charger (dev86). One run per setting: a gap of one or two tasks is</text>
+<text class="n" x="10" y="344">noise. The retry never acted (no task was stopped). xhigh lost worker_pool to the 1200 s limit with its 16 tests passing.</text>
+<text class="n" x="10" y="359">Self review: one round, the same model in a second conversation. GPU energy only; not comparable with the qwen4_xhard runs,</text>
+<text class="n" x="10" y="374">most of which ran at a lower power level. Nothing measured on 24 GiB.</text>
+</svg>

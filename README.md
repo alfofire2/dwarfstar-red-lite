@@ -333,7 +333,9 @@ In short:
   of 0.074 against 0.030. The MTP head at depth 2 adds 41 % on code and 17 % on prose. The six-task agent suite
   passes at every effort and on almost every file, so it no longer ranks them. Two runs of the ten-task xhard suite
   through `redlite delegate` (thinking high, 131072 context) did not rank five builds either: each passed 7 to 9
-  tasks per run, and the two runs used different loop guards
+  tasks per run, and the two runs used different loop guards. On one build, effort `xhigh` and one round of self
+  review wrote 1.4 to 1.7 times the tokens of `high` in more than twice the time and passed no more tasks; `low`
+  passed as many with 24 % fewer tokens (one run each). `--idle-unload SECONDS` gives the memory back between uses
   ([FINDINGS, section 11](docs/FINDINGS.md#11-qwen4-as-a-local-sub-agent)).
 - Why, and what did not work: [docs/FINDINGS.md](docs/FINDINGS.md). The charts are drawn from
   `benchmarks/charts.json` by `scripts/dev/make_charts.py`.
