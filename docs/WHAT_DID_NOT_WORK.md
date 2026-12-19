@@ -438,6 +438,29 @@ them.
   now wants 6 copies of one passage back to back: it fires on none of the 47 blocks, and no real loop was recorded
   to test it on.
 
+- **The Qwen4 Metal prefill read expert slabs that were not resident (dev86): wrong from the second chunk on.** The
+  first real-model run of `scripts/dev/qwen4_metal_check.sh` (M4 Max, ISTA-DASLab IQ3_S, 4096 MiB expert cache)
+  passed token-by-token decode and a prompt in one chunk, and failed with chunks of 16: from the first token of the
+  second chunk the streams differed by 0.1 to 5 relative, 1750 expert-set mismatches over 64 tokens. A 20-token run
+  with no eviction showed it too, with layers 0 to 4 right and layer 5 wrong. The batched expert encoder of
+  `redmetal_topk.m` calls `useResource` on the slabs of a plan only when the plan spans at most three of them;
+  beyond that it counts on the pool's residency set being attached to the queue (macOS 15+). `redmetal_engine.m`
+  attaches it; the Qwen4 backend, with a queue of its own, did not. In a second chunk a layer's plan mixes hits in
+  older slabs with misses loaded into a slab created just then, and that slab, never made resident, was read as
+  zeros. Fixed by the same attachment in `rl_qwen4_metal_open`. The model-free test had chunks of every size and
+  passed, because its fixture (8 experts per layer) never had a plan over more than three slabs; with 64 experts it
+  had such plans and still passed, because every slab had been made resident by an earlier decode encoder. Its new
+  case, a fresh backend with one-token chunks and then one chunk of 24 tokens, failed at layer 5 (2.5e-01) before
+  the fix. Slabs that some earlier command buffer made resident can read correctly without being resident: a test
+  of residency needs a slab first touched by the encoder under test.
+
+- **The routed-expert size as the Qwen4 Metal cache for full residency (dev86): too small.** ISTA-DASLab's IQ3_S
+  has 12.22 GiB of routed experts, but a 13312 MiB cache held 7888 slots and evicted (12935 loads in a 1745-token
+  run on the M4 Max). The file's layers have no slot class that holds 576 slots, so the pool falls back to uniform
+  slots of the largest triplet in the file, 1.69 MiB: that is the MTP block's (`blk.40`, which the Metal decode does
+  not run), not the trunk's 1.29 MiB.
+  10240 trunk experts then need about 16.9 GiB: 17408 MiB gave 10315 slots and no eviction.
+
 ## Not reached, blocked or not attempted
 
 - **GitHub CI green (dev28): not reached, then removed (2026-10-03).** GitHub refused to start hosted jobs on

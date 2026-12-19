@@ -2,9 +2,10 @@
 
 Status: baseline measured; the launcher serves Qwen4 through llama.cpp (section 4), also as a sub-agent
 (`redlite delegate`, [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md)). Native port: the CPU reference is
-checked against llama.cpp (stages 1 and 2); a Metal decode and the tokenizer exist (stage 3), the Metal decode with
-model-free parity only. Nothing of Qwen4 runs in Red Lite's native runtime on a real model yet. Apple M4 Max 48 GiB
-(macOS 27.0.1), 2026-12-09/10 and 2026-12-18/19. The M4 Pro 24 GiB was offline: no number here is from a 24 GiB Mac.
+checked against llama.cpp (stages 1 and 2); the Metal decode, the batched prefill and the tokenizer exist (stages 3
+and 4). The Metal path matches the CPU reference on two real files over short prompts (up to 68 tokens), at about a
+third of llama.cpp's decode speed with MTP drafts and a tenth of its prompt speed (ISTA IQ3_S); it is a tool, not
+served. Apple M4 Max 48 GiB (macOS 27.0.1), 2026-12-09/10 and 2026-12-18/19. The M4 Pro 24 GiB was offline: no number here is from a 24 GiB Mac.
 
 Goal: replace Qwen3-Coder-Next by Qwen4-35B-A3B (Qwen, 2026-12-04, Apache 2.0) for long autonomous coding tasks:
 reasoning on, a context of at least 262K, and at equal memory a better file than a generic runner allows (24 GiB
@@ -101,7 +102,7 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
 2. **Done on the CPU.** CPU reference of the whole graph, checked against llama.cpp activations, logits, router
    choices and greedy tokens (section 6). The MTP block is not in it yet.
 3. Metal decode: dense kernels, K-quant expert kernels on the existing pool, hyper-connections, QSA, PLE.
-   - **Implemented, model-free parity only (stage 3b, `native/redmetal_qwen4.m`).** One token at a time with
+   - **Implemented; real-model parity on two files, short prompts (stage 3b, `native/redmetal_qwen4.m`).** One token at a time with
      persistent state, behind `rl_qwen4` (not inside `rl_engine`). On the GPU: every matrix product (the engine's
      row kernels per quant type on weights wrapped in place from the mapped file), the hyper-connection reads and
      writes, the Gated DeltaNet, the attention with its indexer, the shared expert, the routed experts (the
@@ -111,8 +112,34 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
      the indexer selects. `redlite-qwen4-metal-test` (`scripts/build_qwen4_metal.sh`, in `make native`): a
      synthetic 16-layer `qwen4exp` GGUF with the real files' tensor types and their 4 residual streams, 40 tokens
      CPU against Metal, 31 past the indexer's top-k: router ids and kept blocks equal on every layer and token,
-     streams within 2.56e-05 of the largest value, logits 2.25e-05, bit-identical after a reset (M4 Max). `redlite-qwen4 metal-parity MODEL`
-     and `redlite-qwen4 generate --metal` are built for the real-model check and have not run: no speed is claimed.
+     streams within 2.56e-05 of the largest value, logits 2.25e-05, bit-identical after a reset (M4 Max).
+   - **Real model, 2026-12-19 (M4 Max 48 GiB, macOS 27.0.1, expert cache 4096 MiB).** `scripts/dev/qwen4_metal_check.sh`
+     against the CPU reference in the same process, on ISTA-DASLab's GSQ-RCO IQ3_S (`models/qwen4/ISTA-IQ3_S/...`, with
+     UD-Q4_K_XL's part 2 as `--ple`) and on Unsloth's UD-Q4_K_XL (`models/qwen4/UD-Q4_K_XL/...`). Every run: argmax,
+     router expert sets and kept blocks equal on every token and layer (no near-tie needed).
+
+     | Run | Tokens | ISTA IQ3_S: worst layer rel / logit abs | UD-Q4_K_XL: worst layer rel / logit abs |
+     |---|---:|---|---|
+     | decode, token by token | 24 | 1.59e-06 / 1.395e-05 | 1.46e-06 / 1.049e-05 |
+     | prefill in chunks of 16, then 4 decoded | 64 | 3.57e-06 / 3.096e-05 | 3.26e-06 / 4.065e-05 |
+     | prefill in chunks of 5 (last one short), then 4 decoded | 28 | 1.36e-06 / 1.526e-05 | 1.58e-06 / 1.335e-05 |
+     | prefill in one chunk, then 8 decoded | 68 | 5.24e-06 / 3.096e-05 | 7.36e-06 / 5.209e-05 |
+     | chat answer, 35 prompt + 5 tokens, `generate` CPU and `--metal --batch 512` | 40 | the same text | the same text |
+
+     The cache evicted in these runs (2427 and 1865 slots). Not covered on a real model: positions past the indexer's
+     2048 tokens, so the block choice ran only in the model-free test, and any prompt longer than 68 tokens in a
+     parity run. The first run failed with chunks of 16: the expert slabs were not resident for the Qwen4 queue
+     (`docs/WHAT_DID_NOT_WORK.md`); the fix attaches the pool's residency set, as the Qwen3-Next engine does.
+   - **First speed measurement, not a tuned benchmark** (same Mac, same day, ISTA IQ3_S): `redlite-qwen4 generate
+     --chat --metal --batch 512 --max-tokens 200 --cache-mib 17408`, a prompt of 1546 tokens (a C function to explain),
+     three runs: prompt 103.4, 103.5, 103.4 tok/s, decode 32.9, 32.9, 32.9 tok/s, the same 200 tokens each time. The
+     cache held every expert the runs used (9314 loads into 10315 slots, no eviction), and the prompt time includes
+     loading them (11.1 GiB from the mapped file). llama.cpp on the same file and Mac
+     (`benchmarks/m4max-dev86-qwen4-files.json`): 1101.7 tok/s on a 3440-token prompt and 110.7 tok/s decode on code
+     with its MTP draft at depth 2; without MTP it was measured on UD-Q4_K_XL only, 75.1 tok/s
+     (`benchmarks/m4max-dev86-qwen4-speculation.json`). The native path is far from llama.cpp: about a tenth of its
+     prompt speed, 0.30 of its decode speed with drafts and 0.44 of its draft-free figure on the other file, with one
+     GPU sync per layer and token.
    - Still planned: `rl_engine` learns the second architecture, so the server, the sampler, `redlite-generate` and
      the state checkpoints stay the ones Red Lite has; its CPU backend for Qwen4 is `redlite_native_qwen4.c`.
    - The dense GEMV kernels already read F32, Q8_0, Q4_K, Q5_K, Q6_K, IQ2_XXS and the IQ3 family with IQ4_XS. The
@@ -155,7 +182,8 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
      user turn with thinking off). `scripts/dev/qwen4_tokenizer_check.sh`: 71 lines in three modes identical to
      llama.cpp at the Qwen4 pin on UD-Q4_K_XL and on ISTA-DASLab's IQ3_XXS (M4 Max, CPU). The chat template is not
      rendered natively beyond that one-turn prefix.
-4. Batched prefill. **Implemented, model-free parity only** (`rl_qwen4_metal_prefill`, `native/redmetal_qwen4.m`):
+4. Batched prefill. **Implemented; real-model parity on two files, short prompts** (`rl_qwen4_metal_prefill`,
+   `native/redmetal_qwen4.m`; results and speed in stage 3 above):
    a chunk of tokens goes through the stack layer by layer; every matrix product over the whole chunk (the
    `rl_rowsb_*` kernels of the Qwen3-Next prefill), the experts as (expert, token) pairs through the batched expert
    executor, the element-wise and per-head kernels in one dispatch per chunk. Still per token inside a dispatch: the
@@ -166,9 +194,9 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
    - `redlite-qwen4-metal-test`: on the synthetic GGUF (blocks of 2, and of 4 with a 2 MiB expert cache), 40 tokens
      in chunks of 1, 3, 8, 16 and 40 then 8 decode steps: router ids and kept blocks equal to the Metal decode's,
      streams and logits within 3.8e-5 of the decode and of the CPU reference, bit-identical after a reset; decode
-     itself unchanged bit for bit (M4 Max).
-   - `redlite-qwen4 metal-parity MODEL --batch N` and `generate --metal --batch N` are the real-model checks, not yet
-     run; no prompt speed is claimed.
+     itself unchanged bit for bit (M4 Max). Since the residency fix also a fresh backend on a fixture of 64 experts
+     per layer: 16 one-token chunks, then one chunk of 24 whose expert plans span more than three slabs, one of them
+     new (before the fix: streams after layer 5 off by 2.5e-01).
 5. MTP, the server (template, reasoning, tool calls), state checkpoints.
 6. Long context: 8-bit or half KV, selection cost at 262K and beyond.
 7. 24 GiB: bounded cache with 4 to 5 bit experts against the 3-bit file, on the M4 Pro; Red Lite mixes.
@@ -266,8 +294,10 @@ difference cannot cause the next: with that, the worst logit difference over the
   and UD-Q6_K_XL passed the short checks (48 and 60 tokens, two greedy continuations), and so did ISTA-DASLab's
   IQ3_S and IQ3_XXS and Swift's IQ3_S against the Metal oracle, each with unsloth's n-gram table. It has no MTP
   block; the tokenizer is checked against llama.cpp on two files, the chat template only as a fixed one-turn prefix.
-- The Metal decode passed a model-free parity test on a synthetic GGUF and nothing else: it has not run on a real
-  model, and Red Lite's native runtime still does not run Qwen4 at a usable speed.
+- The Metal decode and prefill match the CPU reference on two files (ISTA IQ3_S, UD-Q4_K_XL) over at most 68 tokens
+  with a 4096 MiB cache, on the M4 Max only; positions past 2048 (the block choice) did not run on a real model. Its
+  one speed figure (ISTA IQ3_S, 103 tok/s prompt, 33 tok/s decode, three runs) is a first measurement on one prompt,
+  far below llama.cpp, and Red Lite does not serve Qwen4 natively.
 - The parity oracle must run on Metal: llama.cpp's CPU backend quantizes the activations, and its worst layer
   differs by the order of 1e-2 (3.1e-2 on UD-IQ3_XXS, 6.7e-2 on ISTA IQ3_S; `docs/WHAT_DID_NOT_WORK.md`).
 - The selection is checked up to 2200 positions (at most 38 of 550 blocks dropped). Long contexts, where most blocks
