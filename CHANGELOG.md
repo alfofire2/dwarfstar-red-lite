@@ -157,6 +157,23 @@
     logit abs 1.173e-04, worst layer rel 1.15e-04); speed runs decode 60.12 (cold), 70.53, 68.87 tok/s, prompt
     101.75, 119.35, 119.35, the same text in all three. README states the current figure (about 69 tok/s, every
     expert resident, no MTP; llama.cpp about 110 with the MTP draft).
+  - Third round, 2026-12-20 (ISTA IQ3_S, 17408 MiB, battery 80 %, alternated against the binary before, same 200
+    ids in every run). Prefill: the products of chunks of 32 tokens or more dequantized to float32 and run by the
+    MPS GEMM (the Qwen3-Next prefill's `enc_gemm`), prompt 117.7 -> 651.9 tok/s, `RL_QWEN4_GEMM=0` for A/B; the
+    tiled `attn_fa_b2` while every token attends every position, 656.7 -> 754.1, `RL_QWEN4_ATTN_FA=0`; the chunk's
+    CPU router on GCD threads, 763.9 -> 838.3, `RL_QWEN4_PAR_ROUTER=0`. Decode: the FFN in five dispatches fewer
+    per layer (router with the shared scalar gate, shared gate + up + SiLU, and `redmetal_topk_down_hc`: expert
+    down + weighted sum + the hyper-connection write), 69.02 -> 70.62 tok/s over six pairs,
+    `RL_QWEN4_FFN_FUSE=0`. The BF16 matrices read in place by the decode rows saved 0.3 ms of GPU time per token in
+    profile 1 but +0.2 % in the runs, reverted. `RL_QWEN4_PROFILE=3` / `4` profile the prefill chunks.
+  - Kept code (f343f67), 1546-token prompt, 200 tokens, three runs, battery 80 %, 100 W: ISTA IQ3_S prompt 849.3
+    tok/s, decode 70.9; UD-Q4_K_XL with every expert resident (22528 MiB) prompt 586.6, decode 64.3. llama.cpp on
+    ISTA IQ3_S the same hour (`qwen4_bench.py`): without MTP prompt 1192.9 tok/s (3440 tokens), decode 77.8 on
+    code; with MTP 105.2. `docs/REDLITE_DEV86_QWEN4_PLAN.md`, stage 3, `benchmarks/m4max-dev86-qwen4-metal.json`
+    (`third_round`).
+  - Checks on f343f67: `qwen4_metal_check.sh --long` on ISTA IQ3_S with 17408 MiB, all seven OK (2551 tokens:
+    argmax, expert and block set mismatches 0, worst layer 8.42e-04 at one token, 9.95e-05 with `RL_QWEN4_GEMM=0`);
+    the short check on UD-Q4_K_XL with 4096 MiB and with 22528 MiB (GPU-routed), all OK, chat answer identical.
 - **Qwen3-Next regression on this branch** (M4 Max 48 GiB, 2026-12-19, at e96fad1): `scripts/regress_m4.sh` on the
   reference IQ2_XXS file, pass=60 fail=0 skip=0. The Qwen4 Metal decode changes that came after it touch only
   `native/redmetal_qwen4.m`, which no Qwen3-Next binary links.

@@ -306,13 +306,118 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
      ids in all three runs. The two warm runs agree with the 69.27 / 118.8 above. Current figure of the native
      decode: about 69 tok/s on one file, every expert resident, no MTP; llama.cpp on the same file decodes about 110
      tok/s with the MTP draft (110.7, depth 2).
+   - **Third round, 2026-12-20 03:00 to 03:40 (M4 Max 48 GiB, macOS 27.0.1, ISTA IQ3_S, 17408 MiB cache, GPU-routed,
+     the speed command above with `--threads 12`, battery 80 %; `pmset` read a 70 W adapter for attempts 7 to 9 and
+     100 W from attempt 10 on).** Five attempts, one change each, each measured in alternation against the binary
+     before it (single runs, three pairs; six for attempts 10 and 11), each through the model-free tests (also with
+     its switch off) and `qwen4_metal_check.sh` on ISTA IQ3_S with 17408 MiB (every check OK, every mismatch count
+     0). The 200 generated ids were the same in every run of every binary. The profile 1 of the decode had shown the
+     step to be GPU-bound, so the round first took the prompt, which was 6 times slower than llama.cpp: a prefill
+     attempt is kept when the prompt median gains more than 2 % and `RL_QWEN4_PROFILE=3` (profile 1 of the prefill
+     chunks) shows less time per chunk; a decode attempt when the decode median gains more than 2 % and profile 1
+     shows less time per token.
+
+     | Attempt | Before: medians (runs) | After: medians (runs) | Kept |
+     |---|---|---|---|
+     | 7. prefill products by the MPS GEMM | d430560: prompt **117.68** (118.01, 117.01, 117.68), decode 69.65 | prompt **651.93** (656.19, 642.74, 651.93), decode 68.79 | yes (f2f9cfc) |
+     | 8. prefill attention on `attn_fa_b2` | f2f9cfc: prompt **656.73** (656.92, 656.73, 615.28), decode 69.03 | prompt **754.05** (773.21, 754.05, 739.35), decode 68.94 | yes (0357c56) |
+     | 9. prefill router on GCD threads | 0357c56: prompt **763.94** (765.30, 763.94, 757.28), decode 69.00 | prompt **838.27** (852.01, 838.27, 825.99), decode 70.41 | yes (efb4c2e) |
+     | 10. decode FFN in fewer dispatches | efb4c2e: decode **69.02** (70.28, 68.97, 69.07, 69.01, 69.02, 68.97) | decode **70.62** (70.66, 71.45, 70.49, 70.52, 71.78, 70.57), +2.3 % | yes (f343f67) |
+     | 11. BF16 matrices read in place by the decode rows | f343f67: decode **70.76** (70.83, 70.43, 70.61, 70.68, 71.80, 71.22) | decode **70.90** (70.83, 71.00, 72.05, 70.89, 70.84, 70.90), +0.2 % | no |
+
+     7. Every product of a chunk of 32 tokens or more, as the Qwen3-Next prefill's `enc_gemm` does it: the matrix
+        dequantized to float32 by the engine's `rl_dq_*` kernels into one private scratch buffer (an F32 matrix is
+        used as it is), then `MPSMatrixMultiplication`. Profile 3 at the baseline: 3481 ms per 512-token chunk, the
+        batched row kernels most of it (Q5_K 1544 ms, the DeltaNet products 1800 ms); after: 775 ms. The streams of
+        the model-free test move from 2.06e-05 to 2.74e-05 (bound 1e-03), the real-model check from 5.24e-06 to
+        1.57e-05 worst layer on the 512-token chunk. `RL_QWEN4_GEMM=0` for A/B.
+     8. A chunk whose tokens all attend every position (up to the indexer's top-k) runs dev65's tiled `attn_fa_b2`
+        (16 tokens by one query head per threadgroup, key blocks of 32) on the same K/V and gate layout; the K/V
+        caches gained 32 padding positions for its whole key blocks. Attention kernels 92 -> 8.9 ms per chunk. The
+        model-free test does not reach it (its head size is not 256); the real-model check does (chunks of 16, 5 and
+        68 tokens). `RL_QWEN4_ATTN_FA=0` for A/B.
+     9. The CPU router of a chunk (softmax and top-k of each token's 256 logits) on GCD threads, 16 tokens per job,
+        same choices: router 52 -> 10.7 ms per chunk, chunk 505 -> 454 ms. `RL_QWEN4_PAR_ROUTER=0` for A/B.
+     10. Decode only, three fusions in the FFN: the router and the shared expert's scalar gate in one `q4_rows_wide`
+        dispatch; the shared expert's gate, up and SiLU in one (`q4_sh_gu`); the routed experts' down projection,
+        weighted sum and the hyper-connection write in one (`redmetal_topk_down_hc` in `redmetal_topk.m`, dev75's
+        `down_tail` with Qwen4's write in place of the residual add). Five dispatches fewer per layer. Profile 1: 13.81
+        -> 13.72 ms per token. `RL_QWEN4_FFN_FUSE=0` for A/B.
+     11. The decode rows of the BF16 matrices (`attn_k`, `attn_v`, the indexer projections, `ssm_beta_alpha`, the
+        n-gram key and value, `output_hc_*`: 241 MiB of float32 copies per token on this file) read the mapped BF16
+        in place, half the bytes, the same sums (bit-identical in both tests). Profile 1: 13.75 -> 13.48 ms, GPU busy
+        13.21 -> 12.91 ms, but the decode median moved 0.2 %. Below the bar, reverted
+        (`docs/WHAT_DID_NOT_WORK.md`).
+
+     Not retried: concurrent encoders and the fused hyper-connection read. Other attempts considered and not made: the
+     gate/up lanes of the expert executor (16, the default, measured 72.55 tok/s in one run against 71.39 with 8,
+     70.42 with 32 and 69.16 with 4).
+
+     **Speed of the kept code (f343f67), 2026-12-20 03:36 to 03:41, battery 80 to 79 %, 100 W.** Same command and
+     prompt (1546 tokens, 200 generated), three runs each:
+
+     | File | Cache | Prompt tok/s | Decode tok/s |
+     |---|---|---|---|
+     | ISTA IQ3_S (`--ple` UD-Q4_K_XL part 2) | 17408 MiB: 10240 of 10315 slots | 637.30 (first after the other file), 849.26, 851.28: **849.26** | 70.26, 70.86, 71.13: **70.86** |
+     | UD-Q4_K_XL | 22528 MiB: 10240 of 10261 slots | 587.82, 586.61, 585.56: **586.61** | 64.33, 64.30, 64.42: **64.33** |
+
+     UD-Q4_K_XL needs about 22.0 GiB for every expert (20.9 GiB of experts in 2.2 MiB slots); 24576 MiB gave 10240 of
+     11194 slots and the same speed. Three more runs of it with 22528 MiB: decode 64.54, 64.09, 63.79, prompt 585.4 to
+     588.1. On the bench's code prompt (54 tokens, 400 generated, ISTA IQ3_S): decode 69.57, 71.47, 70.97.
+
+     **llama.cpp on the same file, the same hour** (3a4d304 on Metal, `llama-server` as `redlite serve --qwen4` starts
+     it, context 32768, `--ple` UD-Q4_K_XL part 2, `scripts/dev/qwen4_bench.py`, battery 80 to 79 %, 100 W):
+
+     | Server | Prompt tok/s (3440 / 25629 tokens) | Decode code / prose tok/s (median of 3, 400 tokens) | Resident |
+     |---|---|---|---|
+     | no MTP | 1192.9 / 1142.6 | **77.8** / 77.9 | 20.88 GiB |
+     | MTP, depth 2 | 1145.8 / 994.5 | **105.2** (242 of 313 drafts) / 86.4 (207 of 382) | 23.72 GiB |
+
+     Native against llama.cpp without MTP on this file: decode 70.97 / 77.8 = 0.91 at a short prompt (70.86 after the
+     1546-token prompt), prompt 849 / 1193 = 0.71 (prompt lengths differ: 1546 against 3440 tokens). With the MTP
+     draft llama.cpp decodes code 1.48 times faster; the native backend has no MTP yet.
+
+     Time split on the kept code (f343f67, the speed command, battery 78 %, 100 W). Decode, profile 1: wall 13.72 ms
+     per token, one command buffer and one wait, GPU busy 13.18 ms. Profile 2 (a command buffer per stage and per
+     product; sum 13.86 ms):
+
+     | GPU stage (profile 2) | matrix products ms | other kernels ms |
+     |---|---:|---:|
+     | n-gram embedding | 0.17 | 0.02 |
+     | hyper-connection reads | 1.43 | 1.17 |
+     | Gated DeltaNet | 2.14 | 1.17 |
+     | indexer | 0.06 | 0.15 |
+     | attention | 0.76 | 1.48 |
+     | hyper-connection writes | | 0.16 |
+     | router + shared expert | 1.00 | |
+     | routed experts (with the write of the FFN branch) | | 3.12 |
+     | output head | 1.01 | 0.01 |
+
+     Matrix products by type: F32 1.02 ms (289 GB/s), Q8_0 2.24 ms (225 GB/s), Q4_K 0.31 ms (336), Q5_K 1.19 ms
+     (379), Q6_K 1.38 ms (403), IQ4_XS 0.45 ms (238). In the routed experts, `rl_route` takes about 0.5 ms per token
+     and the expert kernels read about 10 MB per layer at about 150 GB/s: the largest part left, in the executor
+     shared with Qwen3-Next. Prefill, profile 3 (four chunks of up to 512 tokens): 454 ms per chunk, 41 syncs, GPU
+     busy 417 ms, CPU router 10.5 ms; profile 4 put about 172 ms of each chunk in the routed experts (the batched
+     expert executor), 97 ms in the DeltaNet products and 48 ms in the DeltaNet kernels.
+
+     Checks on the kept code (f343f67): `qwen4_metal_check.sh --long` on ISTA IQ3_S with 17408 MiB (GPU-routed): the
+     four short runs (worst layer 1.90e-05, logits 1.152e-04), the 600-id run `OK (608 tokens, argmax mismatches 0,
+     worst logit abs 9.632e-05, worst layer rel 1.50e-04, router near-ties 1, expert set mismatches 0, block near-ties
+     0, block set mismatches 0)` and `OK (2551 tokens, argmax mismatches 0, worst logit abs 1.221e-04, worst layer rel
+     8.42e-04, router near-ties 3, expert set mismatches 0, block near-ties 1, block set mismatches 0)`, chat answer
+     identical. The worst layer of the long run is one token (1810, layer 28); the same run with `RL_QWEN4_GEMM=0`
+     gives `worst layer rel 9.95e-05, router near-ties 2, block near-ties 2`, every mismatch 0: the MPS GEMM's float
+     sums differ more from the CPU reference's double sums than the row kernels do, within the bound.
+     `qwen4_metal_check.sh` on UD-Q4_K_XL with 4096 MiB (CPU router): the four runs OK (worst layer 1.28e-05, logits
+     1.640e-04, every mismatch count 0), chat answer identical; the same with 22528 MiB (GPU-routed, so the fused
+     expert tail on Q4_K / Q5_K / Q6_K experts): the same four results, decode 1.26e-06, chat answer identical.
    - Still planned: `rl_engine` learns the second architecture, so the server, the sampler, `redlite-generate` and
      the state checkpoints stay the ones Red Lite has; its CPU backend for Qwen4 is `redlite_native_qwen4.c`.
    - The dense GEMV kernels already read F32, Q8_0, Q4_K, Q5_K, Q6_K, IQ2_XXS and the IQ3 family with IQ4_XS. The
      BF16 and F16 tensors are converted to float32 when the backend opens: 130 MiB on UD-Q4_K_XL (indexer
      projections, `ple_key` / `ple_value`), 241 MiB on ISTA-DASLab's IQ3_S (also `attn_k`, `attn_v`,
-     `ssm_beta_alpha`, `output_hc_*`). A BF16 row kernel would save about half of that; not written, the copies are
-     far from the 4 GiB limit.
+     `ssm_beta_alpha`, `output_hc_*`). Reading the BF16 in place in the decode rows halved those bytes but did not
+     move the decode speed (third round, attempt 11, reverted); the copies are far from the 4 GiB limit.
    - **Open check without the GPU (model-free parity only, not run on a real model).** `rl_qwen4_metal_check` holds
      every check of `rl_qwen4_metal_open` that needs no device: shape limits, each dense matrix of each layer (row
      kernel, or a float32 copy within 4 GiB; an error names `blk.N.ROLE.weight` and the type), the routed expert
@@ -351,11 +456,12 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
 4. Batched prefill. **Implemented; real-model parity on two files, short prompts** (`rl_qwen4_metal_prefill`,
    `native/redmetal_qwen4.m`; results and speed in stage 3 above):
    a chunk of tokens goes through the stack layer by layer; every matrix product over the whole chunk (the
-   `rl_rowsb_*` kernels of the Qwen3-Next prefill), the experts as (expert, token) pairs through the batched expert
+   `rl_rowsb_*` kernels of the Qwen3-Next prefill; from 32 tokens on, dequantized to float32 and the MPS GEMM since
+   the third round), the experts as (expert, token) pairs through the batched expert
    executor, the element-wise and per-head kernels in one dispatch per chunk. Still per token inside a dispatch: the
-   DeltaNet convolution and recurrence (a thread per channel or state row steps through the chunk) and the attention
-   (naive kernels over each token's kept positions, not tiled). On the CPU between syncs: router top-k and block
-   choice. GPU syncs per chunk: one per layer, one per attention layer once a token passes the indexer's top-k, one
+   DeltaNet convolution and recurrence (a thread per channel or state row steps through the chunk). The attention
+   runs the tiled `attn_fa_b2` while every token attends every position, else naive kernels over each token's kept
+   positions. On the CPU between syncs: router top-k (on GCD threads) and block choice. GPU syncs per chunk: one per layer, one per attention layer once a token passes the indexer's top-k, one
    for the head, one per extra expert group when a small cache splits the chunk's experts.
    - `redlite-qwen4-metal-test`: on the synthetic GGUF (blocks of 2, and of 4 with a 2 MiB expert cache), 40 tokens
      in chunks of 1, 3, 8, 16 and 40 then 8 decode steps: router ids and kept blocks equal to the Metal decode's,

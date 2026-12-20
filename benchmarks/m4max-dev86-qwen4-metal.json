@@ -551,5 +551,408 @@
    ],
    "note": "run 1 was the first after the check (cold); the same 200 generated ids in all three runs"
   }
+ },
+ "third_round": {
+  "label": "third round, 2026-12-20 03:00 to 03:41; each attempt measured in alternation against the binary before it (single runs; three pairs, six for attempts 10 and 11), same 200 generated ids in every run",
+  "command": "redlite-qwen4 generate MODEL --ple TABLE --chat --metal --batch 512 --max-tokens 200 --cache-mib 17408 --threads 12 --prompt TEXT (ISTA-IQ3_S, 1546-token prompt, GPU-routed)",
+  "power": "battery 80 %; pmset read a 70 W adapter for attempts 7 to 9, 100 W from attempt 10 on",
+  "criterion": "kept if the median gains more than 2 % and the profile (RL_QWEN4_PROFILE=3 per prefill chunk for prefill attempts, =1 per decode token for decode attempts) shows less time",
+  "attempts": {
+   "7_prefill_mps_gemm_f2f9cfc": {
+    "switch": "RL_QWEN4_GEMM=0",
+    "before_d430560": {
+     "prompt_tok_s": [
+      118.01,
+      117.01,
+      117.68
+     ],
+     "decode_tok_s": [
+      69.87,
+      69.65,
+      69.17
+     ]
+    },
+    "after": {
+     "prompt_tok_s": [
+      656.19,
+      642.74,
+      651.93
+     ],
+     "decode_tok_s": [
+      68.79,
+      70.59,
+      68.73
+     ]
+    },
+    "profile_3_ms_per_512_chunk": [
+     3481,
+     775
+    ],
+    "kept": true
+   },
+   "8_prefill_attn_fa_b2_0357c56": {
+    "switch": "RL_QWEN4_ATTN_FA=0",
+    "before_f2f9cfc": {
+     "prompt_tok_s": [
+      656.92,
+      656.73,
+      615.28
+     ],
+     "decode_tok_s": [
+      68.77,
+      70.04,
+      69.03
+     ]
+    },
+    "after": {
+     "prompt_tok_s": [
+      773.21,
+      754.05,
+      739.35
+     ],
+     "decode_tok_s": [
+      68.94,
+      68.79,
+      70.6
+     ]
+    },
+    "attention_kernels_ms_per_chunk": [
+     92,
+     8.9
+    ],
+    "kept": true
+   },
+   "9_prefill_parallel_router_efb4c2e": {
+    "switch": "RL_QWEN4_PAR_ROUTER=0",
+    "before_0357c56": {
+     "prompt_tok_s": [
+      765.3,
+      763.94,
+      757.28
+     ],
+     "decode_tok_s": [
+      69.0,
+      69.84,
+      68.88
+     ]
+    },
+    "after": {
+     "prompt_tok_s": [
+      852.01,
+      838.27,
+      825.99
+     ],
+     "decode_tok_s": [
+      70.43,
+      68.98,
+      70.41
+     ]
+    },
+    "router_cpu_ms_per_chunk": [
+     52,
+     10.7
+    ],
+    "chunk_wall_ms": [
+     505,
+     454
+    ],
+    "kept": true
+   },
+   "10_decode_ffn_fuse_f343f67": {
+    "switch": "RL_QWEN4_FFN_FUSE=0",
+    "before_efb4c2e": {
+     "decode_tok_s": [
+      70.28,
+      68.97,
+      69.07,
+      69.01,
+      69.02,
+      68.97
+     ],
+     "prompt_tok_s": [
+      851.56,
+      845.01,
+      818.96,
+      834.46,
+      795.45,
+      791.12
+     ]
+    },
+    "after": {
+     "decode_tok_s": [
+      70.66,
+      71.45,
+      70.49,
+      70.52,
+      71.78,
+      70.57
+     ],
+     "prompt_tok_s": [
+      851.58,
+      830.34,
+      721.07,
+      818.27,
+      784.37,
+      805.42
+     ]
+    },
+    "decode_medians": [
+     69.02,
+     70.62
+    ],
+    "profile_1_wall_ms": [
+     13.806,
+     13.723
+    ],
+    "profile_1_gpu_busy_ms": [
+     13.243,
+     13.175
+    ],
+    "kept": true
+   },
+   "11_decode_bf16_in_place": {
+    "switch": "RL_QWEN4_BF16=0 (not committed)",
+    "before_f343f67": {
+     "decode_tok_s": [
+      70.83,
+      70.43,
+      70.61,
+      70.68,
+      71.8,
+      71.22
+     ]
+    },
+    "after": {
+     "decode_tok_s": [
+      70.83,
+      71.0,
+      72.05,
+      70.89,
+      70.84,
+      70.9
+     ]
+    },
+    "decode_medians": [
+     70.76,
+     70.9
+    ],
+    "profile_1_wall_ms": [
+     13.749,
+     13.478
+    ],
+    "profile_1_gpu_busy_ms": [
+     13.205,
+     12.906
+    ],
+    "kept": false
+   }
+  },
+  "kept_code_f343f67": {
+   "time": "2026-12-20 03:36 to 03:41",
+   "power": "battery 80 to 79 %, 100 W",
+   "ISTA-IQ3_S": {
+    "cache": "17408 MiB: 10240 of 10315 slots resident",
+    "prompt_tok_s": [
+     637.3,
+     849.26,
+     851.28
+    ],
+    "decode_tok_s": [
+     70.26,
+     70.86,
+     71.13
+    ],
+    "note": "first prompt figure: first run after the UD-Q4_K_XL runs",
+    "code_prompt_54_tokens_400_generated_decode_tok_s": [
+     69.57,
+     71.47,
+     70.97
+    ]
+   },
+   "UD-Q4_K_XL": {
+    "cache": "22528 MiB: 10240 of 10261 slots resident (24576 MiB: 10240 of 11194, same speed)",
+    "prompt_tok_s": [
+     587.82,
+     586.61,
+     585.56
+    ],
+    "decode_tok_s": [
+     64.33,
+     64.3,
+     64.42
+    ],
+    "three_more_runs": {
+     "prompt_tok_s": [
+      585.43,
+      588.11,
+      585.44
+     ],
+     "decode_tok_s": [
+      64.54,
+      64.09,
+      63.79
+     ]
+    }
+   }
+  },
+  "llama_cpp_same_hour": {
+   "engine": "llama.cpp 3a4d304 on Metal, llama-server with the arguments redlite serve --qwen4 passes, context 32768, --ple UD-Q4_K_XL part 2, ISTA-IQ3_S",
+   "tool": "scripts/dev/qwen4_bench.py (400 tokens, greedy, thinking off, median of three)",
+   "power": "battery 80 to 79 %, 100 W",
+   "no_mtp": {
+    "prompt_tok_s": {
+     "3440": 1192.9,
+     "25629": 1142.6
+    },
+    "decode_code_tok_s": [
+     77.3,
+     77.8,
+     78.0
+    ],
+    "decode_prose_tok_s": [
+     77.6,
+     77.9,
+     78.4
+    ],
+    "resident_gib": 20.88
+   },
+   "mtp_depth_2": {
+    "prompt_tok_s": {
+     "3440": 1145.8,
+     "25629": 994.5
+    },
+    "decode_code_tok_s": [
+     104.4,
+     105.2,
+     108.6
+    ],
+    "drafts_code": "242 of 313",
+    "decode_prose_tok_s": [
+     85.5,
+     86.4,
+     90.1
+    ],
+    "drafts_prose": "207 of 382",
+    "resident_gib": 23.72
+   }
+  },
+  "profile_kept_f343f67": {
+   "decode_profile_1_ms": {
+    "wall": 13.723,
+    "gpu_busy": 13.175,
+    "command_buffers": 1,
+    "waits": 1
+   },
+   "decode_profile_2_gpu_ms": {
+    "columns": [
+     "matrix products",
+     "other kernels"
+    ],
+    "ngram": [
+     0.17,
+     0.02
+    ],
+    "hc_read": [
+     1.428,
+     1.17
+    ],
+    "deltanet": [
+     2.142,
+     1.169
+    ],
+    "indexer": [
+     0.064,
+     0.152
+    ],
+    "attention": [
+     0.763,
+     1.482
+    ],
+    "hc_write": [
+     0.0,
+     0.159
+    ],
+    "router_shared": [
+     1.002,
+     0.0
+    ],
+    "routed_experts": [
+     0.0,
+     3.121
+    ],
+    "output_head": [
+     1.009,
+     0.014
+    ],
+    "sum": 13.863
+   },
+   "decode_types_ms_gbs": {
+    "F32": [
+     1.018,
+     289.3
+    ],
+    "Q8_0": [
+     2.235,
+     224.5
+    ],
+    "Q4_K": [
+     0.309,
+     336.3
+    ],
+    "Q5_K": [
+     1.188,
+     378.7
+    ],
+    "Q6_K": [
+     1.377,
+     403.0
+    ],
+    "IQ4_XS": [
+     0.45,
+     237.6
+    ]
+   },
+   "prefill_profile_3_per_chunk_ms": {
+    "wall": 454.0,
+    "gpu_busy": 417.3,
+    "waits": 41,
+    "router_cpu": 10.5
+   }
+  },
+  "final_checks_f343f67": {
+   "ISTA-IQ3_S_cache_17408_long": {
+    "result": "all seven OK",
+    "metal_long_600": "OK (608 tokens, argmax mismatches 0, worst logit abs 9.632e-05, worst layer rel 1.50e-04, router near-ties 1, expert set mismatches 0, block near-ties 0, block set mismatches 0)",
+    "metal_long_2545": "OK (2551 tokens, argmax mismatches 0, worst logit abs 1.221e-04, worst layer rel 8.42e-04, router near-ties 3, expert set mismatches 0, block near-ties 1, block set mismatches 0)",
+    "metal_long_2545_RL_QWEN4_GEMM_0": "OK (2551 tokens, argmax mismatches 0, worst logit abs 1.211e-04, worst layer rel 9.95e-05, router near-ties 2, expert set mismatches 0, block near-ties 2, block set mismatches 0)"
+   },
+   "UD-Q4_K_XL_cache_4096": {
+    "decode_24": [
+     1.35e-06,
+     1.144e-05
+    ],
+    "prefill_16_then_4": [
+     3.57e-06,
+     3.719e-05
+    ],
+    "prefill_5_then_4": [
+     1.52e-06,
+     1.383e-05
+    ],
+    "prefill_512_then_8": [
+     1.28e-05,
+     0.000164
+    ],
+    "greedy_chat": "same text as the CPU reference"
+   },
+   "UD-Q4_K_XL_cache_22528_gpu_routed": {
+    "decode_24": [
+     1.26e-06,
+     1.144e-05
+    ],
+    "others": "same as with 4096 MiB",
+    "greedy_chat": "same text as the CPU reference"
+   }
+  }
  }
 }
