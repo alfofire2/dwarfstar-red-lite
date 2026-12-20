@@ -31,7 +31,9 @@ extern "C" {
 #define RL_SERVER_MAX_STOP_BYTES 256u  /* per stop sequence */
 #define RL_SERVER_MAX_TOOL_CALLS 16u   /* per assistant message */
 
-enum { RL_TOOLS_JSON = 0, RL_TOOLS_XML = 1 };   /* dev59: tool-call format of the chat template */
+/* dev59: tool-call format of the chat template. dev86: RL_TOOLS_QWEN4 is Qwen4-35B-A3B's template: a system turn with the
+ * reasoning effort (and the tools), <think> sections, Qwen3-Coder's XML calls, tool results as role "tool". */
+enum { RL_TOOLS_JSON = 0, RL_TOOLS_XML = 1, RL_TOOLS_QWEN4 = 2 };
 
 struct rl_json;   /* parsed JSON value (opaque) */
 
@@ -46,6 +48,8 @@ typedef struct {
     char *content;  /* UTF-8 ("" for an assistant message that only calls tools) */
     rl_tool_call tool_calls[RL_SERVER_MAX_TOOL_CALLS];
     uint32_t tool_call_count;
+    char *reasoning;      /* dev86: an assistant message's "reasoning_content" (NULL when absent) */
+    char *tool_call_id;   /* dev86: a tool message's "tool_call_id" (NULL when absent) */
 } rl_chat_message;
 
 typedef struct {
@@ -66,6 +70,8 @@ typedef struct {
     uint32_t stop_count;
     struct rl_json *tools;   /* dev59: the "tools" array, NULL when absent or tool_choice is "none" */
     int tool_choice_none;
+    char reasoning_effort[16];   /* dev86: "reasoning_effort" as sent ("" absent, "?" longer than 15 bytes) */
+    int enable_thinking;         /* dev86: chat_template_kwargs.enable_thinking: -1 absent, 0, 1 */
 } rl_chat_request;
 
 typedef struct {
@@ -123,8 +129,14 @@ void rl_chat_request_free(rl_chat_request *req);
 char *rl_server_prompt(const rl_chat_request *req, int tool_format);
 char *rl_server_chatml(const rl_chat_request *req);   /* rl_server_prompt(req, RL_TOOLS_JSON) */
 
-/* dev59: RL_TOOLS_XML when the GGUF chat template uses Qwen3-Coder's <function=...> calls, else RL_TOOLS_JSON. */
+/* dev59: RL_TOOLS_XML when the GGUF chat template uses Qwen3-Coder's <function=...> calls, else RL_TOOLS_JSON.
+ * dev86: RL_TOOLS_QWEN4 for Qwen4's template ("Reasoning effort is set to"). */
 int rl_server_tool_format(const char *chat_template);
+
+/* dev86: the reasoning effort Qwen4's template renders for this request ("off", "low", "high" or "xhigh"), as llama.cpp
+ * at the Qwen4 pin derives it from reasoning_effort ("none" and "off" are off) and chat_template_kwargs.enable_thinking
+ * (false is off; absent both: high). NULL with a client-facing message in error when the request is refused (400). */
+const char *rl_server_qwen4_effort(const rl_chat_request *req, char *error, size_t error_cap);
 
 /* Length of the longest prefix of buf[0..len) that does not end inside an incomplete UTF-8
  * sequence (bytes after it must wait for the next token). */

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # dev86: redlite-qwen4, the Qwen4-35B-A3B CPU reference (portable C) and, on macOS, its Metal backend
-# (`redlite-qwen4 metal-parity`; scripts/build_qwen4_metal.sh builds the backend's model-free test).
+# (`redlite-qwen4 metal-parity`; scripts/build_qwen4_metal.sh builds the backend's model-free test). dev86: it links the
+# server core for `tokenize --chat-json` (the chat requests rendered as redlite-qwen4-server renders them).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -26,10 +27,10 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   # shellcheck source=scripts/qwen4_metal_sources.sh
   source "$ROOT/scripts/qwen4_metal_sources.sh"
   xcrun --sdk "${REDLITE_SDK:-macosx}" clang "${QWEN4_METAL_FLAGS[@]}" -mcpu="${REDLITE_MCPU:-native}" \
-    "$ROOT/native/redlite_native_qwen4_cli.c" "$FIXTURE" "${QWEN4_METAL_SOURCES[@]}" "${QWEN4_METAL_LIBS[@]}" -o "$OUT/redlite-qwen4"
+    "$ROOT/native/redlite_native_qwen4_cli.c" "$FIXTURE" "$ROOT/native/redlite_native_server.c" "${QWEN4_METAL_SOURCES[@]}" "${QWEN4_METAL_LIBS[@]}" -o "$OUT/redlite-qwen4"
   xcrun --sdk "${REDLITE_SDK:-macosx}" clang "${FLAGS[@]}" -mcpu="${REDLITE_MCPU:-native}" "${OFFLINE[@]}" -lm -lpthread -o "$OUT/redlite-qwen4-offline-test"
 else
-  "${CC:-cc}" "${FLAGS[@]}" "${SOURCES[@]}" "$FIXTURE" -lm -lpthread -o "$OUT/redlite-qwen4"
+  "${CC:-cc}" "${FLAGS[@]}" "${SOURCES[@]}" "$FIXTURE" "$ROOT/native/redlite_native_server.c" -lm -lpthread -o "$OUT/redlite-qwen4"
   "${CC:-cc}" "${FLAGS[@]}" "${OFFLINE[@]}" -lm -lpthread -o "$OUT/redlite-qwen4-offline-test"
 fi
 "$OUT/redlite-qwen4" selftest

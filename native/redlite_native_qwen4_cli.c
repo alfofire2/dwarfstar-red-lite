@@ -31,6 +31,10 @@
  *          [--no-special] [--chat]                with --text one line of ids and one "id<TAB>piece" line per token, with
  *                                                 --file one line of ids per input line (\n \t \r \\ escapes). --chat
  *                                                 wraps each input as one user turn with thinking off
+ *   tokenize MODEL --chat-json FILE               dev86: one OpenAI chat request body per line (messages, tools,
+ *                                                 reasoning_effort, chat_template_kwargs.enable_thinking), rendered as
+ *                                                 the native server renders it (rl_server_prompt, RL_TOOLS_QWEN4) and
+ *                                                 tokenized: one line of ids per request (scripts/dev/qwen4_chat_check.py)
  *   generate MODEL --prompt T [--chat] [--metal]  text in, text out: greedy continuation on the CPU reference, or on the
  *          [--max-tokens N] [--cache-mib N]       Metal backend with --metal (--batch N: the prompt through the batched
  *          [--context N] [--threads N] [--ple F]  prefill in chunks of N). The text goes to stdout as it is produced;
@@ -51,6 +55,7 @@
 #include "redlite_native_qwen4_fixture.h"
 #include "redlite_native_gguf_dir.h"
 #include "redlite_native_quant_cpu.h"
+#include "redlite_native_server.h"
 #include "redlite_native_tokenizer.h"
 
 #include <math.h>
@@ -333,11 +338,25 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
     return ok;
 }
 
+/* dev86: a chat request (an OpenAI body) to ids, as redlite-qwen4-server renders and tokenizes it. NULL with err on failure. */
+static uint32_t *encode_request(const rl_tokenizer *tk, const char *body, size_t len, uint32_t *count, char *err, size_t cap) {
+    rl_chat_request req;
+    if (!rl_chat_request_parse(body, len, &req, err, cap)) return NULL;
+    char *prompt = rl_server_qwen4_effort(&req, err, cap) ? rl_server_prompt(&req, RL_TOOLS_QWEN4) : NULL;
+    rl_chat_request_free(&req);
+    if (!prompt) { if (!err[0]) snprintf(err, cap, "out of memory"); return NULL; }
+    uint32_t *ids = encode(tk, prompt, strlen(prompt), 0, 1, count, err, cap);
+    free(prompt);
+    return ids;
+}
+
 /* tokenize and generate: the tokenizer reads the GGUF metadata only, the model is opened once the prompt length is known */
 static int text_command(int argc, char **argv) {
     const char *path = argv[2];
     const int gen = strcmp(argv[1], "generate") == 0, chat = has_flag(argc, argv, "--chat"), special = !has_flag(argc, argv, "--no-special");
     const char *text = arg_value(argc, argv, gen ? "--prompt" : "--text", NULL), *file = gen ? NULL : arg_value(argc, argv, "--file", NULL);
+    const char *chat_json = gen ? NULL : arg_value(argc, argv, "--chat-json", NULL);
+    if (chat_json) file = chat_json;
     char err[512] = "";
     rl_gguf_model g;
     if (!text && !file) { fprintf(stderr, gen ? "generate needs --prompt\n" : "tokenize needs --text or --file\n"); return 2; }
@@ -359,6 +378,14 @@ static int text_command(int argc, char **argv) {
             long len = end - at, w = 0;
             if (len && buf[at + len - 1] == '\r') --len;
             char *line = buf + at;
+            if (chat_json) {   /* a JSON body per line: no escapes of its own */
+                ids = encode_request(tk, line, (size_t)len, &n, err, sizeof(err));
+                if (!ids) { fprintf(stderr, "tokenize: the request at byte %ld: %s\n", at, err); rc = 1; break; }
+                print_ids(stdout, ids, n);
+                free(ids);
+                at = end + 1;
+                continue;
+            }
             for (long i = 0; i < len; ++i) {
                 const char c = i + 1 < len && line[i] == '\\' ? line[i + 1] : 0;
                 const char u = c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c == '\\' ? '\\' : 0;
@@ -444,6 +471,33 @@ static int text_selftest(char *summary, size_t cap) {
         strcmp(chat, "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think></think>") != 0 ||
         rl_tokenizer_qwen4_chat_prompt("Hi", chat, 16u))   /* a buffer too small is refused */
         FAIL("chat prefix");
+    {   /* dev86: the same turn through the server's renderer, and a tool round trip with thinking on (worked from the
+         * template; the Jinja comparison is tests/test_native_server_qwen4.py, llama.cpp's ids qwen4_chat_check.py) */
+        static const char one[] = "{\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}],\"reasoning_effort\":\"none\"}";
+        static const char two[] = "{\"messages\":[{\"role\":\"user\",\"content\":\"Go\"},{\"role\":\"assistant\",\"content\":\" ok \","
+            "\"reasoning_content\":\"r\",\"tool_calls\":[{\"id\":\"c\",\"type\":\"function\",\"function\":{\"name\":\"f\","
+            "\"arguments\":\"{\\\"x\\\": 1E2}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c\",\"content\":\"y\"}],"
+            "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\"}}]}";
+        static const char want_two[] = "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more "
+            "functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n"
+            "<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"f\", \"description\": \"\", \"parameters\": {}}}\n</tools>\n\n"
+            "If you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n"
+            "<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n"
+            "<|im_start|>user\nGo<|im_end|>\n<|im_start|>assistant\n<think>r</think>ok<tool_call>\n<function=f>\n<parameter=x>\n"
+            "100.0\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\ny\n<|im_end|>\n<|im_start|>assistant\n<think>";
+        const char *bodies[2] = {one, two},
+            *want[2] = {"<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think></think>", want_two};
+        for (int k = 0; k < 2; ++k) {
+            rl_chat_request req;
+            if (!rl_chat_request_parse(bodies[k], strlen(bodies[k]), &req, err, sizeof(err))) FAIL("chat request %d: %s", k, err);
+            char *p = rl_server_prompt(&req, RL_TOOLS_QWEN4);
+            rl_chat_request_free(&req);
+            const int same = p && strcmp(p, want[k]) == 0;
+            if (!same) fprintf(stderr, "rendered: %s\n", p ? p : "(null)");
+            free(p);
+            if (!same) FAIL("chat request %d renders differently", k);
+        }
+    }
     rl_gguf_model g;
     if (!rl_qwen4_fixture_write(path, "qwen4exp", &fx, 0u) || !rl_gguf_model_open(path, &g, err, sizeof(err))) FAIL("fixture: %s", err);
     rl_tokenizer *tk = rl_tokenizer_create(&g, err, sizeof(err));
@@ -780,7 +834,7 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "selftest") == 0) return selftest();
     if (argc < 3) {
         fprintf(stderr, "usage: redlite-qwen4 audit|parity|greedy MODEL [--tokens IDS] [--ref DUMP] [--ref-from N] [--router-ref FILE] [--sel-ref FILE] [--mtp-ref DUMP [--mtp-eh-ref]] [--max-tokens N] [--context N] [--threads N] [--ple FILE]\n"
-                        "       redlite-qwen4 tokenize MODEL --text TEXT | --file FILE [--no-special] [--chat]\n"
+                        "       redlite-qwen4 tokenize MODEL --text TEXT | --file FILE [--no-special] [--chat] | --chat-json FILE\n"
                         "       redlite-qwen4 generate MODEL --prompt TEXT [--chat] [--metal [--batch N] [--mtp | --mtp-measure]] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
                         "       redlite-qwen4 metal-parity MODEL --tokens IDS [--batch N | --mtp | --verify] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
                         "       redlite-qwen4 selftest\n");
