@@ -1,0 +1,129 @@
+{
+  "id": "dev86-qwen4-server",
+  "machine": "Apple M4 Max 48 GiB",
+  "os": "macOS 27.0.1",
+  "engine": "redlite-qwen4-server (native Qwen4 Metal backend behind the OpenAI server core)",
+  "model": "Qwen4-35B-A3B, ISTA-DASLab GSQ-RCO IQ3_S part 1 with unsloth's UD-Q4_K_XL part 2 as the n-gram table",
+  "source": "docs/REDLITE_DEV86_QWEN4_PLAN.md, section 8",
+  "date": "2026-12-20",
+  "power": "battery 80 %, AC attached, 100 W adapter",
+  "chat_template": {
+    "tool": "scripts/dev/qwen4_chat_check.py",
+    "oracle": "llama.cpp at the Qwen4 pin, /apply-template + /tokenize",
+    "conversations": 10,
+    "ids": 1848,
+    "ids_per_conversation": [
+      23,
+      24,
+      35,
+      39,
+      237,
+      317,
+      321,
+      214,
+      47,
+      591
+    ],
+    "result": "identical"
+  },
+  "server_check": {
+    "tool": "scripts/dev/qwen4_server_check.py",
+    "cache_mib": 18432,
+    "context": 8192,
+    "runs": [
+      {
+        "mtp": false,
+        "result": "YES",
+        "reuse_turn2": [
+          63,
+          88
+        ],
+        "rewind_branch": [
+          34,
+          65
+        ]
+      },
+      {
+        "mtp": true,
+        "result": "YES",
+        "reuse_turn2": [
+          64,
+          88
+        ],
+        "rewind_branch": [
+          34,
+          65
+        ]
+      }
+    ],
+    "tool_round_trip": {
+      "tool": "get_weather",
+      "turn2_reused": 232
+    },
+    "note": "speeds seen in these runs are not benchmarks: decode 55 to 70 tok/s plain, 70 to 84 with --mtp on short prompts"
+  },
+  "agent_smoke": {
+    "tool": "scripts/dev/agent_eval.py --qwen4 --suite hard --tasks two_bugs,explain_kv_pad --thinking low --driver pi",
+    "server": {
+      "context": 65536,
+      "cache_mib": 18432,
+      "mtp": true
+    },
+    "runs": 1,
+    "time": "08:28 to 08:33 CET",
+    "tasks": [
+      {
+        "id": "two_bugs",
+        "pass": true,
+        "wall_s": 271.7,
+        "requests": 14,
+        "prompt_tokens": 250770,
+        "cached_tokens": 229895,
+        "completion_tokens": 4808
+      },
+      {
+        "id": "explain_kv_pad",
+        "pass": true,
+        "wall_s": 16.1,
+        "requests": 3,
+        "prompt_tokens": 6636,
+        "cached_tokens": 3570,
+        "completion_tokens": 404
+      }
+    ],
+    "server_log": {
+      "prefill_tokens": 23941,
+      "prefill_s": 90.73,
+      "prefill_tok_s": 263.9,
+      "decode_tokens": 5212,
+      "decode_s": 175.68,
+      "decode_tok_s": 29.7,
+      "mtp_two_token_passes": 120,
+      "mtp_drafts_kept": 114
+    }
+  },
+  "long_prompt": {
+    "tool": "RL_QWEN4_PROFILE=1 redlite-qwen4 generate MODEL --ple TABLE --chat --metal --batch 512 --cache-mib 18432 --max-tokens 64",
+    "prompt_tokens": 19998,
+    "prompt_tok_s": 277.09,
+    "decode_steps": 63,
+    "decode_tok_s": 32.25,
+    "per_token_ms": {
+      "wall": 30.964,
+      "gpu_wait": 27.073,
+      "block_choice_cpu": 2.731,
+      "ngram_rows": 0.793
+    },
+    "command_buffers_per_token": 11.0
+  },
+  "memory": {
+    "bytes_per_position_per_attention_layer": 4736,
+    "attention_layers_with_mtp_block": 11,
+    "mib_per_1k_positions": 50.9,
+    "footprint_gb": {
+      "context_8192": 18,
+      "context_65536": 21
+    },
+    "tool": "footprint -p PID (phys_footprint), server idle after load"
+  }
+}

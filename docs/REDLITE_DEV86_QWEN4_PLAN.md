@@ -506,8 +506,8 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
      per layer: 16 one-token chunks, then one chunk of 24 whose expert plans span more than three slabs, one of them
      new (before the fix: streams after layer 5 off by 2.5e-01).
 5. MTP: the block on the CPU and on Metal, depth-1 speculation in `generate --metal --mtp` with the greedy ids
-   unchanged (section 7; 85.7 against 72.3 tok/s on the speed prompt, ISTA IQ3_S, every expert resident). Not yet:
-   depth 2, the server (template, reasoning, tool calls), state checkpoints.
+   unchanged (section 7; 85.7 against 72.3 tok/s on the speed prompt, ISTA IQ3_S, every expert resident). The
+   server (template, reasoning, tool calls, prefix reuse): section 8. Not yet: depth 2, state checkpoints on disk.
 6. Long context: 8-bit or half KV, selection cost at 262K and beyond.
 7. 24 GiB: bounded cache with 4 to 5 bit experts against the 3-bit file, on the M4 Pro; Red Lite mixes.
 
@@ -756,7 +756,103 @@ alternated runs each, +2.1 %), profile 1 19.49 against 19.69 ms per pass, within
   single steps over 60 and 2200 ids, the greedy ids with `--mtp` equal to those without on three prompts.
 - Not done: speculation with a bounded cache (the pass needs GPU-routed decode with every expert resident, block
   included: 18432 MiB for ISTA IQ3_S, so not on 24 GiB) or on UD-Q4_K_XL (its full residency does not fit with the
-  block); depth 2 (a three-row pass; the measured drafts above put it at about 2.65 tokens per pass on code); speculation in a server (`redlite serve --qwen4` is llama.cpp); anything on 24 GiB.
+  block); depth 2 (a three-row pass; the measured drafts above put it at about 2.65 tokens per pass on code); anything on 24 GiB. The native server uses depth 1 (section 8).
+
+## 8. The native server (`redlite-qwen4-server`, `redlite serve --qwen4 --native`)
+
+The OpenAI server core of dev25/dev29 (`native/redlite_native_server.c`: HTTP, SSE, the FIFO queue, stop
+sequences, tool-call capture, `rl_prefix_reuse`) bound to the Qwen4 Metal backend, so `redlite delegate`, pi and
+other OpenAI clients can run Qwen4 without llama.cpp.
+
+**Chat template** (`RL_TOOLS_QWEN4`, chosen when the GGUF's template contains `Reasoning effort is set to `). The
+core renders Qwen4's template itself: the system turn with the reasoning effort and the tool list, user `system`
+and `developer` messages as extra system turns, assistant turns with `reasoning_content` in `<think>` and tool calls
+in Qwen4's XML, tool results (a run of them sorted by the order of the last assistant's call ids, as the template
+does), and the generation prompt with `</think>` when thinking is off. Requests: `reasoning_effort` (`none`/`off`,
+`low`, `high`, `xhigh`; any other value is HTTP 400 with llama.cpp's message) and
+`chat_template_kwargs.enable_thinking`; the default effort is high. Tool definitions are normalized and numbers
+printed as nlohmann's JSON does (`1E5` is `100000.0`), because llama.cpp's renderer goes through it. The answer is
+split into `reasoning_content` and `content` (stream and non-stream; a partial `</think>` across two deltas is held
+back; an answer that ends inside the thinking is returned as reasoning), and tool calls after the thinking come back
+as OpenAI `tool_calls`. Qwen3's rendering is unchanged (`jdump` keeps its number format; `tests/test_native_server*.py`).
+
+- Model-free: `tests/test_native_server_qwen4.py` (8 tests on the echo backend with `--tool-format qwen4`: the
+  rendered prompt equals the GGUF template rendered by Jinja2 on 9 conversations, the tool-result order, the
+  reasoning split in both modes, thinking off, an unclosed thinking, a tool call after the thinking, a split close
+  tag); `redlite-qwen4 selftest` renders two requests against literal strings.
+- Real model (M4 Max 48 GiB, 2026-12-20): `scripts/dev/qwen4_chat_check.py MODEL --port 8094` against llama.cpp
+  at the Qwen4 pin (`/apply-template` and `/tokenize`) on ISTA IQ3_S: `qwen4 chat check: OK (10 conversations,
+  1848 ids identical to llama.cpp at the Qwen4 pin, ...)`. The ten: one turn, thinking off, effort low and xhigh,
+  two system prompts, a tool round trip with reasoning, two parallel calls answered out of order, a developer
+  message, a non-ASCII turn and a 591-id agent session with an edit tool.
+
+**Server** (`native/redlite_native_qwen4_server_cli.c`, `scripts/build_qwen4_server.sh`, in `make native`).
+Chunked prefill (`--batch`, default 512), decode, `--mtp` (depth 1: the draft is kept only when the sampled token
+equals it, so it is exact for any sampler; the drafts stop past position 2046, where the verify pass does not apply),
+`--context` (default 32768; a prompt that does not fit is HTTP 400, `max_tokens` is clamped to what is left),
+`--cache-mib` (default 18432), the sampler of the Qwen3 server with Qwen's thinking defaults (temperature 1.0,
+top-k 20, top-p 0.95), usage, stop sequences, cancellation when the client goes away, a clean SIGINT. It listens on
+127.0.0.1 unless `--host` says otherwise and refuses a GGUF without the Qwen4 template.
+
+State reuse: a request whose prompt ids extend the held ids exactly continues from the held state
+(`rl_prefix_reuse`, as the Qwen3 server). Qwen4's sampled turn rarely extends exactly (the template re-renders the
+previous answer: the thinking is dropped from history), so the backend also keeps a **mark**: after each prompt's
+prefill it copies the recurrent state (DeltaNet convolution and recurrent state of the 30 recurrent layers, the
+n-gram ring and history, position; 897 KiB on the fixture, about 63 MiB on the real file by the buffer sizes), and a request that shares
+at least the marked prefix rewinds to it and prefills only the rest (`rl_qwen4_metal_mark` / `_rewind`; K/V, indexer
+keys and pooled blocks are indexed by position and need no copy). `redlite-qwen4-metal-test` checks the rewind bit
+for bit against the same calls without the detour, twice, on two fixtures.
+
+- Real model (M4 Max 48 GiB, 2026-12-20, ISTA IQ3_S with UD-Q4_K_XL's part 2 as the n-gram table, 18432 MiB,
+  context 8192, battery 80 %, 100 W): `scripts/dev/qwen4_server_check.py MODEL --ple TABLE` prints
+  `QWEN4 SERVER CHECK: YES` with and without `--mtp`: the greedy stream and the non-stream answer equal
+  `redlite-qwen4 generate --chat --metal` on the same request; a second turn reuses 63 of 88 prompt ids (64 with
+  `--mtp`) and a third that branches from the first reuses 34 of 65 through the mark, both with the greedy text of a
+  cold request; a two-turn tool round trip (`get_weather`, reasoning, then an answer that uses the tool result, 232
+  ids reused); SIGINT exits 0.
+- Speeds seen in those runs (not benchmarks): decode 55 to 70 tok/s without drafts and 70 to 84 with `--mtp` on
+  short prompts (163 of 163 drafts kept at 83.9 tok/s on a counting prompt); prompt 640 tok/s on 197 tokens.
+
+**Launcher.** `redlite serve --qwen4 NAME --native` starts `redlite-qwen4-server` instead of llama-server: context
+65536, cache 18432 MiB and `--mtp` on 40 GiB and more, 4096 MiB without MTP below; `--context`, `--cache-mib`,
+`--batch` and `--no-mtp` override; `--idle-unload` is refused. `tests/test_qwen4.py` checks the command lines.
+
+**Agent smoke** (2026-12-20 08:28 to 08:33, M4 Max 48 GiB, battery 80 %, 100 W; the server as the launcher starts
+it on ISTA IQ3_S: context 65536, 18432 MiB, `--mtp`; `agent_eval.py --qwen4 --suite hard --tasks
+two_bugs,explain_kv_pad --thinking low --driver pi`, one run):
+
+| Task | Result | Wall | Requests | Prompt tokens (reused) | Completion tokens |
+|---|---|---:|---:|---:|---:|
+| `two_bugs` | pass | 271.7 s | 14 | 250,770 (229,895) | 4,808 |
+| `explain_kv_pad` | pass | 16.1 s | 3 | 6,636 (3,570) | 404 |
+
+Over the run the server prefilled 23,941 new tokens in 90.7 s (264 tok/s) and decoded 5,212 tokens in 175.7 s
+(29.7 tok/s). The `two_bugs` prompts are 12K to 25K tokens: past position 2046 every token runs the CPU's block
+choice and its own sync, and the MTP drafts do not apply (120 two-token passes in the whole run, all in prompts
+below 2046 positions). llama.cpp on UD-Q4_K_XL ran the hard suite at 99.8 tok/s with drafts (SUBAGENT, section 5).
+
+**Context and memory.** Each attention layer keeps per position K and V in float32 (2 x 512 floats), the indexer
+key (128 floats) and a quarter of a pooled block key: 4736 bytes; 10 layers plus the MTP block's make 50.9 MiB per
+1K positions. `footprint` of the server with 18432 MiB of cache and the MTP block: 18 GB at a context of 8192,
+21 GB at 65536 (the difference, 3 GB over 57,344 positions, agrees). A 19,998-token prompt (`redlite-qwen4 generate
+--chat --metal --batch 512 --cache-mib 18432`, three repository documents and a request for a summary, no drafts):
+prompt 277.1 tok/s, decode 32.3 tok/s; per token 31.0 ms wall, 27.1 ms waiting for the GPU in 11 command buffers,
+2.7 ms of block choice on the CPU (`RL_QWEN4_PROFILE=1`). 131072 and 262144 positions were not run (6.4 and 12.7 GiB
+of attention caches by the formula).
+
+### Scope boundary (server)
+
+- Implemented: the Qwen4 template, the reasoning split and Qwen4 tool calls in the shared server core;
+  `redlite-qwen4-server` with chunked prefill, MTP depth 1, prefix reuse and the mark/rewind; `redlite serve --qwen4
+  --native`; `redlite-qwen4 tokenize --chat-json`.
+- Synthetically tested: the template against Jinja2 on 9 conversations, the reasoning and tool-call paths on the
+  echo backend (also under `make sanitize`), the rewind bit for bit on two fixtures, the launcher's command lines.
+- Checked on a real model, M4 Max 48 GiB only, ISTA IQ3_S: the template ids against llama.cpp on 10 conversations,
+  the server checks above with and without MTP, two hard-suite tasks through pi.
+- Not done: UD-Q4_K_XL through the server; anything on 24 GiB; state checkpoints on disk (`--state-dir`); the
+  drafts and a GPU block choice past 2048 positions, which is where agent prompts live: the native decode there is
+  about 30 tok/s against llama.cpp's 100, so `redlite serve --qwen4` stays on llama.cpp by default; contexts above
+  65536.
 
 ## Scope boundary
 
@@ -776,7 +872,8 @@ alternated runs each, +2.1 %), profile 1 19.49 against 19.69 ms per pass, within
   4096 MiB cache, and on ISTA IQ3_S over 2551 tokens (2545 prompt ids, block choice from position 2051) with
   17408 MiB, on the M4 Max only. Its speed (ISTA IQ3_S, one 1546-token prompt, three runs: 109 tok/s prompt,
   62.6 tok/s decode after the attention and GPU-routing changes) is still below llama.cpp's 75 tok/s without drafts
-  on UD-Q4_K_XL and far below it on the prompt, and Red Lite does not serve Qwen4 natively.
+  on UD-Q4_K_XL and far below it on the prompt. The native server (section 8) runs it behind the OpenAI API, at about
+  30 tok/s past 2048 positions.
 - The parity oracle must run on Metal: llama.cpp's CPU backend quantizes the activations, and its worst layer
   differs by the order of 1e-2 (3.1e-2 on UD-IQ3_XXS, 6.7e-2 on ISTA IQ3_S; `docs/WHAT_DID_NOT_WORK.md`).
 - The selection is checked up to 2200 positions (at most 38 of 550 blocks dropped). Long contexts, where most blocks

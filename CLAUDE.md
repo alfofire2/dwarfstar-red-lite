@@ -56,6 +56,12 @@ RL_QWEN4_FFN_FUSE=0 ...   # dev86 A/B: Qwen4 decode FFN one dispatch per product
 .deps/redmetal/redlite-qwen4 tokenize MODEL --text "..." | --file F [--no-special] [--chat]   # dev86: native Qwen4 tokenizer, ids as the oracle prints them
 .deps/redmetal/redlite-qwen4 generate MODEL --prompt "..." [--chat] [--metal [--batch N] [--mtp | --mtp-measure]] [--max-tokens N] [--cache-mib N]   # dev86: greedy text on the CPU reference (--metal: the Metal path; full residency of ISTA IQ3_S needs --cache-mib 17408; --mtp: depth-1 speculation, the same ids, 18432, RL_QWEN4_MTP_FILL=0 steps the block over the prompt one position at a time; --mtp-measure: MTP drafts at depth 1 and 2 counted, never used, 18432)
 scripts/dev/qwen4_tokenizer_check.sh MODEL   # dev86: native tokenizer vs llama.cpp at the Qwen4 pin, 71 lines in three modes (REDLITE_QWEN4_PLE=FILE for a build without its part 2)
+bash scripts/build_qwen4_server.sh   # dev86: redlite-qwen4-server, the OpenAI server core on the Qwen4 Metal runtime (in make native)
+.deps/redmetal/redlite-qwen4-server MODEL --ple TABLE [--port P] [--context N] [--cache-mib N] [--mtp]   # dev86: Qwen4 template, reasoning_content, tool calls, prefix reuse and a state mark (rewind to the last prompt)
+redlite serve --qwen4 NAME --native   # dev86: starts redlite-qwen4-server instead of llama-server (context 65536, 18432 MiB and --mtp on >= 40 GiB)
+.deps/redmetal/redlite-qwen4 tokenize MODEL --chat-json FILE   # dev86: one OpenAI request body per line -> the ids the server core renders
+python3 scripts/dev/qwen4_chat_check.py MODEL [--ple TABLE] [--port P]   # dev86: the server core's Qwen4 template vs llama.cpp's /apply-template + /tokenize, 10 conversations
+python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE [--mtp]   # dev86: server greedy == generate --chat --metal, reuse and rewind == cold, tool round trip, SIGINT
 redlite serve --qwen4 NAME [--idle-unload S]   # dev86: a Qwen4 build by path, alias or folder (ista-iq3s, swift-q4, ISTA-IQ3_S); a build without its n-gram table borrows one (--ple); --idle-unload: llama-server --sleep-idle-seconds S
 redlite download qwen4-ista-iq3s | qwen4-ista-iq3xxs | qwen4-swift-iq3s | qwen4-swift-q4 | qwen4-table   # dev86: part 1 of ISTA-DASLab's / Swift's builds, or the n-gram table alone (11.52 GB)
 redlite delegate --cwd DIR [--session NAME] [--review N] "TASK"   # dev86: one task for the local Qwen4 through pi; exit 0, 124 time limit, 125 loop, 126 hung tool call (docs/REDLITE_DEV86_SUBAGENT.md)
@@ -200,6 +206,9 @@ router near-tie at position 1035 is documented in `docs/REDLITE_DEV18_ENGINE.md`
    on two files, short prompts), `redlite_native_qwen4_private.h`, `redlite_native_qwen4_cli.c` (`redlite-qwen4`),
    `redlite_native_qwen4_fixture.[ch]` (the synthetic `qwen4exp` GGUF shared by `redlite_native_qwen4_offline_test.c`
    and `redlite_native_qwen4_metal_test.c`); `scripts/qwen4_metal_sources.sh` lists the Metal sources.
+   `redlite_native_qwen4_server_cli.c` (`redlite-qwen4-server`) binds the shared server core to it; the core renders
+   Qwen4's template itself (`RL_TOOLS_QWEN4`, picked from the GGUF template), so a change there must keep
+   `tests/test_native_server*.py` green and Qwen3's rendering unchanged.
 
 ### Native source conventions
 

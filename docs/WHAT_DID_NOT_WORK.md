@@ -492,6 +492,21 @@ them.
   the index never passes `rank`, so every check before the MTP verify pass was blind to it; with two rows the second
   read the first's tail (row 1 logits 0.13 off on the fixture, residual exact). It now takes the matrix's row count.
 
+- **Prefix reuse alone does not help a Qwen4 conversation (dev86).** Qwen4's template drops the previous turn's
+  thinking from history, so the next prompt does not extend the ids the server holds (prompt plus sampled answer) and
+  `rl_prefix_reuse` falls back to a cold prefill. `redlite-qwen4-server` keeps a mark of the recurrent state after
+  each prompt and rewinds to it. The mark is the last prompt only: in the first `qwen4_server_check.py` order (a
+  branch from turn 1 sent after an unrelated request) the branch reused 0 ids, because the unrelated request had
+  moved the mark. The check now sends the branch right after turn 1 (34 of 65 reused); one mark per conversation is
+  open.
+- **Batched prefill and single steps are not bit-identical in Qwen4's Metal backend (dev86).** The first rewind test
+  compared prefill-to-13 plus a step against stepping one token at a time and failed at the first logit. The two
+  paths sum in different orders. The test now compares the rewind against the same calls without the detour (prefill
+  to the mark, a step, prefill of the rest), which is what the server does.
+- **llama.cpp's renderer goes through nlohmann JSON (dev86).** Rendering Qwen4 tool-call arguments with the Qwen3
+  server's number printer gave different ids from llama.cpp for `1E5` (llama.cpp: `100000.0`), `1e20` (`1e+20`),
+  `0.000012` (`1.2e-05`) and `-0` (`0`). The Qwen4 path prints numbers as nlohmann does; the Qwen3 path is unchanged.
+
 ## Not reached, blocked or not attempted
 
 - **Exact MTP speculation for Qwen4 on Metal (dev86, stage C): reached later the same day, short of llama.cpp.**
@@ -621,3 +636,9 @@ them.
   `llama-perplexity --kl-divergence`, older files of this repository, was partly memorized (perplexity 1.14 on the
   first file). The measurement uses dev86 files written after the model's release instead (reference perplexity
   3.8681 +/- 0.068 with UD-Q6_K_XL).
+- **The native Qwen4 server at llama.cpp's speed on agent prompts (dev86).** Through pi on two hard-suite tasks
+  (ISTA IQ3_S, M4 Max, 2026-12-20) the native server decoded 29.7 tok/s over the run and prefilled 264 tok/s, with
+  prompts of 12K to 25K tokens; llama.cpp ran the same suite at 99.8 tok/s with drafts (UD-Q4_K_XL). Past 2048
+  positions the native decode chooses the attention blocks on the CPU (2.7 ms of 31 ms per token at 20K) and waits
+  on 11 command buffers per token, and the MTP verify pass does not apply there. `redlite serve --qwen4` stays on
+  llama.cpp by default.

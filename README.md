@@ -163,11 +163,16 @@ a pinned llama.cpp with the settings measured on the M4 Max 48 GiB:
   context (three passphrases found in a 251K-token prompt, decode still 88 tok/s there).
 - The hard agent suite: 12 of 12 in about 290 s per run, where CG2 takes 710 to 984 s.
 - Not measured on 24 GiB. Plan of the native port and all numbers: `docs/REDLITE_DEV86_QWEN4_PLAN.md`.
+- `redlite serve --qwen4 NAME --native` serves it on Red Lite's own runtime instead (`redlite-qwen4-server`: the
+  same OpenAI API, reasoning and tool calls; its chat template gives llama.cpp's ids on 10 conversations). Two hard
+  agent tasks pass through pi on it, but past 2048 positions it decodes about 30 tok/s, against llama.cpp's 100, so
+  llama.cpp stays the default.
 
 ```bash
 scripts/bootstrap_qwen4.sh                 # once: the llama.cpp that knows Qwen4
 redlite download qwen4 && redlite download qwen4-mtp     # 36.2 GB + 2 GB
 redlite serve --qwen4 --port 8080          # thinking on, MTP, 262144 context on a 48 GiB Mac
+redlite serve --qwen4 ista-iq3s --native   # the same API on Red Lite's own Metal runtime (make native first)
 redlite setup-pi --qwen4 --port 8080 && pi --provider redlite-qwen4 --model qwen4-35b-a3b
 # the local model as a sub-agent that writes code (docs/REDLITE_DEV86_SUBAGENT.md):
 redlite delegate --cwd PROJECT --session NAME "the task, with how to verify it"

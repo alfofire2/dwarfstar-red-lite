@@ -3,6 +3,22 @@
 ## Unreleased
 
 **Qwen4-35B-A3B through the launcher (dev86).**
+- **`redlite-qwen4-server` and `redlite serve --qwen4 --native`: Qwen4 on Red Lite's own runtime behind the OpenAI
+  API** (dev86). The shared server core renders Qwen4's chat template itself (system effort turn, tools, tool calls
+  and results, thinking on and off, `reasoning_effort` and `chat_template_kwargs.enable_thinking`), splits the answer
+  into `reasoning_content` and `content`, and returns Qwen4's XML tool calls as OpenAI `tool_calls`; Qwen3's
+  rendering is unchanged. The server adds chunked prefill, MTP depth 1 (exact for any sampler), prefix reuse and a
+  mark of the recurrent state after each prompt (`rl_qwen4_metal_mark` / `_rewind`) so a turn whose history drops
+  the thinking still rereads only the new part.
+  - M4 Max 48 GiB, ISTA IQ3_S: the template's ids equal llama.cpp's on 10 conversations (1848 ids,
+    `scripts/dev/qwen4_chat_check.py`); `scripts/dev/qwen4_server_check.py` passes with and without `--mtp` (greedy
+    stream equal to `redlite-qwen4 generate --chat --metal`, reuse and rewind equal to cold, a tool round trip,
+    SIGINT); two hard-suite tasks pass through pi, at 29.7 tok/s decode and 264 tok/s prefill over 12K to 25K-token
+    prompts, against llama.cpp's 99.8 tok/s on the same suite, so llama.cpp stays the default.
+  - Model-free: `tests/test_native_server_qwen4.py` (the template against Jinja2 on 9 conversations, the reasoning
+    and tool-call paths), the rewind in `redlite-qwen4-metal-test`, the launcher's command lines in
+    `tests/test_qwen4.py`. Native context memory: 50.9 MiB per 1K positions. Record:
+    `benchmarks/m4max-dev86-qwen4-server.json`.
 - **`redlite serve --qwen4`** serves Qwen4-35B-A3B (Unsloth's UD-Q4_K_XL) through a second pinned llama.cpp
   (`scripts/bootstrap_qwen4.sh`) with thinking, the MTP head and a 262,144-token context on a 48 GiB Mac.
   `redlite download qwen4` / `qwen4-mtp` fetch the files and `redlite setup-pi --qwen4` configures pi.

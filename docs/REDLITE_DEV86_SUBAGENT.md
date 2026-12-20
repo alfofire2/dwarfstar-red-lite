@@ -587,9 +587,35 @@ many tasks passed in seven runs, fewer tokens written, less GPU energy at equal 
 The `qwen4_xhard_settings` chart shows section 9's runs on SWIFT-ISTA-IQ3_S only: the four-build `low` and `high`
 runs ran at different power levels, and a chart of their energy would compare that, not the efforts.
 
+## 11. The native server
+
+`redlite serve --qwen4 NAME --native` runs Red Lite's own Qwen4 runtime (`redlite-qwen4-server`, built by
+`make native`) behind the same OpenAI API, without llama.cpp ([REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md),
+section 8). The callers above need no change: the endpoint, the model id `qwen4-35b-a3b`, `GET /health`, the four
+efforts (and `none`), `reasoning_content` and the OpenAI `tool_calls` are the same; `redlite delegate` finds the
+running server on its port. On a 48 GiB Mac it starts with a 65536 context, 18432 MiB of expert cache and the MTP
+draft; `--context`, `--cache-mib` and `--no-mtp` change them, and `--idle-unload` and `--engine-args` (llama-server
+options) do not apply.
+
+```bash
+make native                                            # builds .deps/redmetal/redlite-qwen4-server
+redlite serve --qwen4 ista-iq3s --native --port 8080   # ISTA-DASLab IQ3_S with a borrowed n-gram table
+redlite delegate --cwd PROJECT "the task"              # unchanged
+```
+
+Smoke on the M4 Max 48 GiB (2026-12-20, battery 80 %, 100 W; ISTA IQ3_S, the launcher's settings; `agent_eval.py
+--qwen4 --suite hard --tasks two_bugs,explain_kv_pad --thinking low --driver pi`, one run): both tasks passed.
+`two_bugs` took 271.7 s, 14 requests, 250,770 prompt tokens of which 229,895 reused, 4,808 written;
+`explain_kv_pad` 16.1 s, 3 requests, 6,636 prompt tokens (3,570 reused), 404 written. The server decoded 29.7 tok/s
+over the run and prefilled 264 tok/s: agent prompts are 12K to 25K tokens, and past 2048 positions the native
+decode chooses the attention blocks on the CPU, syncs once more per token and runs without drafts. llama.cpp
+decoded 99.8 tok/s on the same suite (section 5, UD-Q4_K_XL), so it stays the default; the native server is for
+runs that should not depend on a third-party engine, and the place where the long-context work (PLAN, stage 6)
+will show.
+
 ## Scope boundary
 
-- Every number is from one Apple M4 Max 48 GiB (macOS 27.0.1) through llama.cpp 3a4d304 on Metal. Nothing was run
+- Every number is from one Apple M4 Max 48 GiB (macOS 27.0.1) through llama.cpp 3a4d304 on Metal, except section 11. Nothing was run
   on a 24 GiB Mac (the M4 Pro is offline).
 - The sweeps (reasoning effort, speculation) ran once per setting, and the quick pass ran the hard suite once per
   file. That suite is saturated; none of these runs ranks efforts or files on quality. The xhard runs of efforts,
@@ -611,7 +637,7 @@ runs ran at different power levels, and a chart of their energy would compare th
 - Red Lite's native Metal decode of Qwen4 matches its CPU reference on two files over short prompts and on ISTA
   IQ3_S over 2551 tokens (M4 Max, [REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md), stage 3); it decodes
   about 69 tok/s on ISTA IQ3_S with every expert resident and no MTP, against llama.cpp's 110.7 with the MTP draft,
-  and nothing in this file runs on it.
+  and nothing in this file runs on it except the two-task smoke of section 11 (one run, ISTA IQ3_S only).
 - The speed bench repeated on the stronger charger (section 9) is one more median of three per build, on three of
   the five builds.
 - The xhard suite ran twice per file on five builds (section 8). The two runs used different loop rules, so they
