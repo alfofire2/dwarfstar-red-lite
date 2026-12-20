@@ -161,6 +161,16 @@ int rl_qwen4_metal_mtp_fill(rl_qwen4 *m, const float *h, const uint32_t *tokens,
 int rl_qwen4_metal_verify2(rl_qwen4 *m, const uint32_t *tokens, float *logits, float *h_out, char *error, size_t cap);
 int rl_qwen4_metal_reject_last(rl_qwen4 *m, char *error, size_t cap);
 
+/* dev86 (native server): a copy of the Metal trunk's state taken now (the DeltaNet states, the PLE ring, the n-gram
+ * history, the position; host memory of rl_qwen4_metal_mark_bytes, allocated on the first call), and the return to it:
+ * the state is then exactly the one at the mark, whatever was stepped since (the K/V and indexer keys past the mark's
+ * position are overwritten by the next steps). The MTP block's own state is position-indexed and needs no copy.
+ * Rewind fails without a mark, or after a reset. */
+int rl_qwen4_metal_mark(rl_qwen4 *m, char *error, size_t cap);
+int rl_qwen4_metal_rewind(rl_qwen4 *m, char *error, size_t cap);
+uint32_t rl_qwen4_metal_position(const rl_qwen4 *m);   /* tokens in the Metal trunk's state */
+size_t rl_qwen4_metal_mark_bytes(rl_qwen4 *m);
+
 /* Tensor table of the audited model (types, bytes per expert), for `redlite-qwen4 audit`. */
 void rl_qwen4_print_audit(const rl_qwen4 *m, FILE *out);
 

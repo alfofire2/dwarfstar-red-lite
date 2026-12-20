@@ -558,6 +558,13 @@ typedef struct {
     uint32_t ple_pos_v2, ring_slot_v2;      /* after the first token of the last verify */
     float *ring_v2;
     int reject_ok;
+    /* dev86 (native server): rl_qwen4_metal_mark's copy of the trunk state (DeltaNet states and the PLE ring, in layer
+     * order, in one host block), the n-gram history and the positions */
+    uint8_t *mark;
+    size_t mark_bytes;
+    int32_t mark_prev[RL_QWEN4_MAX_NGRAM];
+    uint32_t mark_position, mark_ple_pos;
+    int mark_ok;
 }
 @end
 @implementation Q4Metal
@@ -737,6 +744,7 @@ void rl_qwen4_metal_close(rl_qwen4 *m) {
         if (g->have_map) rl_native_free_expert_map(&g->map);
         free(g->layers);
         free(g->ring_v2);
+        free(g->mark);
         g->keep = nil;
         q4m_free_engine(g->eng);
         g->eng = NULL;
@@ -755,7 +763,59 @@ void rl_qwen4_metal_reset(rl_qwen4 *m) {
     }
     memset(g->ple_ring.contents, 0, g->ple_ring.length);
     for (uint32_t i = 0; i < RL_QWEN4_MAX_NGRAM; ++i) g->prev[i] = -1;
-    g->position = 0; g->ple_pos = 0; g->reject_ok = 0;
+    g->position = 0; g->ple_pos = 0; g->reject_ok = 0; g->mark_ok = 0;
+}
+
+/* dev86: the state buffers mark and rewind copy (every one is read and written only by forward passes, which have all
+ * completed when a call returns) */
+static size_t q4m_mark_walk(rl_qwen4 *m, uint8_t *blob, int restore) {
+    Q4Metal *g = (__bridge Q4Metal *)m->metal;
+    size_t at = 0;
+    for (uint32_t l = 0; l <= m->info.n_layer; ++l) {
+        id<MTLBuffer> bufs[2] = {nil, nil};
+        if (l == m->info.n_layer) bufs[0] = g->ple_ring;
+        else if (m->layers[l].recurrent) { bufs[0] = g->layers[l].conv_state; bufs[1] = g->layers[l].rec_state; }
+        for (int k = 0; k < 2; ++k) {
+            if (!bufs[k]) continue;
+            if (blob) { if (restore) memcpy(bufs[k].contents, blob + at, bufs[k].length); else memcpy(blob + at, bufs[k].contents, bufs[k].length); }
+            at += bufs[k].length;
+        }
+    }
+    return at;
+}
+
+int rl_qwen4_metal_mark(rl_qwen4 *m, char *error, size_t cap) {
+    Q4Metal *g = m && m->metal ? (__bridge Q4Metal *)m->metal : nil;
+    if (!g) { snprintf(error, cap, "the Qwen4 Metal backend is not open"); return 0; }
+    if (!g->mark) {
+        g->mark_bytes = q4m_mark_walk(m, NULL, 0);
+        g->mark = (uint8_t *)malloc(g->mark_bytes);
+        if (!g->mark) { snprintf(error, cap, "out of memory for the state mark (%zu bytes)", g->mark_bytes); return 0; }
+    }
+    q4m_mark_walk(m, g->mark, 0);
+    memcpy(g->mark_prev, g->prev, sizeof(g->prev));
+    g->mark_position = g->position; g->mark_ple_pos = g->ple_pos;
+    g->mark_ok = 1;
+    return 1;
+}
+
+int rl_qwen4_metal_rewind(rl_qwen4 *m, char *error, size_t cap) {
+    Q4Metal *g = m && m->metal ? (__bridge Q4Metal *)m->metal : nil;
+    if (!g || !g->mark_ok) { snprintf(error, cap, "no state mark to return to"); return 0; }
+    if (g->position < g->mark_position) { snprintf(error, cap, "the state is behind its mark (a reset since)"); return 0; }
+    q4m_mark_walk(m, g->mark, 1);
+    memcpy(g->prev, g->mark_prev, sizeof(g->prev));
+    g->position = g->mark_position; g->ple_pos = g->mark_ple_pos;   /* K/V and indexer keys past it are overwritten */
+    g->reject_ok = 0;
+    return 1;
+}
+
+uint32_t rl_qwen4_metal_position(const rl_qwen4 *m) {
+    return m && m->metal ? ((__bridge Q4Metal *)m->metal)->position : 0u;
+}
+
+size_t rl_qwen4_metal_mark_bytes(rl_qwen4 *m) {
+    return m && m->metal ? q4m_mark_walk(m, NULL, 0) : 0u;
 }
 
 void rl_qwen4_metal_get_stats(const rl_qwen4 *m, rl_qwen4_metal_stats *out) {

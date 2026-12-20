@@ -385,6 +385,50 @@ out:
     return rc;
 }
 
+/*
+ * dev86 (native server): mark and rewind. The reference steps every token; then the first `at` tokens are prefilled, the
+ * state marked, other tokens stepped and prefilled past it (a different answer), the state rewound, and the rest of the
+ * tokens fed (a step, then a prefill chunk). Fails unless every logit after the rewind is bit-identical to the reference.
+ */
+static int mark_check(const char *path, const rl_qwen4_fixture *fx, uint32_t at) {
+    static float ref_at[VOCAB], ref_step[VOCAB], ref_end[VOCAB], lg[VOCAB];
+    char err[512] = "";
+    rl_qwen4 *m = NULL;
+    int rc = 1;
+    uint32_t toks[STEPS], other[12];
+    for (uint32_t i = 0; i < STEPS; ++i) toks[i] = test_token(i);
+    for (uint32_t i = 0; i < 12u; ++i) other[i] = (test_token(i) * 7u + 3u) % VOCAB;
+    CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
+    CHECK(rl_qwen4_open(path, NULL, STEPS + 16u, 4, &m, err, sizeof(err)), "open: %s", err);
+    if (!rl_qwen4_metal_open(m, 64u, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: Metal open: %s\n", err); rl_qwen4_close(m); return 1; }
+#define MFAIL(...) do { fprintf(stderr, "qwen4 metal test failed: mark/rewind: " __VA_ARGS__); fprintf(stderr, "\n"); goto out; } while (0)
+    /* the reference: the same calls without the detour (a prefill and a step differ in their last bits, so the
+     * comparison is call for call) */
+    if (!rl_qwen4_metal_prefill(m, toks, at, ref_at, NULL, err, sizeof(err)) || !rl_qwen4_metal_step(m, toks[at], ref_step, NULL, err, sizeof(err)) ||
+        !rl_qwen4_metal_prefill(m, toks + at + 1u, STEPS - at - 1u, ref_end, NULL, err, sizeof(err))) MFAIL("reference: %s", err);
+    rl_qwen4_metal_reset(m);
+    if (rl_qwen4_metal_rewind(m, err, sizeof(err))) MFAIL("a rewind without a mark was accepted");
+    if (!rl_qwen4_metal_prefill(m, toks, at, lg, NULL, err, sizeof(err)) || memcmp(lg, ref_at, sizeof(lg)) != 0) MFAIL("prefill to %u not repeatable", at);
+    if (!rl_qwen4_metal_mark(m, err, sizeof(err))) MFAIL("mark: %s", err);
+    for (int round = 0; round < 2; ++round) {   /* twice: a mark serves more than one rewind */
+        if (!rl_qwen4_metal_step(m, other[0], lg, NULL, err, sizeof(err)) || !rl_qwen4_metal_prefill(m, other + 1, 11u, lg, NULL, err, sizeof(err)))
+            MFAIL("the other tokens: %s", err);
+        if (!rl_qwen4_metal_rewind(m, err, sizeof(err)) || rl_qwen4_metal_position(m) != at) MFAIL("rewind: %s", err);
+        if (!rl_qwen4_metal_step(m, toks[at], lg, NULL, err, sizeof(err)) || memcmp(lg, ref_step, sizeof(lg)) != 0) MFAIL("the step after the rewind differs (round %d)", round);
+        if (!rl_qwen4_metal_prefill(m, toks + at + 1u, STEPS - at - 1u, lg, NULL, err, sizeof(err)) || memcmp(lg, ref_end, sizeof(lg)) != 0)
+            MFAIL("the prefill after the rewind differs (round %d)", round);
+        if (!rl_qwen4_metal_rewind(m, err, sizeof(err))) MFAIL("second rewind: %s", err);
+    }
+#undef MFAIL
+    printf("redlite-qwen4 Metal mark/rewind test (pooled blocks of %u): OK (marked at %u of %d, 12 other tokens then a rewind, twice: the step and the prefill\n"
+           "  after it bit-identical to the same calls without the detour; mark %zu bytes)\n", fx->kpool, at, STEPS, rl_qwen4_metal_mark_bytes(m));
+    rc = 0;
+out:
+    rl_qwen4_metal_close(m);
+    rl_qwen4_close(m);
+    return rc;
+}
+
 int main(int argc, char **argv) {
     char path[256], err[512] = "";
     if (argc == 3 && strcmp(argv[1], "--write") == 0) {   /* keep the synthetic model, e.g. for `redlite-qwen4 metal-parity` */
@@ -494,7 +538,8 @@ int main(int argc, char **argv) {
     with_verify.idx_top_k = 32u;
     rl_qwen4_fixture verify_fused = with_verify;   /* 512-column down rows: the fused expert write, as the real files */
     verify_fused.ffn = 512u;
-    const int rc2 = rc || verify_check(path, &with_verify, 64u) || verify_check(path, &verify_fused, 64u);
+    const int rc2 = rc || verify_check(path, &with_verify, 64u) || verify_check(path, &verify_fused, 64u) ||
+                    mark_check(path, &fixture, 13u) || mark_check(path, &kpool4, 13u);
     rl_qwen4_fixture_temp_remove(path);
     return rc2;
 }
