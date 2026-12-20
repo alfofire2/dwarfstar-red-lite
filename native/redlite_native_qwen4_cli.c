@@ -77,10 +77,21 @@ static uint32_t parse_tokens(const char *s, uint32_t *out, uint32_t cap) {
     return n;
 }
 
+/* the first index of the largest value, as `if (x[i] > x[best]) best = i` gives it (NaNs never win, a NaN at 0 does),
+ * in two passes: a max over 8 independent lanes the compiler vectorizes, then the first index equal to it (dev86:
+ * 0.40 -> 0.03 ms over the 248320 logits; the MTP loop takes three per pass) */
 static uint32_t argmax(const float *x, uint32_t n) {
-    uint32_t best = 0;
-    for (uint32_t i = 1; i < n; ++i) if (x[i] > x[best]) best = i;
-    return best;
+    if (!n) return 0;
+    float m[8];
+    for (uint32_t j = 0; j < 8u; ++j) m[j] = x[0];
+    uint32_t i = 0;
+    for (; i + 8u <= n; i += 8u)
+        for (uint32_t j = 0; j < 8u; ++j) m[j] = x[i + j] > m[j] ? x[i + j] : m[j];
+    float best = m[0];
+    for (uint32_t j = 1; j < 8u; ++j) best = m[j] > best ? m[j] : best;
+    for (; i < n; ++i) best = x[i] > best ? x[i] : best;
+    for (i = 0; i < n; ++i) if (x[i] == best) return i;
+    return 0;
 }
 
 /* max |a - b| and that over max |b| */
