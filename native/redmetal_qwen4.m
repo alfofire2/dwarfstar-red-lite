@@ -414,9 +414,13 @@ typedef struct {
     id<MTLBuffer> agate, attn_ml, attn_acc;
     id<MTLComputePipelineState> p_route;      /* the engine's rl_route (dev21): router top-k on the GPU from the residency table */
     NSMutableArray *keep;
-    q4m_layer *layers;
+    q4m_layer *layers;                  /* the trunk's, then the MTP block's when the file has one */
     mweight output, out_hc_di, out_hc_up;
     id<MTLBuffer> out_hc_norm;
+    /* the MTP block (dev86): layers[n_layer], eh_proj and the head mixer; mtp: rl_qwen4_metal_mtp_step runs */
+    int mtp;
+    mweight mtp_eh, mtp_head_di, mtp_head_up;
+    id<MTLBuffer> mtp_head_norm, mtp_in;   /* mtp_in: [hc][e ; hn_s], eh_proj's input (written by the CPU) */
     /* scratch of up to scratch_tokens tokens (q4m_scratch; one token for decode, a chunk for prefill) */
     id<MTLBuffer> res, xn, lo, act, inject, gate, mixed, branch, final, logits;
     id<MTLBuffer> qkvz, ba, cs, core;
@@ -481,7 +485,7 @@ int rl_qwen4_metal_check(const rl_qwen4 *m, uint64_t *copy_bytes, char *error, s
     if (in->ple_conv_kernel > 9u || in->top_k > 16u) { snprintf(error, cap, "unsupported Qwen4 shape for the Metal backend"); return 0; }
     if (!q4m_count_copy(&m->output, -1, "output", &copy, error, cap) || !q4m_count_copy(&m->out_hc_di, -1, "output_hc_down", &copy, error, cap) ||
         !q4m_count_copy(&m->out_hc_up, -1, "output_hc_up", &copy, error, cap)) return 0;
-    for (uint32_t l = 0; l < in->n_layer; ++l)
+    for (uint32_t l = 0; l < in->n_layer + (in->has_mtp ? 1u : 0u); ++l)
         for (uint32_t r = 0; r < q4_n_roles; ++r)
             if (!q4m_count_copy(q4_role_mat(&m->layers[l], r), (int)l, q4_roles[r].name, &copy, error, cap)) return 0;
     /* routed experts: sliced per expert by the expert cache's map of this file, a decoder for each layer's types */
@@ -657,7 +661,8 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
         g->keep = [NSMutableArray array];
         rl_metal_engine *e = (rl_metal_engine *)calloc(1, sizeof(*e));
         g->eng = e;
-        g->layers = (q4m_layer *)calloc(in->n_layer, sizeof(q4m_layer));
+        const uint32_t n_blocks = in->n_layer + (in->has_mtp ? 1u : 0u);   /* the trunk and the MTP block */
+        g->layers = (q4m_layer *)calloc(n_blocks, sizeof(q4m_layer));
         if (!e || !g->layers) { snprintf(error, cap, "Qwen4 Metal allocation failed"); goto fail; }
         e->keep = g->keep; e->rows2 = 1;
         e->dev = MTLCreateSystemDefaultDevice();
@@ -710,7 +715,15 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
         Q4M_WRAP(m->out_hc_di, g->out_hc_di, "output_hc_down.weight");
         Q4M_WRAP(m->out_hc_up, g->out_hc_up, "output_hc_up.weight");
         Q4M_FLOATS(m->out_hc_norm, g->out_hc_norm, W);
-        for (uint32_t l = 0; l < in->n_layer; ++l) {
+        if (in->has_mtp) {
+            Q4M_WRAP(m->mtp_eh, g->mtp_eh, "nextn.eh_proj.weight");
+            Q4M_WRAP(m->mtp_head_di, g->mtp_head_di, "nextn.hc_head_down.weight");
+            Q4M_WRAP(m->mtp_head_up, g->mtp_head_up, "nextn.hc_head_up.weight");
+            Q4M_FLOATS(m->mtp_head_norm, g->mtp_head_norm, W);
+            g->mtp_in = q4m_buf(g, (size_t)hc * 2u * H * sizeof(float));
+            if (!g->mtp_in) { snprintf(error, cap, "Qwen4 Metal allocation failed"); goto fail; }
+        }
+        for (uint32_t l = 0; l < n_blocks; ++l) {
             const q4_layer *s = &m->layers[l];
             q4m_layer *t = &g->layers[l];
             for (int i = 0; i < 2; ++i) {
@@ -780,7 +793,13 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
         if (!g->map.all_slice_safe) { snprintf(error, cap, "the routed expert tensors cannot be sliced per expert"); goto fail; }   /* the rest: rl_qwen4_metal_check */
         g->experts = rl_native_metal_create(m->gguf.path, &g->map, (uint64_t)(cache_mib ? cache_mib : 4096u) * 1024ull * 1024ull, 64u, error, cap);
         if (!g->experts) goto fail;
-        for (uint32_t l = 0; l < in->n_layer; ++l) {
+        if (in->has_mtp && g->map.layer_count > in->n_layer) {   /* the MTP block's experts: the same checks as the trunk's */
+            rl_native_layer_info li;
+            char merr[256];
+            g->mtp = rl_native_get_layer_info(&g->map, in->n_layer, &li, merr, sizeof(merr)) && li.hidden_size == in->hidden &&
+                     li.ffn_size == in->ffn_exp && li.expert_count == in->n_expert && q4_metal_expert_types(li.ggml_type, li.down_type);
+        }
+        for (uint32_t l = 0; l < in->n_layer + (g->mtp ? 1u : 0u); ++l) {
             rl_native_layer_info li;
             rl_expert_layout lay;
             if (!rl_native_get_layer_info(&g->map, l, &li, error, cap) || !rl_native_expert_layout(&g->map, l, 0u, &lay, error, cap)) goto fail;
@@ -795,13 +814,17 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
             const char *ge = getenv("RL_QWEN4_GPU_ROUTED");
             char rerr[256];
             g->gpu_route = (!ge || atoi(ge) != 0) && in->n_expert <= 512u && in->top_k <= 64u &&
-                        rl_native_metal_slot_capacity(g->experts) >= (uint64_t)in->n_layer * in->n_expert &&
-                        rl_native_metal_residency_enable(g->experts, in->n_layer, in->n_expert, rerr, sizeof(rerr));
+                        rl_native_metal_slot_capacity(g->experts) >= (uint64_t)in->n_layer * in->n_expert;
+            /* with GPU routing the MTP block's experts must be resident too: loaded on demand they would evict trunk
+             * experts the routed decode reads without the cache knowing. A cache that holds the trunk only: no MTP. */
+            if (g->gpu_route && g->mtp && rl_native_metal_slot_capacity(g->experts) < (uint64_t)(in->n_layer + 1u) * in->n_expert) g->mtp = 0;
+            const uint32_t routed = in->n_layer + (g->mtp ? 1u : 0u);
+            g->gpu_route = g->gpu_route && rl_native_metal_residency_enable(g->experts, routed, in->n_expert, rerr, sizeof(rerr));
             if (g->gpu_route) {
-                g->plan_slots = q4m_buf(g, (size_t)in->n_layer * 512u * sizeof(uint64_t));
-                g->plan_weights = q4m_buf(g, (size_t)in->n_layer * 512u * sizeof(float));
-                g->plan_ids = q4m_buf(g, (size_t)in->n_layer * 64u * sizeof(uint32_t));
-                g->plan_miss = q4m_buf(g, (size_t)in->n_layer * sizeof(uint32_t));
+                g->plan_slots = q4m_buf(g, (size_t)routed * 512u * sizeof(uint64_t));
+                g->plan_weights = q4m_buf(g, (size_t)routed * 512u * sizeof(float));
+                g->plan_ids = q4m_buf(g, (size_t)routed * 64u * sizeof(uint32_t));
+                g->plan_miss = q4m_buf(g, (size_t)routed * sizeof(uint32_t));
                 g->gpu_route = g->plan_slots && g->plan_weights && g->plan_ids && g->plan_miss;
             }
         }
@@ -818,7 +841,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
             rl_native_topk_plan *plan = (rl_native_topk_plan *)calloc(1, sizeof(*plan));
             int ok = all_ids && zero_w && plan;
             for (uint32_t x = 0; ok && x < in->n_expert; ++x) all_ids[x] = x;
-            for (uint32_t l = 0; ok && l < in->n_layer; ++l) {
+            for (uint32_t l = 0; ok && l < in->n_layer + (g->mtp ? 1u : 0u); ++l) {
                 memset(plan, 0, sizeof(*plan));
                 ok = rl_native_metal_prepare_topk(g->experts, &g->map, l, all_ids, zero_w, in->n_expert, plan, error, cap);
             }
@@ -856,6 +879,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                 g->prof.floor_ms += (cb.GPUEndTime - cb.GPUStartTime) * 1000.0 / 20.0;
             }
         }
+        g->stats.mtp = (uint32_t)g->mtp;
         rl_qwen4_metal_reset(m);
         return 1;
     fail:
@@ -1338,11 +1362,24 @@ static void q4m_rope_table(uint32_t n_rot, uint32_t position, float freq_base, f
 /* ---- n tokens through the whole stack, layer by layer: a decode step (decode != 0: one token, the decode expert
  * executor) or a prefill chunk (the (expert, token) pairs of the chunk in batched dispatches) ---- */
 
-static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *logits, rl_qwen4_trace *traces, int decode, char *error, size_t cap) {
+/* the MTP block's step (rl_qwen4_metal_mtp_step): the trunk's residual h and the block's own position */
+typedef struct { const float *h; uint32_t position; } q4m_mtp;
+
+static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *logits, rl_qwen4_trace *traces, int decode, const q4m_mtp *mtp,
+                       char *error, size_t cap) {
     if (!m || !m->metal) { snprintf(error, cap, "the Qwen4 Metal backend is not open"); return 0; }
     Q4Metal *g = (__bridge Q4Metal *)m->metal;
     const rl_qwen4_info *in = &m->info;
-    const uint32_t H = in->hidden, hc = in->hc, W = hc * H, K = in->top_k, E = in->n_expert, R = in->rope_dims, kp = in->kpool, p0 = g->position;
+    const uint32_t H = in->hidden, hc = in->hc, W = hc * H, K = in->top_k, E = in->n_expert, R = in->rope_dims, kp = in->kpool;
+    const uint32_t p0 = mtp ? mtp->position : g->position;
+    /* the trunk's layers, or the MTP block alone (its attention state at its own positions, the trunk's untouched) */
+    const uint32_t l0 = mtp ? in->n_layer : 0u, l1 = mtp ? in->n_layer + 1u : in->n_layer;
+    rl_qwen4_trace mtrace;
+    if (mtp && traces) {   /* per-trunk-layer fields have no room for the block */
+        mtrace = *traces;
+        mtrace.embed = NULL; mtrace.layers = NULL; mtrace.final_norm = NULL; mtrace.sel_out = NULL;
+        traces = &mtrace;
+    }
     if (!tokens || !n) { snprintf(error, cap, "no tokens to feed"); return 0; }
     for (uint32_t i = 0; i < n; ++i) if (tokens[i] >= in->vocab) { snprintf(error, cap, "token %u outside the vocabulary", tokens[i]); return 0; }
     if (p0 >= in->context || n > in->context - p0) { snprintf(error, cap, "context of %u positions is full", in->context); return 0; }
@@ -1353,7 +1390,7 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
     const size_t pairs = (size_t)n * K;
     int want_layers = 0;
     for (uint32_t i = 0; traces && i < n; ++i) want_layers |= traces[i].layers != NULL;
-    const int profiled = g->profile >= 3 ? !decode : decode;   /* profile 3 and 4: the prefill chunks */
+    const int profiled = (g->profile >= 3 ? !decode : decode) && !mtp;   /* profile 3 and 4: the prefill chunks */
     g->prof_on = g->profile && profiled; g->split = (g->profile == 2 || g->profile == 4) && profiled;
     const int route = decode && g->gpu_route;   /* the whole token in one command buffer (a sync more per sparse attention layer) */
     const double t_step = q4m_ms();
@@ -1386,23 +1423,44 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
             for (uint32_t i = 0; i < n; ++i) {
                 const uint32_t pos = p0 + i;
                 float *ri = res + (size_t)i * W;
-                if (!rl_quant_dequant_row(m->token_embd.type, m->token_embd.data + (size_t)tokens[i] * m->token_embd.row_bytes, H, NULL, ri)) {
+                if (mtp) {   /* eh_proj's input per stream: [RMSNorm(embed) * enorm ; (RMSNorm of h over every stream * hnorm)_s] */
+                    float *xin = (float *)g->mtp_in.contents;
+                    if (!rl_quant_dequant_row(m->token_embd.type, m->token_embd.data + (size_t)tokens[i] * m->token_embd.row_bytes, H, NULL, xin)) {
+                        snprintf(error, cap, "token embedding row unreadable"); goto out;
+                    }
+                    double se = 0.0, sh = 0.0;
+                    for (uint32_t j = 0; j < H; ++j) se += (double)xin[j] * xin[j];
+                    for (uint32_t j = 0; j < W; ++j) sh += (double)mtp->h[j] * mtp->h[j];
+                    const double ie = 1.0 / sqrt(se / H + (double)in->rms_eps), ih = 1.0 / sqrt(sh / W + (double)in->rms_eps);
+                    for (uint32_t j = 0; j < H; ++j) xin[j] = (float)((double)xin[j] * ie * (double)m->mtp_enorm[j]);
+                    for (uint32_t s = 0; s < hc; ++s) {
+                        float *xs = xin + (size_t)s * 2u * H;
+                        if (s) memcpy(xs, xin, (size_t)H * sizeof(float));
+                        for (uint32_t j = 0; j < H; ++j) {
+                            const size_t k = (size_t)s * H + j;
+                            xs[H + j] = (float)((double)mtp->h[k] * ih * (double)m->mtp_hnorm[k]);
+                        }
+                    }
+                    Q4M_CPU(Q4C_EMBED);
+                } else if (!rl_quant_dequant_row(m->token_embd.type, m->token_embd.data + (size_t)tokens[i] * m->token_embd.row_bytes, H, NULL, ri)) {
                     snprintf(error, cap, "token embedding row unreadable"); goto out;
                 }
-                if (traces && traces[i].embed) memcpy(traces[i].embed, ri, (size_t)H * sizeof(float));
-                for (uint32_t s = 1; s < hc; ++s) memcpy(ri + (size_t)s * H, ri, (size_t)H * sizeof(float));
-                Q4M_CPU(Q4C_EMBED);
-                if (in->ple_heads) {
-                    uint64_t rows[RL_QWEN4_MAX_PLE_HEADS];
-                    rl_qwen4_ple_rows(in, m->ple_mult, m->ple_off, m->ple_vocab, tokens[i], prev, rows);
-                    for (uint32_t h = 0; h < in->ple_heads; ++h)
-                        if (rows[h] >= m->ple_table.rows ||
-                            !rl_quant_dequant_row(m->ple_table.type, m->ple_table.data + rows[h] * m->ple_table.row_bytes, in->ple_head_dim, NULL,
-                                                  emb + (size_t)i * H + (size_t)h * in->ple_head_dim)) { snprintf(error, cap, "PLE row %llu unreadable", (unsigned long long)rows[h]); goto out; }
-                    for (uint32_t s = RL_QWEN4_MAX_NGRAM - 1u; s > 0; --s) prev[s] = prev[s - 1u];
-                    prev[0] = (int32_t)tokens[i];
+                if (!mtp) {   /* the embedding in every stream and the n-gram rows */
+                    if (traces && traces[i].embed) memcpy(traces[i].embed, ri, (size_t)H * sizeof(float));
+                    for (uint32_t s = 1; s < hc; ++s) memcpy(ri + (size_t)s * H, ri, (size_t)H * sizeof(float));
+                    Q4M_CPU(Q4C_EMBED);
+                    if (in->ple_heads) {
+                        uint64_t rows[RL_QWEN4_MAX_PLE_HEADS];
+                        rl_qwen4_ple_rows(in, m->ple_mult, m->ple_off, m->ple_vocab, tokens[i], prev, rows);
+                        for (uint32_t h = 0; h < in->ple_heads; ++h)
+                            if (rows[h] >= m->ple_table.rows ||
+                                !rl_quant_dequant_row(m->ple_table.type, m->ple_table.data + rows[h] * m->ple_table.row_bytes, in->ple_head_dim, NULL,
+                                                      emb + (size_t)i * H + (size_t)h * in->ple_head_dim)) { snprintf(error, cap, "PLE row %llu unreadable", (unsigned long long)rows[h]); goto out; }
+                        for (uint32_t s = RL_QWEN4_MAX_NGRAM - 1u; s > 0; --s) prev[s] = prev[s - 1u];
+                        prev[0] = (int32_t)tokens[i];
+                    }
+                    Q4M_CPU(Q4C_NGRAM);
                 }
-                Q4M_CPU(Q4C_NGRAM);
                 q4m_rope_table(R, pos, in->rope_freq_base, rope + (size_t)i * R);
                 if ((pos + 1u) / kp <= n_top) {
                     for (uint32_t c = 0; c <= pos; ++c) cells[(size_t)i * g->max_cells + c] = c;
@@ -1412,11 +1470,13 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
             for (uint32_t b = nf0; b < nf1; ++b) q4m_rope_table(R, b * kp, in->rope_freq_base, (float *)g->pool_rope.contents + (size_t)(b - nf0) * R);
             Q4M_CPU(Q4C_EMBED);
         }
-        for (uint32_t l = 0; l < in->n_layer; ++l) {
+        for (uint32_t l = l0; l < l1; ++l) {
             const q4m_layer *t = &g->layers[l];
             const q4_layer *src = &m->layers[l];
             if (!g->enc) q4m_open(g, Q4P_PLE); else q4m_split(g, Q4P_PLE, -1);
-            if (l == in->ple_layer && in->ple_heads) q4m_ple(g, in, t, n);
+            if (!mtp && l == in->ple_layer && in->ple_heads) q4m_ple(g, in, t, n);
+            for (uint32_t s = 0; mtp && s < hc; ++s)   /* the block's streams: eh_proj of each stream's input */
+                q4m_rows(g, &g->mtp_eh, g->mtp_in, (NSUInteger)s * 2u * H * 4u, g->res, (NSUInteger)s * H * 4u);
             q4m_split(g, Q4P_HC_READ, -1);
             q4m_hc_read(g, in, t->hc_norm[0], &t->hc_di[0], &t->hc_up[0], g->mixed, 0, n);
             if (src->recurrent) {
@@ -1490,7 +1550,7 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
                         q4_route(pi, E, K, ii);
                         for (uint32_t r = 0; r < K; ++r) wsum += pi[ii[r]];
                         for (uint32_t r = 0; r < K; ++r) wi[r] = (float)((double)pi[ii[r]] / wsum);
-                        if (traces && traces[i].router_ids) memcpy(traces[i].router_ids + (size_t)l * K, ii, (size_t)K * sizeof(uint32_t));
+                        if (traces && traces[i].router_ids) memcpy(traces[i].router_ids + (size_t)(l - l0) * K, ii, (size_t)K * sizeof(uint32_t));
                     }
                 };
                 const size_t groups = ((size_t)n + 15u) / 16u;
@@ -1580,7 +1640,8 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
         }
         {   /* the final read of the last token stands in for the output norm */
             if (!g->enc) q4m_open(g, Q4P_HEAD); else q4m_split(g, Q4P_HEAD, -1);
-            q4m_hc_read(g, in, g->out_hc_norm, &g->out_hc_di, &g->out_hc_up, g->final, (NSUInteger)(n - 1u) * W * 4u, 1u);
+            if (mtp) q4m_hc_read(g, in, g->mtp_head_norm, &g->mtp_head_di, &g->mtp_head_up, g->final, 0u, 1u);
+            else q4m_hc_read(g, in, g->out_hc_norm, &g->out_hc_di, &g->out_hc_up, g->final, (NSUInteger)(n - 1u) * W * 4u, 1u);
             if (logits) q4m_rows(g, &g->output, g->final, 0, g->logits, 0);
             q4m_split(g, Q4P_HEAD, -1);
             if (!q4m_wait(g, q4m_end(g), "output head", error, cap)) goto out;
@@ -1597,20 +1658,23 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
             if (route) {
                 uint32_t *flag = (uint32_t *)g->flag.contents;
                 if (flag[0]) { flag[0] = 0; snprintf(error, cap, "a GPU-routed expert was not resident"); goto out; }
-                for (uint32_t l = 0; traces && traces[0].router_ids && l < in->n_layer; ++l)
-                    memcpy(traces[0].router_ids + (size_t)l * K, (const uint32_t *)g->plan_ids.contents + (size_t)l * 64u, (size_t)K * sizeof(uint32_t));
+                for (uint32_t l = l0; traces && traces[0].router_ids && l < l1; ++l)
+                    memcpy(traces[0].router_ids + (size_t)(l - l0) * K, (const uint32_t *)g->plan_ids.contents + (size_t)l * 64u, (size_t)K * sizeof(uint32_t));
             }
+            if (traces && traces[n - 1u].residual) memcpy(traces[n - 1u].residual, (const float *)g->res.contents + (size_t)(n - 1u) * W, (size_t)W * sizeof(float));
             if (traces && traces[n - 1u].final_norm) memcpy(traces[n - 1u].final_norm, g->final.contents, (size_t)H * sizeof(float));
             if (logits) memcpy(logits, g->logits.contents, (size_t)in->vocab * sizeof(float));
             Q4M_CPU(Q4C_LOGITS);
         }
-        for (uint32_t i = 0; i < n; ++i) {
+        for (uint32_t i = 0; !mtp && i < n; ++i) {
             for (uint32_t s = RL_QWEN4_MAX_NGRAM - 1u; s > 0; --s) g->prev[s] = g->prev[s - 1u];
             g->prev[0] = (int32_t)tokens[i];
         }
-        if (in->ple_heads) g->ple_pos = (g->ple_pos + n) % g->ple_hist;
-        g->position += n;
-        g->stats.tokens += n;
+        if (!mtp) {
+            if (in->ple_heads) g->ple_pos = (g->ple_pos + n) % g->ple_hist;
+            g->position += n;
+            g->stats.tokens += n;
+        } else g->stats.mtp_steps++;
         if (g->prof_on) {   /* every command buffer of the step has completed */
             double first = 0.0, last = 0.0;
             for (id<MTLCommandBuffer> cb in g->step_cbs) {
@@ -1644,9 +1708,24 @@ done:
 }
 
 int rl_qwen4_metal_step(rl_qwen4 *m, uint32_t token, float *logits, rl_qwen4_trace *trace, char *error, size_t cap) {
-    return q4m_forward(m, &token, 1u, logits, trace, 1, error, cap);
+    return q4m_forward(m, &token, 1u, logits, trace, 1, NULL, error, cap);
 }
 
 int rl_qwen4_metal_prefill(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *logits, rl_qwen4_trace *traces, char *error, size_t cap) {
-    return q4m_forward(m, tokens, n, logits, traces, 0, error, cap);
+    return q4m_forward(m, tokens, n, logits, traces, 0, NULL, error, cap);
+}
+
+int rl_qwen4_metal_mtp_step(rl_qwen4 *m, const float *h, uint32_t token, uint32_t position, float *logits, float *h_out,
+                            rl_qwen4_trace *trace, char *error, size_t cap) {
+    if (!m || !m->metal || !((__bridge Q4Metal *)m->metal)->mtp) {
+        snprintf(error, cap, m && m->info.has_mtp ? "the Metal backend runs no MTP block (with GPU routing the cache must hold the block's experts too)"
+                                                  : "the model has no MTP block");
+        return 0;
+    }
+    if (!h) { snprintf(error, cap, "no trunk residual for the MTP block"); return 0; }
+    rl_qwen4_trace t;
+    if (trace) t = *trace; else memset(&t, 0, sizeof(t));
+    t.residual = h_out;
+    const q4m_mtp in = { h, position };
+    return q4m_forward(m, &token, 1u, logits, &t, 1, &in, error, cap);
 }

@@ -232,6 +232,72 @@ out:
     return rc;
 }
 
+/*
+ * The MTP block (dev86) on a fixture that carries it: the trunk steps the tokens on both backends, and at each
+ * position the block steps (h_{i-1}, x_i) on both, each from its own backend's trunk residual. Fails unless at every
+ * position the block's router ids match, its logits and residual are within TOL of the reference's, a draft position
+ * overwritten (a wrong token first) gives the same logits bit for bit, and the trunk's logits are bit-identical to a
+ * run without the block's steps (its state is the block's own). Run with a cache of every expert (GPU-routed decode)
+ * and with a small one (the decode's expert cache path).
+ */
+static int mtp_check(const char *path, const rl_qwen4_fixture *fx, uint32_t cache_mib) {
+    static float trunk_first[STEPS][VOCAB], log_m[VOCAB], log_c[VOCAB], mlog_m[VOCAB], mlog_c[VOCAB], mfirst[STEPS][VOCAB];
+    static float res_m[W], res_c[W], hp_m[W], hp_c[W], ho_m[W], ho_c[W];
+    uint32_t ids_m[TOPK], ids_c[TOPK];
+    char err[512] = "";
+    rl_qwen4 *m = NULL;
+    double w_log = 0.0, w_res = 0.0;
+    int rc = 1;
+    CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
+    CHECK(rl_qwen4_open(path, NULL, STEPS, 4, &m, err, sizeof(err)), "open: %s", err);
+    if (!rl_qwen4_metal_open(m, cache_mib, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: Metal open: %s\n", err); rl_qwen4_close(m); return 1; }
+    rl_qwen4_metal_stats st;
+    rl_qwen4_metal_get_stats(m, &st);
+    if (!rl_qwen4_get_info(m)->has_mtp || !st.mtp) { fprintf(stderr, "qwen4 metal test failed: the MTP block is not on the Metal backend\n"); goto out; }
+    for (int pass = 0; pass < 3; ++pass) {   /* 0: the trunk alone; 1: with the block; 2: again, one draft position overwritten */
+        rl_qwen4_metal_reset(m); rl_qwen4_reset(m);
+        memset(hp_m, 0, sizeof(hp_m)); memset(hp_c, 0, sizeof(hp_c));
+        for (uint32_t i = 0; i < STEPS; ++i) {
+            rl_qwen4_trace tm, tc;
+            memset(&tm, 0, sizeof(tm)); memset(&tc, 0, sizeof(tc));
+            tm.residual = res_m; tc.residual = res_c;
+            const uint32_t tok = test_token(i);
+            if (!rl_qwen4_metal_step(m, tok, log_m, &tm, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: MTP fixture, Metal step %u: %s\n", i, err); goto out; }
+            if (!pass) { memcpy(trunk_first[i], log_m, sizeof(log_m)); continue; }
+            if (memcmp(log_m, trunk_first[i], sizeof(log_m)) != 0) { fprintf(stderr, "qwen4 metal test failed: the MTP block's steps changed the trunk's logits at %u\n", i); goto out; }
+            if (pass == 2 && i == STEPS / 2u &&
+                !rl_qwen4_metal_mtp_step(m, ho_m, (tok + 1u) % VOCAB, i, mlog_m, NULL, NULL, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: MTP draft: %s\n", err); goto out; }
+            memset(&tm, 0, sizeof(tm)); tm.router_ids = ids_m;
+            if (!rl_qwen4_metal_mtp_step(m, hp_m, tok, i, mlog_m, ho_m, &tm, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: Metal MTP step %u: %s\n", i, err); goto out; }
+            if (pass == 2) {
+                if (memcmp(mlog_m, mfirst[i], sizeof(mlog_m)) != 0) { fprintf(stderr, "qwen4 metal test failed: Metal MTP step %u differs after a reset or an overwritten draft\n", i); goto out; }
+            } else {
+                memcpy(mfirst[i], mlog_m, sizeof(mlog_m));
+                if (!rl_qwen4_cpu_step(m, tok, log_c, &tc, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: CPU step %u: %s\n", i, err); goto out; }
+                memset(&tc, 0, sizeof(tc)); tc.router_ids = ids_c;
+                if (!rl_qwen4_cpu_mtp_step(m, hp_c, tok, i, mlog_c, ho_c, &tc, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: CPU MTP step %u: %s\n", i, err); goto out; }
+                if (!same_set(ids_m, ids_c, TOPK)) { fprintf(stderr, "qwen4 metal test failed: MTP step %u: router ids differ\n", i); goto out; }
+                const double rl = rel_diff(mlog_m, mlog_c, VOCAB, NULL), rr = rel_diff(ho_m, ho_c, W, NULL);
+                if (rl > w_log) w_log = rl;
+                if (rr > w_res) w_res = rr;
+                if (rl > TOL || rr > TOL) { fprintf(stderr, "qwen4 metal test failed: MTP step %u: logits differ by %.3e, residual by %.3e\n", i, rl, rr); goto out; }
+                memcpy(hp_c, res_c, sizeof(hp_c));
+            }
+            memcpy(hp_m, res_m, sizeof(hp_m));
+        }
+    }
+    rl_qwen4_metal_get_stats(m, &st);
+    printf("redlite-qwen4 Metal MTP test (expert cache %u MiB): OK (%d positions, the block from each backend's own trunk residual: router ids equal,\n"
+           "  logits %.2e, residual %.2e of the largest value (bound %.0e); an overwritten draft position and a reset bit-identical;\n"
+           "  the trunk's logits bit-identical to a run without the block; %llu MTP steps, %llu GPU syncs over them and %llu trunk steps)\n",
+           cache_mib, STEPS, w_log, w_res, TOL, (unsigned long long)st.mtp_steps, (unsigned long long)st.gpu_syncs, (unsigned long long)st.tokens);
+    rc = 0;
+out:
+    rl_qwen4_metal_close(m);
+    rl_qwen4_close(m);
+    return rc;
+}
+
 int main(int argc, char **argv) {
     char path[256], err[512] = "";
     if (argc == 3 && strcmp(argv[1], "--write") == 0) {   /* keep the synthetic model, e.g. for `redlite-qwen4 metal-parity` */
@@ -333,7 +399,10 @@ int main(int argc, char **argv) {
     rl_qwen4_fixture kpool4 = fixture, wide = fixture;
     kpool4.kpool = 4u;
     wide.n_expert = 64u;
-    const int rc = prefill_check(path, &fixture, 64u) || prefill_check(path, &kpool4, 2u) || fresh_slab_check(path, &wide);
+    rl_qwen4_fixture with_mtp = fixture;
+    with_mtp.mtp = 1;
+    const int rc = prefill_check(path, &fixture, 64u) || prefill_check(path, &kpool4, 2u) || fresh_slab_check(path, &wide) ||
+                   mtp_check(path, &with_mtp, 64u) || mtp_check(path, &with_mtp, 2u);
     rl_qwen4_fixture_temp_remove(path);
     return rc;
 }

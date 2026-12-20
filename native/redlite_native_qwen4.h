@@ -123,6 +123,9 @@ typedef struct {
     uint32_t resident_slots, slot_capacity;
     uint64_t f32_copy_bytes;               /* dense tensors of a type without a Metal row kernel, kept as float32 copies */
     uint32_t f32_copy_tensors;
+    uint32_t mtp;                          /* 1: rl_qwen4_metal_mtp_step runs (the file has the block, its experts have a
+                                            * decoder and, with GPU routing, the cache holds them too) */
+    uint64_t mtp_steps;
 } rl_qwen4_metal_stats;
 
 int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap);
@@ -140,6 +143,10 @@ int rl_qwen4_metal_step(rl_qwen4 *m, uint32_t token, float *logits, rl_qwen4_tra
  * last). n * top_k may not pass 32768. */
 int rl_qwen4_metal_prefill(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *logits, rl_qwen4_trace *traces, char *error, size_t cap);
 void rl_qwen4_metal_get_stats(const rl_qwen4 *m, rl_qwen4_metal_stats *out);
+/* The MTP block on the Metal backend, as rl_qwen4_cpu_mtp_step (its own attention state; the trunk's is untouched).
+ * trace (or NULL): router_ids ([top_k]). Needs stats.mtp. */
+int rl_qwen4_metal_mtp_step(rl_qwen4 *m, const float *h, uint32_t token, uint32_t position, float *logits, float *h_out,
+                            rl_qwen4_trace *trace, char *error, size_t cap);
 
 /* Tensor table of the audited model (types, bytes per expert), for `redlite-qwen4 audit`. */
 void rl_qwen4_print_audit(const rl_qwen4 *m, FILE *out);

@@ -23,6 +23,8 @@
  *          [--batch N]                            ms per token; --max-tokens continues greedily on the Metal logits;
  *                                                 --batch feeds the prompt through the batched prefill in chunks of N
  *                                                 (logits compared at each chunk's last token)
+ *          [--mtp]                                the MTP block too (dev86): at every position both backends step it from
+ *                                                 their own trunk residual (decode only, no --batch)
  *   tokenize MODEL --text T | --file F            token ids as the oracle prints them (redlite-ref-llama-qwen4 tokenize):
  *          [--no-special] [--chat]                with --text one line of ids and one "id<TAB>piece" line per token, with
  *                                                 --file one line of ids per input line (\n \t \r \\ escapes). --chat
@@ -397,7 +399,7 @@ static void top5(const float *x, uint32_t n, uint32_t *ids) {
  * Metal's experts and blocks where they differ by a near-tie (float32 on the GPU, double on the CPU) and counts it;
  * any other difference of the sets fails. batch != 0: the prompt goes through the batched prefill in chunks of batch
  * tokens (every token's streams, experts and blocks are compared; the logits at each chunk's last token). */
-static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, uint32_t max_new, uint32_t cache_mib, uint32_t batch) {
+static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, uint32_t max_new, uint32_t cache_mib, uint32_t batch, int mtp) {
     const rl_qwen4_info *in = rl_qwen4_get_info(m);
     char err[512] = "";
     const size_t W = (size_t)in->hc * in->hidden, n_route = (size_t)in->n_layer * in->top_k;
@@ -410,12 +412,25 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
     int32_t *sel_m = (int32_t *)malloc((size_t)B * n_sel * sizeof(int32_t));
     rl_qwen4_trace *tr = (rl_qwen4_trace *)calloc(B, sizeof(rl_qwen4_trace));   /* Metal: one per token of a prefill chunk */
     double *layer_worst = (double *)calloc(in->n_layer, sizeof(double));
-    if (!lay_c || !lay_m || !fin_c || !fin_m || !log_c || !log_m || !ids_m || !sel_m || !tr || !layer_worst || !n_tokens) {
+    /* --mtp: the MTP block on both backends at every position, each from its own trunk residual (decode only) */
+    float *res_c = (float *)calloc(W, sizeof(float)), *res_m = (float *)calloc(W, sizeof(float)), *hp_c = (float *)calloc(W, sizeof(float));
+    float *hp_m = (float *)calloc(W, sizeof(float)), *ho_c = (float *)malloc(W * sizeof(float)), *ho_m = (float *)malloc(W * sizeof(float));
+    float *mlog_c = (float *)malloc((size_t)in->vocab * sizeof(float)), *mlog_m = (float *)malloc((size_t)in->vocab * sizeof(float));
+    uint32_t mids_m[RL_QWEN4_MAX_TOPK], mids_c[RL_QWEN4_MAX_TOPK], mtp_argmax_fail = 0, mtp_ties = 0, mtp_mismatches = 0, mtp_agree = 0, mtp_n = 0;
+    double mtp_worst_logit = 0.0, mtp_worst_res = 0.0;
+    if (!lay_c || !lay_m || !fin_c || !fin_m || !log_c || !log_m || !ids_m || !sel_m || !tr || !layer_worst || !n_tokens ||
+        !res_c || !res_m || !hp_c || !hp_m || !ho_c || !ho_m || !mlog_c || !mlog_m) {
         fprintf(stderr, "metal-parity needs --tokens\n"); return 2;
     }
+    if (mtp && (batch || !in->has_mtp)) { fprintf(stderr, "metal-parity --mtp needs a model with the MTP block and no --batch\n"); return 2; }
     const double open0 = now_ms();
     if (!rl_qwen4_metal_open(m, cache_mib, err, sizeof(err))) { fprintf(stderr, "Metal open failed: %s\n", err); return 1; }
     printf("Metal backend open in %.0f ms (expert cache %u MiB)\n", now_ms() - open0, cache_mib);
+    if (mtp) {
+        rl_qwen4_metal_stats st;
+        rl_qwen4_metal_get_stats(m, &st);
+        if (!st.mtp) { fprintf(stderr, "the Metal backend runs no MTP block with this cache (GPU routing needs the block's experts resident too)\n"); rl_qwen4_metal_close(m); return 1; }
+    }
     uint32_t ties = 0, mismatches = 0, sel_ties = 0, sel_mismatches = 0, argmax_fail = 0, next = 0, done = 0;
     double worst_logit = 0.0, worst_layer_rel = 0.0, ms_m = 0.0, ms_c = 0.0;
     uint64_t bytes_before = 0, bytes_last = 0;
@@ -436,6 +451,7 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
                 tr[k].layers = lay_m + (size_t)k * in->n_layer * W; tr[k].router_ids = ids_m + (size_t)k * n_route; tr[k].sel_out = sel_m + (size_t)k * n_sel;
             }
             tr[c - 1u].final_norm = fin_m;
+            if (mtp) tr[c - 1u].residual = res_m;
             const double t0 = now_ms();
             const int mok = pre ? rl_qwen4_metal_prefill(m, tokens + i, c, log_m, tr, err, sizeof(err)) : rl_qwen4_metal_step(m, tok, log_m, tr, err, sizeof(err));
             if (!mok) { fprintf(stderr, "Metal %s %u failed: %s\n", pre ? "prefill from token" : "step", i, err); rc = 1; break; }
@@ -446,7 +462,7 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
         }
         const int has_logits = i == chunk_end;
         const float *lay_t = lay_m + (size_t)slot * in->n_layer * W;
-        tc.layers = lay_c; tc.final_norm = fin_c;
+        tc.layers = lay_c; tc.final_norm = fin_c; tc.residual = mtp ? res_c : NULL;
         tc.router_ref = (const int32_t *)ids_m + (size_t)slot * n_route; tc.router_tie_rel = 1e-4f;
         tc.sel_ref = sel_m + (size_t)slot * n_sel; tc.sel_tie_rel = 5e-4f;
         const double t1 = now_ms();
@@ -478,6 +494,24 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
         if (d_logit > worst_logit) worst_logit = d_logit;
         if (layer_rel > worst_layer_rel) worst_layer_rel = layer_rel;
         argmax_fail += a != b;
+        if (mtp) {   /* the block at position i: (h_{i-1}, x_i) on both backends, the reference following Metal's experts on a near-tie */
+            rl_qwen4_trace mm, mc;
+            memset(&mm, 0, sizeof(mm)); memset(&mc, 0, sizeof(mc));
+            mm.router_ids = mids_m;
+            mc.router_ids = mids_c; mc.router_ref = (const int32_t *)mids_m; mc.router_tie_rel = 1e-4f;
+            if (!rl_qwen4_metal_mtp_step(m, hp_m, tok, i, mlog_m, ho_m, &mm, err, sizeof(err)) ||
+                !rl_qwen4_cpu_mtp_step(m, hp_c, tok, i, mlog_c, ho_c, &mc, err, sizeof(err))) { fprintf(stderr, "MTP step %u failed: %s\n", i, err); rc = 1; break; }
+            double mrel = 0.0, hrel = 0.0;
+            const double md = max_diff(mlog_m, mlog_c, in->vocab, &mrel);
+            max_diff(ho_m, ho_c, W, &hrel);
+            const uint32_t ma = argmax(mlog_m, in->vocab), mb = argmax(mlog_c, in->vocab);
+            printf("  mtp[%u] argmax Metal %u, CPU %u %s | trunk argmax %u | logits max abs %.3e | residual rel %.2e%s\n", i, ma, mb, ma == mb ? "same" : "DIFFERENT",
+                   a, md, hrel, mc.router_mismatches ? " | EXPERT SET MISMATCH" : mc.router_ties ? " | router near-tie" : "");
+            mtp_argmax_fail += ma != mb; mtp_ties += mc.router_ties; mtp_mismatches += mc.router_mismatches; mtp_agree += ma == a; mtp_n++;
+            if (md > mtp_worst_logit) mtp_worst_logit = md;
+            if (hrel > mtp_worst_res) mtp_worst_res = hrel;
+            memcpy(hp_m, res_m, W * sizeof(float)); memcpy(hp_c, res_c, W * sizeof(float));
+        }
         next = a;
         done++;
     }
@@ -497,13 +531,20 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
                st.f32_copy_tensors, (double)st.f32_copy_bytes / 1048576.0);
         if (done > 1u) printf("ms per token after the first: Metal %.1f (with the per-layer trace copies: %llu GPU syncs over %llu tokens), CPU reference %.0f. Elapsed times of a parity run are not a benchmark.\n",
                               ms_m / (done - 1u), (unsigned long long)st.gpu_syncs, (unsigned long long)st.tokens, ms_c / (done - 1u));
-        const int ok = argmax_fail == 0 && mismatches == 0 && sel_mismatches == 0 && worst_logit < 0.05 && worst_layer_rel < 0.01;
+        int ok = argmax_fail == 0 && mismatches == 0 && sel_mismatches == 0 && worst_logit < 0.05 && worst_layer_rel < 0.01;
+        if (mtp) {
+            const int mok = mtp_argmax_fail == 0 && mtp_mismatches == 0 && mtp_worst_logit < 0.05 && mtp_worst_res < 0.01;
+            printf("metal-parity MTP: %s (%u positions, argmax mismatches %u, worst logit abs %.3e, worst residual rel %.2e, router near-ties %u, expert set mismatches %u; MTP argmax = trunk argmax %u of %u, %llu MTP steps)\n",
+                   mok ? "OK" : "FAILED", mtp_n, mtp_argmax_fail, mtp_worst_logit, mtp_worst_res, mtp_ties, mtp_mismatches, mtp_agree, mtp_n, (unsigned long long)st.mtp_steps);
+            ok = ok && mok;
+        }
         printf("metal-parity: %s (%u tokens, argmax mismatches %u, worst logit abs %.3e, worst layer rel %.2e, router near-ties %u, expert set mismatches %u, block near-ties %u, block set mismatches %u)\n",
                ok ? "OK" : "FAILED", done, argmax_fail, worst_logit, worst_layer_rel, ties, mismatches, sel_ties, sel_mismatches);
         rc = ok ? 0 : 1;
     }
     rl_qwen4_metal_close(m);
     free(lay_c); free(lay_m); free(fin_c); free(fin_m); free(log_c); free(log_m); free(ids_m); free(sel_m); free(tr); free(layer_worst);
+    free(res_c); free(res_m); free(hp_c); free(hp_m); free(ho_c); free(ho_m); free(mlog_c); free(mlog_m);
     return rc;
 }
 #endif
@@ -514,7 +555,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: redlite-qwen4 audit|parity|greedy MODEL [--tokens IDS] [--ref DUMP] [--ref-from N] [--router-ref FILE] [--sel-ref FILE] [--mtp-ref DUMP [--mtp-eh-ref]] [--max-tokens N] [--context N] [--threads N] [--ple FILE]\n"
                         "       redlite-qwen4 tokenize MODEL --text TEXT | --file FILE [--no-special] [--chat]\n"
                         "       redlite-qwen4 generate MODEL --prompt TEXT [--chat] [--metal [--batch N]] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
-                        "       redlite-qwen4 metal-parity MODEL --tokens IDS [--batch N] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
+                        "       redlite-qwen4 metal-parity MODEL --tokens IDS [--batch N | --mtp] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
                         "       redlite-qwen4 selftest\n");
         return 2;
     }
@@ -555,7 +596,7 @@ int main(int argc, char **argv) {
     } else if (strcmp(cmd, "metal-parity") == 0) {
 #ifdef RL_QWEN4_METAL
         rc = metal_parity(m, tokens, n_tokens, max_new, (uint32_t)strtoul(arg_value(argc, argv, "--cache-mib", "4096"), NULL, 10),
-                          (uint32_t)strtoul(arg_value(argc, argv, "--batch", "0"), NULL, 10));
+                          (uint32_t)strtoul(arg_value(argc, argv, "--batch", "0"), NULL, 10), has_flag(argc, argv, "--mtp"));
 #else
         fprintf(stderr, "this redlite-qwen4 was built without the Metal backend (macOS only)\n"); rc = 2;
 #endif
