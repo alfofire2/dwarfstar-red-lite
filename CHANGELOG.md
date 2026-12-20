@@ -209,6 +209,9 @@
     logits in two vectorized passes (0.40 -> 0.03 ms, the same index): `--mtp` 81.05 -> 85.67 tok/s on the speed
     prompt, plain decode 70.78 -> 72.32, code 84.49 against 72.71, prose 77.50 against 72.52; and the block over the
     prompt in chunks (`rl_qwen4_metal_mtp_fill`): the prompt with `--mtp` 540 -> 819 tok/s (850 without the block).
+  - Checks on c4e21c1: `qwen4_metal_check.sh --long` on ISTA IQ3_S (17408 MiB) all nine OK, the short check on
+    UD-Q4_K_XL (4096 MiB) all five OK, `local_ci.sh` PASS, `quick_parity.sh` on the Qwen3-Next IQ2_XXS file four of
+    four PASS (the expert pool and the engine library are shared with Qwen3-Next).
 - **Qwen4 Metal: bounded expert cache and a fourth round on the decode** (dev86, M4 Max 48 GiB, ISTA IQ3_S, 1546-token
   prompt, 200 tokens, three alternated runs, battery 77 %, 100 W; the file in the page cache, not a 24 GiB figure).
   4096 MiB: decode 45.07 tok/s, prompt 640.98, 38848 expert loads; 8192 MiB: 48.23 and 586.02, 29001 loads; every

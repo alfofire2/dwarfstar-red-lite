@@ -728,6 +728,14 @@ alternated runs each, the ids unchanged in every run):
   decode 84.93 / 85.04 (medians), 95 of 105 drafts kept either way. The draft after a chunk is within 2.7e-07 of the
   one after a step per position on the fixture (`redlite-qwen4-metal-test`).
 
+**Checks on c4e21c1** (the code of de6acc7; M4 Max 48 GiB, 2026-12-20 06:58 to 07:31, battery 80 %, 100 W):
+`qwen4_metal_check.sh --long` on ISTA IQ3_S with 17408 MiB, all nine checks OK, the 2551-token run the same as on
+f343f67 (`worst logit abs 1.221e-04, worst layer rel 8.42e-04`, every set equal), the MTP verify (60 ids, 35 passes,
+11 taken back, 0 not bit-identical) and the `--mtp` chat answer equal to the plain decode; the short check on
+UD-Q4_K_XL with 4096 MiB, all five OK (the MTP checks need 17408 MiB or more and are skipped); `scripts/dev/local_ci.sh`
+`LOCAL CI: PASS`; `scripts/dev/quick_parity.sh` on the Qwen3-Next IQ2_XXS file, its four checks PASS (67ff04a touched
+`redmetal_topk.m`, `redmetal_engine.m` and `redmetal_engine_private.h`, which Qwen3-Next binaries link).
+
 Reverted: both rows' expert gate/up in one two-input dispatch (`redmetal_topk_pool_encode_device_hc2`, the pool's
 two-input gate/up pipeline, then each row's `down_hc`; bit-identical): 82.51 against 80.78 tok/s with `--mtp` (three
 alternated runs each, +2.1 %), profile 1 19.49 against 19.69 ms per pass, within the noise of the runs
