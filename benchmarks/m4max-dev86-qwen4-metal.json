@@ -1275,7 +1275,99 @@
      "charger_w": 100,
      "result": "+2.1 %, profile within noise; reverted"
     }
-   ]
+   ],
+   "host_changes": {
+    "when": "2026-12-20 06:48 to 06:55",
+    "battery_percent": 80,
+    "charger_w": 100,
+    "argmax_ef19f98": {
+     "what": "argmax over the logits in two vectorized passes, the same index; 0.40 -> 0.03 ms",
+     "speed_prompt_mtp": {
+      "before_67ff04a": [
+       81.47,
+       81.04,
+       81.05
+      ],
+      "after": [
+       87.21,
+       85.67,
+       84.84
+      ],
+      "median_before": 81.05,
+      "median_after": 85.67
+     },
+     "speed_prompt_plain": {
+      "before_67ff04a": [
+       70.16,
+       70.78,
+       71.27
+      ],
+      "after": [
+       73.44,
+       72.32,
+       72.27
+      ],
+      "median_before": 70.78,
+      "median_after": 72.32
+     },
+     "code_400": {
+      "plain": [
+       72.71,
+       71.93,
+       73.16
+      ],
+      "mtp": [
+       85.0,
+       84.49,
+       84.05
+      ],
+      "median_plain": 72.71,
+      "median_mtp": 84.49
+     },
+     "prose_400": {
+      "plain": [
+       72.24,
+       72.52,
+       72.57
+      ],
+      "mtp": [
+       77.5,
+       76.71,
+       78.01
+      ],
+      "median_plain": 72.52,
+      "median_mtp": 77.5
+     },
+     "ids_equal": true
+    },
+    "mtp_fill_de6acc7": {
+     "what": "the MTP block over the prompt in chunks (rl_qwen4_metal_mtp_fill), switch RL_QWEN4_MTP_FILL",
+     "prompt_tok_s_off": [
+      540.34,
+      540.93,
+      540.39
+     ],
+     "prompt_tok_s_on": [
+      822.55,
+      819.38,
+      704.38
+     ],
+     "median_off": 540.39,
+     "median_on": 819.38,
+     "decode_tok_s_off": [
+      87.37,
+      84.91,
+      84.93
+     ],
+     "decode_tok_s_on": [
+      85.04,
+      84.9,
+      86.76
+     ],
+     "drafts_kept": "95 of 105 both",
+     "ids_equal": true
+    }
+   }
   }
  },
  "fourth_round": {

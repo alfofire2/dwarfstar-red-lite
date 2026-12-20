@@ -205,7 +205,10 @@
     the ids equal without the flag on all three. llama.cpp's depth 2 gives 105.2 and 86.4 from 77.8 and 77.9. Needs
     every expert resident, the block's included (not on 24 GiB). Fix on the way: `q4_hc_lo` read the second token's
     lanes wrong when the matrix has no write weights (the output head; one token was never affected). Reverted: both
-    rows' gate/up in one dispatch (+2.1 %, profile within noise).
+    rows' gate/up in one dispatch (+2.1 %, profile within noise). Then two host-side changes: the argmax over the
+    logits in two vectorized passes (0.40 -> 0.03 ms, the same index): `--mtp` 81.05 -> 85.67 tok/s on the speed
+    prompt, plain decode 70.78 -> 72.32, code 84.49 against 72.71, prose 77.50 against 72.52; and the block over the
+    prompt in chunks (`rl_qwen4_metal_mtp_fill`): the prompt with `--mtp` 540 -> 819 tok/s (850 without the block).
 - **Qwen4 Metal: bounded expert cache and a fourth round on the decode** (dev86, M4 Max 48 GiB, ISTA IQ3_S, 1546-token
   prompt, 200 tokens, three alternated runs, battery 77 %, 100 W; the file in the page cache, not a 24 GiB figure).
   4096 MiB: decode 45.07 tok/s, prompt 640.98, 38848 expert loads; 8192 MiB: 48.23 and 586.02, 29001 loads; every
