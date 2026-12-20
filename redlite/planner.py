@@ -351,6 +351,73 @@ def select_coder_model(models_dir: str | Path, ram_bytes: int, wired_mib: int = 
     return (small or present or [None])[0]
 
 
+# dev86: Qwen4-35B-A3B through llama.cpp. On the M4 Max 48 GiB UD-Q4_K_XL with the MTP head held a 262K context
+# (a 251K prompt, no swap growth); UD-Q6_K_XL with MTP ran out of GPU memory at 262K and loads at 131K.
+# Nothing is measured below 40 GiB: there the 3-bit file and a 32K context are an untested starting point.
+QWEN4_DIR = "qwen4"
+QWEN4_MTP_FILE = "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"
+QWEN4_CONTEXT = {"UD-Q4_K_XL": 262144, "UD-Q6_K_XL": 131072, "UD-IQ3_XXS": 32768,
+                 # ISTA-DASLab GSQ-RCO and Swift builds: ran the xhard suite at 131072 on the M4 Max 48 GiB, 262144 not tried
+                 "GSQ-RCO": 131072, "Swift-": 131072}
+
+
+def qwen4_file(models_dir: str | Path, quant: str) -> Path:
+    return Path(models_dir) / QWEN4_DIR / quant / f"Qwen4-35B-A3B-{quant}-00001-of-00002.gguf"
+
+
+def select_qwen4_model(models_dir: str | Path, ram_bytes: int) -> Path | None:
+    """The Qwen4 file `redlite serve --qwen4` uses: UD-Q4_K_XL (else UD-Q6_K_XL) from 40 GiB of RAM, UD-IQ3_XXS below."""
+    order = ("UD-Q4_K_XL", "UD-Q6_K_XL", "UD-IQ3_XXS") if ram_bytes / GIB >= NATIVE_FULL_RESIDENCY_MIN_RAM_GIB \
+        else ("UD-IQ3_XXS",)
+    return next((f for f in (qwen4_file(models_dir, q) for q in order) if f.is_file()), None)
+
+
+def qwen4_table(model: str | Path, models_dir: str | Path) -> Path | None:
+    """dev86: the file to pass as --ple, or None when llama.cpp finds the n-gram table by itself.
+
+    A Qwen4 GGUF is two parts: the layers, and one tensor of 160 M rows (the n-gram table, 11 to 41 GB by type).
+    Builds such as ISTA-DASLab's are worth downloading without their own table (BF16, 41 GB): any other build's
+    second part holds the same tensor. The smallest one in the Qwen4 folder is taken.
+    """
+    model = Path(model)
+    if "-00001-of-00002" not in model.name or model.with_name(model.name.replace("-00001-of-00002", "-00002-of-00002")).is_file():
+        return None
+    tables = _qwen4_glob(models_dir, "*-00002-of-00002.gguf")
+    return min(tables, key=lambda f: f.stat().st_size) if tables else None
+
+
+def _qwen4_glob(models_dir: str | Path, pattern: str) -> list[Path]:
+    """Files under models/qwen4/ one or two folders deep (qwen4/BUILD/file, qwen4/BUILD/QUANT/file)."""
+    root = Path(models_dir) / QWEN4_DIR
+    return sorted(f for p in (f"*/{pattern}", f"*/*/{pattern}") for f in root.glob(p) if f.is_file())
+
+
+def qwen4_models(models_dir: str | Path) -> list[Path]:
+    """Every Qwen4 part 1 (the layers) present under models/qwen4/."""
+    return _qwen4_glob(models_dir, "*-00001-of-00002.gguf")
+
+
+def resolve_qwen4_model(models_dir: str | Path, name: str) -> Path:
+    """`redlite serve --qwen4 NAME`: a catalog alias or key (qwen4-swift-q4, with or without `qwen4-`) or the folder
+    of a build (ISTA-IQ3_S) to the part 1 on disk. ValueError lists what is present."""
+    from .model_catalog import ALIASES, VARIANTS
+    present = qwen4_models(models_dir)
+    n = name.lower()
+    keys = [ALIASES.get(k, k.replace("-", "_")) for k in (f"qwen4-{n}", n)]
+    wanted = {Path(VARIANTS[k].filename).name for k in keys if k in VARIANTS}
+    root = Path(models_dir) / QWEN4_DIR
+    for f in present:
+        if f.name in wanted or n in (p.lower() for p in f.relative_to(root).parent.parts):
+            return f
+    listing = "\n  ".join(str(f.relative_to(root)) for f in present) or "(none)"
+    raise ValueError(f"No Qwen4 model '{name}' in {root}. Pass a path, a catalog name (redlite models) or a folder. "
+                     f"Present:\n  {listing}")
+
+
+def qwen4_context(model: str | Path) -> int:
+    return next((c for q, c in QWEN4_CONTEXT.items() if q in Path(model).name), 32768)
+
+
 NATIVE_MTP_FILE = "Qwen3-Next-80B-A3B-Instruct-MTP-ONLY-Q8_0.gguf"
 # dev55: below 40 GiB (M4 Pro: half the M4 Max's bandwidth) MTP stops paying at long context: +24 % at 20 prompt tokens,
 # +4 % at 5.6K, 0 % at 11.2K, -12 % at 16.8K. The M4 Max still gains at 16.8K (+2 %), so it has no limit.

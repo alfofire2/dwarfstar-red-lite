@@ -13,6 +13,10 @@
 //   redlite-ref-llama MODEL greedy --tokens a,b,c --max N [--ctx N]
 //   redlite-ref-llama MODEL dequant --tensor NAME [--row-first N] [--rows N] --out FILE
 //       rows of a tensor dequantized by ggml's own to_float (dev31: bitwise check of the native CPU reference)
+//   redlite-ref-llama MODEL mtp --tokens a,b,c --out FILE [--ctx N] [--dump-from N]   (dev86, Qwen4 pin only)
+//       the MTP block fed (h_{i-1}, x_i) at position i as the draft-mtp driver feeds it, h_{-1} = 0; per position
+//       from N: float32 [vocab] MTP logits, [hc * hidden] the block's residual, [hc * hidden] its eh_proj output, then
+//       int32 [n_expert_used] its expert ids
 //   redlite-ref-llama MODEL bench --tokens a,b,c [--max N] [--ctx N]
 //       throughput of the pinned llama.cpp on the same ids, with its default context parameters
 //       (n_batch 2048, n_ubatch 512, flash attention auto, f16 KV): one prefill of the ids, then N
@@ -37,6 +41,7 @@
 struct capture {
     int n_layer = 0;
     int hidden = 0;
+    int layer_width = 0;                /* dev86: Qwen4's l_last-N is the hc-stream residual, hc * hidden wide */
     std::vector<float> embed;
     std::vector<std::vector<float>> layers;
     std::vector<float> result_norm;
@@ -44,14 +49,21 @@ struct capture {
     bool active = true;                 /* dev65: off while a --prefix-batch prefix is decoded */
     std::vector<float> router_probs;    /* ffn_moe_probs-L, [n_expert] */
     std::vector<int32_t> router_topk;   /* ffn_moe_topk-L, [n_expert_used] */
+    bool router_all = false;            /* dev86 --router-out: the top-k ids of every layer */
+    std::vector<std::vector<int32_t>> topk_all;
+    bool sel_all = false;               /* dev86 --sel-out: the blocks Qwen4's indexer keeps, per attention layer */
+    std::vector<std::vector<int32_t>> sel_blocks;
     bool want(const char *name) const {
+        if (router_all && strncmp(name, "ffn_moe_topk-", 13) == 0) return true;
+        if (sel_all && strncmp(name, "indexer_top_k-", 14) == 0) return true;
         if (router_layer >= 0) {
             char pn[64], tn[64];
             snprintf(pn, sizeof(pn), "ffn_moe_probs-%d", router_layer);
             snprintf(tn, sizeof(tn), "ffn_moe_topk-%d", router_layer);
             if (strcmp(name, pn) == 0 || strcmp(name, tn) == 0) return true;
         }
-        return strncmp(name, "l_out-", 6) == 0 || strcmp(name, "result_norm") == 0 || strcmp(name, "model.embed_tokens") == 0;
+        return strncmp(name, "l_out-", 6) == 0 || strcmp(name, "result_norm") == 0 || strcmp(name, "model.embed_tokens") == 0 ||
+               strncmp(name, "l_last-", 7) == 0 || strcmp(name, "model.input_embed") == 0;   /* dev86: qwen4exp names */
     }
 };
 
@@ -62,9 +74,16 @@ static bool eval_cb(struct ggml_tensor *t, bool ask, void *ud) {
     if (ask) return c->want(name);
     if (!c->want(name)) return true;
     const int64_t n = ggml_nelements(t);
+    if (t->type == GGML_TYPE_I32 && strncmp(name, "indexer_top_k-", 14) == 0) {
+        const int il = atoi(name + 14);
+        if (il >= 0 && il < c->n_layer) { c->sel_blocks[(size_t)il].resize((size_t)n); ggml_backend_tensor_get(t, c->sel_blocks[(size_t)il].data(), 0, ggml_nbytes(t)); }
+        return true;
+    }
     if (t->type == GGML_TYPE_I32 && strncmp(name, "ffn_moe_topk-", 13) == 0) {
         c->router_topk.resize((size_t)n);
         ggml_backend_tensor_get(t, c->router_topk.data(), 0, ggml_nbytes(t));
+        const int il = atoi(name + 13);
+        if (c->router_all && il >= 0 && il < c->n_layer) c->topk_all[(size_t)il] = c->router_topk;
         return true;
     }
     std::vector<float> buf((size_t)n);
@@ -79,9 +98,13 @@ static bool eval_cb(struct ggml_tensor *t, bool ask, void *ud) {
     } else if (strncmp(name, "l_out-", 6) == 0) {
         const int il = atoi(name + 6);
         if (il >= 0 && il < c->n_layer) c->layers[(size_t)il].assign(buf.begin(), buf.begin() + c->hidden);
+    } else if (strncmp(name, "l_last-", 7) == 0) {
+        const int il = atoi(name + 7);
+        c->layer_width = (int)buf.size();
+        if (il >= 0 && il < c->n_layer) c->layers[(size_t)il] = buf;
     } else if (strcmp(name, "result_norm") == 0) {
         c->result_norm.assign(buf.begin(), buf.begin() + c->hidden);
-    } else if (strcmp(name, "model.embed_tokens") == 0) {
+    } else if (strcmp(name, "model.embed_tokens") == 0 || strcmp(name, "model.input_embed") == 0) {
         c->embed.assign(buf.begin(), buf.begin() + c->hidden);
     }
     return true;
@@ -134,6 +157,8 @@ int main(int argc, char **argv) {
     size_t dump_from = 0;
     int prefix_batch = 0;
     int router_layer = -1;
+    const char *sel_out_path = nullptr;      /* dev86: per token and attention layer, int32 count then the kept block ids */
+    const char *router_out_path = nullptr;   /* dev86: per dumped token, [n_layer][n_expert_used] int32 top-k ids */
     bool special = true, dump_last = false;
     for (int i = 3; i < argc; ++i) {
         if (strcmp(argv[i], "--no-special") == 0) { special = false; continue; }
@@ -146,6 +171,8 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--dump-from") == 0) dump_from = (size_t)atol(argv[++i]);
         else if (strcmp(argv[i], "--prefix-batch") == 0) prefix_batch = atoi(argv[++i]);
         else if (strcmp(argv[i], "--router-layer") == 0) router_layer = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--router-out") == 0) router_out_path = argv[++i];
+        else if (strcmp(argv[i], "--sel-out") == 0) sel_out_path = argv[++i];
         else if (strcmp(argv[i], "--ctx") == 0) n_ctx = atoi(argv[++i]);
         else if (strcmp(argv[i], "--max") == 0) max_new = atoi(argv[++i]);
         else if (strcmp(argv[i], "--tensor") == 0) tensor_name = argv[++i];
@@ -191,14 +218,35 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    llama_log_set([](ggml_log_level level, const char *msg, void *) { if (level >= GGML_LOG_LEVEL_ERROR) fputs(msg, stderr); }, nullptr);
+    llama_log_set([](ggml_log_level level, const char *msg, void *) { if (level >= GGML_LOG_LEVEL_ERROR || getenv("REDLITE_REF_VERBOSE")) fputs(msg, stderr); }, nullptr);
     llama_backend_init();
     llama_model_params mp = llama_model_default_params();
     /* REDLITE_REF_NGL: layers offloaded to Metal (default all). On a 24 GiB Mac the whole 18 GiB model does not fit
      * the GPU working set (kIOGPUCommandBufferCallbackErrorOutOfMemory); regress_m4.sh offloads part of it (dev51). */
     const char *ngl = getenv("REDLITE_REF_NGL");
     mp.n_gpu_layers = ngl ? atoi(ngl) : 999;
-    llama_model *model = llama_model_load_from_file(model_path, mp);
+    /* dev86: tokenize reads the vocabulary only: no tensor is loaded, so it costs neither GPU memory nor RAM
+     * (REDLITE_REF_SHARDS is still needed where part 2 has another name: llama.cpp reads every shard's metadata) */
+    if (cmd == "tokenize") { mp.vocab_only = true; mp.n_gpu_layers = 0; }
+#ifdef REDLITE_REF_MTP
+    if (cmd == "mtp") mp.load_mtp = true;
+#endif
+    /* REDLITE_REF_SHARDS (dev86): further shards of the model, comma separated, in order (llama-server's --ple):
+     * a Qwen4 build whose second part, the n-gram table, is another build's file. */
+    llama_model *model = nullptr;
+    if (const char *shards = getenv("REDLITE_REF_SHARDS")) {
+        std::vector<std::string> parts{model_path};
+        for (std::string rest = shards; !rest.empty();) {
+            const size_t comma = rest.find(',');
+            parts.push_back(rest.substr(0, comma));
+            rest = comma == std::string::npos ? "" : rest.substr(comma + 1);
+        }
+        std::vector<const char *> paths;
+        for (const std::string &part : parts) paths.push_back(part.c_str());
+        model = llama_model_load_from_splits(paths.data(), paths.size(), mp);
+    } else {
+        model = llama_model_load_from_file(model_path, mp);
+    }
     if (!model) { fprintf(stderr, "model load failed\n"); return 1; }
     const llama_vocab *vocab = llama_model_get_vocab(model);
     const int n_vocab = llama_vocab_n_tokens(vocab);
@@ -259,6 +307,14 @@ int main(int argc, char **argv) {
     cap.hidden = llama_model_n_embd(model);
     cap.layers.resize((size_t)cap.n_layer);
     cap.router_layer = router_layer;
+    cap.router_all = router_out_path != nullptr;
+    cap.topk_all.resize((size_t)cap.n_layer);
+    cap.sel_all = sel_out_path != nullptr;
+    cap.sel_blocks.resize((size_t)cap.n_layer);
+    FILE *sel_out = sel_out_path ? fopen(sel_out_path, "wb") : nullptr;
+    if (sel_out_path && !sel_out) { fprintf(stderr, "cannot write %s\n", sel_out_path); return 1; }
+    FILE *router_out = router_out_path ? fopen(router_out_path, "wb") : nullptr;
+    if (router_out_path && !router_out) { fprintf(stderr, "cannot write %s\n", router_out_path); return 1; }
 
     if (cmd == "bench") {
         llama_context_params bp = llama_context_default_params();
@@ -293,6 +349,76 @@ int main(int argc, char **argv) {
         llama_model_free(model);
         return 0;
     }
+
+#ifdef REDLITE_REF_MTP
+    if (cmd == "mtp") {   /* dev86: the MTP block of a Qwen4 file, fed as llama.cpp's draft-mtp driver feeds it */
+        if (!out_path) { fprintf(stderr, "--out required\n"); return 2; }
+        llama_context_params tp = llama_context_default_params();
+        tp.n_ctx = (uint32_t)n_ctx; tp.n_batch = tp.n_ubatch = 1u; tp.n_seq_max = 1;
+        tp.type_k = tp.type_v = GGML_TYPE_F32; tp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+        llama_context *tgt = llama_init_from_model(model, tp);
+        if (!tgt) { fprintf(stderr, "context init failed\n"); return 1; }
+        llama_context_params dp = tp;
+        dp.ctx_type = LLAMA_CONTEXT_TYPE_MTP; dp.ctx_other = tgt; dp.n_rs_seq = 0;
+        /* the block's eh_proj output and its expert choice, captured per step: llama.cpp computes eh_proj over hc columns
+         * at once (a 4-column K-quant product, Metal's mul_mv_ext), which is not float32-exact; the native parity can
+         * take this one as its input so that the rest of the block is compared on its own */
+        static std::vector<float> cap_eh;
+        static std::vector<int32_t> cap_topk;
+        dp.cb_eval = [](struct ggml_tensor *t, bool ask, void *) -> bool {
+            const char *name = ggml_get_name(t);
+            const bool want = strncmp(name, "mtp_eh_proj-", 12) == 0 || strncmp(name, "ffn_moe_topk-", 13) == 0;
+            if (ask) return want;
+            if (!want) return true;
+            if (t->type == GGML_TYPE_I32) { cap_topk.resize((size_t)ggml_nelements(t)); ggml_backend_tensor_get(t, cap_topk.data(), 0, ggml_nbytes(t)); }
+            else if (t->type == GGML_TYPE_F32) { cap_eh.resize((size_t)ggml_nelements(t)); ggml_backend_tensor_get(t, cap_eh.data(), 0, ggml_nbytes(t)); }
+            return true;
+        };
+        llama_context *dft = llama_init_from_model(model, dp);
+        if (!dft) { fprintf(stderr, "MTP context init failed (does the file carry the MTP block?)\n"); return 1; }
+        llama_set_embeddings_nextn(tgt, true, false);
+        llama_set_embeddings_nextn(dft, true, true);
+        const int width = llama_model_n_embd_out(model);
+        std::vector<float> h_prev((size_t)width, 0.0f);   /* the driver's pending_h starts at zero */
+        llama_batch_ext *b = llama_batch_ext_init(dft);
+        FILE *mo = fopen(out_path, "wb");
+        if (!mo) { fprintf(stderr, "cannot write %s\n", out_path); return 1; }
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            llama_token tok = tokens[i];
+            if (llama_decode(tgt, llama_batch_get_one(&tok, 1)) != 0) { fprintf(stderr, "target decode failed at %zu\n", i); return 1; }
+            const float *tl = llama_get_logits_ith(tgt, -1);
+            int targ = 0;
+            for (int v = 1; v < n_vocab; ++v) if (tl[v] > tl[targ]) targ = v;
+            /* the pair (h_{i-1}, x_i) at MTP position i: its logits draft x_{i+2}, its residual feeds the next draft step */
+            llama_batch_ext_clear(b);
+            const int32_t idx = llama_batch_ext_add_token(b, 0, tok);
+            const llama_pos pos = (llama_pos)i;
+            llama_batch_ext_set_pos(b, idx, &pos);
+            llama_batch_ext_set_embd_state(b, idx, { h_prev.data(), 1, (size_t)width });
+            llama_batch_ext_set_output_logits(b, idx, true);
+            if (llama_process(dft, LLAMA_PROCESS_TYPE_DECODE, b) != 0) { fprintf(stderr, "MTP decode failed at %zu\n", i); return 1; }
+            const float *ml = llama_get_logits_ith(dft, 0);
+            const float *mh = llama_get_embeddings_nextn_ith(dft, 0);
+            int marg = 0;
+            for (int v = 1; v < n_vocab; ++v) if (ml[v] > ml[marg]) marg = v;
+            printf("mtp[%zu] token=%d target_argmax=%d mtp_argmax=%d\n", i, tok, targ, marg);
+            if (cap_eh.size() != (size_t)width) { fprintf(stderr, "mtp_eh_proj not captured at %zu\n", i); return 1; }
+            if (i >= dump_from) {
+                fwrite(ml, sizeof(float), (size_t)n_vocab, mo); fwrite(mh, sizeof(float), (size_t)width, mo);
+                fwrite(cap_eh.data(), sizeof(float), (size_t)width, mo); fwrite(cap_topk.data(), sizeof(int32_t), cap_topk.size(), mo);
+            }
+            const float *th = llama_get_embeddings_nextn_ith(tgt, 0);
+            if (!th) { fprintf(stderr, "no target h_nextn at %zu\n", i); return 1; }
+            memcpy(h_prev.data(), th, (size_t)width * sizeof(float));
+        }
+        fclose(mo);
+        printf("mtp dump layout: per position from %zu, float32 [%d] logits, [%d] residual, [%d] eh_proj output, then int32 [%zu] expert ids\n",
+               dump_from, n_vocab, width, width, cap_topk.size());
+        llama_batch_ext_free(b);
+        llama_free(dft); llama_free(tgt); llama_model_free(model);
+        return 0;
+    }
+#endif
 
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx = (uint32_t)n_ctx;
@@ -342,11 +468,26 @@ int main(int argc, char **argv) {
             for (int k = 0; k < 12; ++k) printf(" %d:%.7f", order[(size_t)k], cap.router_probs[(size_t)order[(size_t)k]]);
             printf("\n");
         }
+        if (sel_out) {
+            for (auto &v : cap.sel_blocks) {
+                if (v.empty()) continue;   /* not an attention layer */
+                const int32_t n = (int32_t)v.size();
+                fwrite(&n, sizeof(n), 1, sel_out);
+                fwrite(v.data(), sizeof(int32_t), v.size(), sel_out);
+            }
+        }
+        if (router_out) {   /* every token, whatever --dump-from says: the reader replays the whole sequence */
+            size_t k = 0;
+            for (const auto &v : cap.topk_all) if (v.size() > k) k = v.size();
+            std::vector<int32_t> none(k, -1);
+            for (const auto &v : cap.topk_all) fwrite(v.size() == k ? v.data() : none.data(), sizeof(int32_t), k, router_out);
+        }
         if (out && cmd == "logits" && (!dump_last || i + 1 == total) && i >= dump_from) {
-            std::vector<float> zeros((size_t)cap.hidden, 0.0f);
+            const size_t lw = (size_t)(cap.layer_width ? cap.layer_width : cap.hidden);
+            std::vector<float> zeros(lw, 0.0f);
             fwrite(cap.embed.empty() ? zeros.data() : cap.embed.data(), sizeof(float), (size_t)cap.hidden, out);
             for (int l = 0; l < cap.n_layer; ++l)
-                fwrite(cap.layers[(size_t)l].empty() ? zeros.data() : cap.layers[(size_t)l].data(), sizeof(float), (size_t)cap.hidden, out);
+                fwrite(cap.layers[(size_t)l].empty() ? zeros.data() : cap.layers[(size_t)l].data(), sizeof(float), lw, out);
             fwrite(cap.result_norm.empty() ? zeros.data() : cap.result_norm.data(), sizeof(float), (size_t)cap.hidden, out);
             fwrite(logits, sizeof(float), (size_t)n_vocab, out);
         }
@@ -367,6 +508,10 @@ int main(int argc, char **argv) {
         printf("text: %s\n", text_out.c_str());
     }
     if (out) fclose(out);
+    if (router_out) fclose(router_out);
+    if (sel_out) fclose(sel_out);
+    if (out && cmd == "logits") printf("dump layout: hidden %d, %d layers of %d, vocab %d\n", cap.hidden, cap.n_layer,
+                                       cap.layer_width ? cap.layer_width : cap.hidden, n_vocab);
     llama_free(ctx);
     llama_model_free(model);
     return 0;

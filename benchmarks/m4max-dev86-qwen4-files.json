@@ -1,0 +1,357 @@
+{
+ "id": "dev86-qwen4-files",
+ "machine": "Apple M4 Max 48 GiB",
+ "os": "macOS 27.0.1",
+ "engine": "llama.cpp 3a4d304, Metal, behind redlite serve --qwen4",
+ "model": "Qwen4-35B-A3B",
+ "source": "docs/REDLITE_DEV86_SUBAGENT.md, section 3",
+ "dates": [
+  "2026-12-18",
+  "2026-12-19"
+ ],
+ "settings": "context 65536, MTP depth 2 (the launcher's default), one run per build",
+ "methods": {
+  "kld": {
+   "command": ".deps/weekend/kld.sh NAME PART1 [TABLE]: llama-perplexity -m PART1 --kl-divergence-base kld_base_q6.bin --kl-divergence -ngl 999 [--ple TABLE]",
+   "reference": "UD-Q6_K_XL of the base model (saved logits)",
+   "text": "72 chunks of 512 tokens of dev86 files written after the model's release (sha256 f5df36571e6a29fa)",
+   "reference_ppl": 3.8681,
+   "reference_ppl_err": 0.06774,
+   "base_ppl_in_kld_runs": 3.864696,
+   "caveat": "for the two Swift builds the divergence mixes fine-tuning and quantization: a distance from the base model, not a quantization error"
+  },
+  "bench": {
+   "command": "python3 scripts/dev/qwen4_bench.py --port 8091 --energy .deps/redmetal/redlite-energy --json bench_NAME.json (.deps/weekend/candidate.sh)",
+   "what": "fresh prompts of 3440 and 25629 tokens; 400 tokens of code and of prose, greedy, thinking off, median of 3 runs",
+   "energy": "GPU rail only (IOReport, scripts/dev/energy.c via .deps/redmetal/redlite-energy); the CPU counters do not move without root on macOS 27"
+  },
+  "hard_suite_low": {
+   "command": "python3 scripts/dev/agent_eval.py --qwen4 --suite hard --thinking low --port 8091 --context 65536 --server-log server.log --json hard_NAME_low.json",
+   "what": "the existing six-task hard suite, pi alone, sampling at temperature 1.0, one run; the suite is saturated and does not rank the builds"
+  }
+ },
+ "_later": "The long-task (xhard) results go in their own record with the same build keys.",
+ "builds": {
+  "UD-Q4_K_XL": {
+   "build": "unsloth UD-Q4_K_XL",
+   "part1_gb": 24.72,
+   "kld": {
+    "mean": 0.030267,
+    "mean_err": 0.000558,
+    "median": 0.006061,
+    "p99": 0.2994,
+    "same_top_pct": 93.943,
+    "same_top_err": 0.176,
+    "ppl": 3.874754
+   },
+   "bench": {
+    "prompt_tok_s": {
+     "3440": 1054.1,
+     "25629": 958.8
+    },
+    "code": {
+     "tokens": 400,
+     "tok_s": 97.8,
+     "runs_tok_s": [
+      96.3,
+      97.8,
+      102.2
+     ],
+     "drafts_accepted": 243,
+     "drafts": 312,
+     "gpu_j_per_token": 0.408,
+     "gpu_w": 40.37
+    },
+    "prose": {
+     "tokens": 400,
+     "tok_s": 81.4,
+     "runs_tok_s": [
+      78.9,
+      81.4,
+      84.5
+     ],
+     "drafts_accepted": 210,
+     "drafts": 376,
+     "gpu_j_per_token": 0.502,
+     "gpu_w": 39.97
+    },
+    "footprint_mib": 8090.0,
+    "date": "2026-12-18 21:43, before the effort sweep",
+    "resident_gib": 28.5,
+    "resident_note": "from the run notes; this run's raw file has no rss_mib (the speculation sweep's depth-2 run of the same configuration measured 29.47 GiB, m4max-dev86-qwen4-speculation.json)"
+   },
+   "hard_suite_low": {
+    "passed": 6,
+    "of": 6,
+    "wall_s": 166.8,
+    "completion_tokens": 7795,
+    "prompt_tokens": 40441,
+    "thinking_chars": 6801,
+    "tool_errors": 1,
+    "drafts_accepted": 4806,
+    "drafts": 5918,
+    "source": "the low run of the effort sweep, m4max-dev86-qwen4-effort.json"
+   },
+   "also_measured": "the speculation sweep's depth-2 run (same configuration, prompt of 1709 tokens) gave 105.9 / 88.0 tok/s code / prose at 0.362 / 0.437 GPU J/token: m4max-dev86-qwen4-speculation.json, settings_measured.depth2"
+  },
+  "UD-IQ3_XXS": {
+   "build": "unsloth UD-IQ3_XXS",
+   "kld": {
+    "mean": 0.057323,
+    "mean_err": 0.000906,
+    "median": 0.013125,
+    "p99": 0.540276,
+    "same_top_pct": 91.373,
+    "same_top_err": 0.207,
+    "ppl": 3.804609
+   },
+   "bench_missing": "the quick pass's bench failed in the script (missing output file): no speed, energy or memory row"
+  },
+  "ISTA-IQ3_S": {
+   "build": "ISTA-DASLab GSQ-RCO IQ3_S, unsloth's n-gram table as --ple",
+   "part1_gb": 16.61,
+   "kld": {
+    "mean": 0.074287,
+    "mean_err": 0.001387,
+    "median": 0.014908,
+    "p99": 0.792127,
+    "same_top_pct": 90.675,
+    "same_top_err": 0.215,
+    "ppl": 3.900434
+   },
+   "bench": {
+    "prompt_tok_s": {
+     "3440": 1101.7,
+     "25629": 1002.3
+    },
+    "code": {
+     "tokens": 400,
+     "tok_s": 110.7,
+     "runs_tok_s": [
+      109.3,
+      110.7,
+      114.1
+     ],
+     "drafts_accepted": 242,
+     "drafts": 313,
+     "gpu_j_per_token": 0.357,
+     "gpu_w": 38.53
+    },
+    "prose": {
+     "tokens": 400,
+     "tok_s": 91.3,
+     "runs_tok_s": [
+      89.9,
+      91.3,
+      94.6
+     ],
+     "drafts_accepted": 207,
+     "drafts": 382,
+     "gpu_j_per_token": 0.431,
+     "gpu_w": 38.51
+    },
+    "rss_mib": 25153.8,
+    "footprint_mib": 5112.0,
+    "date": "2026-12-19, night1 quick pass (02:14 to 02:48)"
+   },
+   "hard_suite_low": {
+    "passed": 6,
+    "of": 6,
+    "wall_s": 236.3,
+    "completion_tokens": 16374,
+    "prompt_tokens": 45051,
+    "thinking_chars": 22699,
+    "tool_errors": 0,
+    "drafts_accepted": 9909,
+    "drafts": 12834
+   }
+  },
+  "ISTA-IQ3_XXS": {
+   "build": "ISTA-DASLab GSQ-RCO IQ3_XXS, unsloth's n-gram table as --ple",
+   "part1_gb": 15.54,
+   "kld": {
+    "mean": 0.092866,
+    "mean_err": 0.001832,
+    "median": 0.019261,
+    "p99": 0.955068,
+    "same_top_pct": 89.646,
+    "same_top_err": 0.225,
+    "ppl": 3.917062
+   },
+   "bench": {
+    "prompt_tok_s": {
+     "3440": 1161.9,
+     "25629": 1071.1
+    },
+    "code": {
+     "tokens": 400,
+     "tok_s": 108.2,
+     "runs_tok_s": [
+      106.9,
+      108.2,
+      111.3
+     ],
+     "drafts_accepted": 243,
+     "drafts": 310,
+     "gpu_j_per_token": 0.344,
+     "gpu_w": 36.34
+    },
+    "prose": {
+     "tokens": 400,
+     "tok_s": 85.8,
+     "runs_tok_s": [
+      84.6,
+      85.8,
+      90.8
+     ],
+     "drafts_accepted": 203,
+     "drafts": 392,
+     "gpu_j_per_token": 0.427,
+     "gpu_w": 35.89
+    },
+    "rss_mib": 24137.1,
+    "footprint_mib": 5108.0,
+    "date": "2026-12-19, night1 quick pass (02:14 to 02:48)"
+   },
+   "hard_suite_low": {
+    "passed": 6,
+    "of": 6,
+    "wall_s": 264.1,
+    "completion_tokens": 17816,
+    "prompt_tokens": 48456,
+    "thinking_chars": 30409,
+    "tool_errors": 1,
+    "drafts_accepted": 10767,
+    "drafts": 14032
+   }
+  },
+  "SWIFT-ISTA-IQ3_S": {
+   "build": "Swift (a fine-tune of Qwen4 trained to think less) on ISTA-DASLab's IQ3_S allocation, unsloth's n-gram table as --ple",
+   "part1_gb": 16.61,
+   "kld": {
+    "mean": 0.076974,
+    "mean_err": 0.001445,
+    "median": 0.015999,
+    "p99": 0.797755,
+    "same_top_pct": 90.458,
+    "same_top_err": 0.217,
+    "ppl": 3.870358
+   },
+   "bench": {
+    "prompt_tok_s": {
+     "3440": 1139.1,
+     "25629": 1072.9
+    },
+    "code": {
+     "tokens": 400,
+     "tok_s": 109.2,
+     "runs_tok_s": [
+      109.0,
+      109.2,
+      110.1
+     ],
+     "drafts_accepted": 245,
+     "drafts": 306,
+     "gpu_j_per_token": 0.345,
+     "gpu_w": 36.69
+    },
+    "prose": {
+     "tokens": 362,
+     "tok_s": 89.1,
+     "runs_tok_s": [
+      84.3,
+      89.1,
+      89.9
+     ],
+     "drafts_accepted": 192,
+     "drafts": 338,
+     "gpu_j_per_token": 0.417,
+     "gpu_w": 36.33
+    },
+    "rss_mib": 25117.8,
+    "footprint_mib": 5108.0,
+    "date": "2026-12-19, night1 quick pass (02:14 to 02:48)"
+   },
+   "hard_suite_low": {
+    "passed": 6,
+    "of": 6,
+    "wall_s": 126.8,
+    "completion_tokens": 7614,
+    "prompt_tokens": 40408,
+    "thinking_chars": 5480,
+    "tool_errors": 1,
+    "drafts_accepted": 4747,
+    "drafts": 5660
+   }
+  },
+  "SWIFT-Q4_K_XL": {
+   "build": "Swift Q4_K_XL, unsloth's n-gram table as --ple",
+   "part1_gb": 24.72,
+   "kld": {
+    "mean": 0.033225,
+    "mean_err": 0.000622,
+    "median": 0.007017,
+    "p99": 0.318851,
+    "same_top_pct": 93.164,
+    "same_top_err": 0.186,
+    "ppl": 3.847336
+   },
+   "bench": {
+    "prompt_tok_s": {
+     "3440": 1164.2,
+     "25629": 1082.6
+    },
+    "code": {
+     "tokens": 400,
+     "tok_s": 108.9,
+     "runs_tok_s": [
+      106.2,
+      108.9,
+      110.2
+     ],
+     "drafts_accepted": 251,
+     "drafts": 296,
+     "gpu_j_per_token": 0.343,
+     "gpu_w": 36.44
+    },
+    "prose": {
+     "tokens": 400,
+     "tok_s": 85.7,
+     "runs_tok_s": [
+      85.0,
+      85.7,
+      86.5
+     ],
+     "drafts_accepted": 210,
+     "drafts": 376,
+     "gpu_j_per_token": 0.43,
+     "gpu_w": 36.08
+    },
+    "rss_mib": 32728.4,
+    "footprint_mib": 5156.0,
+    "date": "2026-12-19, night1 quick pass (02:14 to 02:48)"
+   },
+   "hard_suite_low": {
+    "passed": 5,
+    "of": 6,
+    "wall_s": 975.0,
+    "completion_tokens": 56640,
+    "prompt_tokens": 262931,
+    "thinking_chars": 2782,
+    "tool_errors": 2,
+    "drafts_accepted": 35876,
+    "drafts": 41352,
+    "failed": [
+     {
+      "task": "two_bugs",
+      "turns": 87,
+      "problems": [
+       "timed out",
+       "check: FAILED (failures=11)"
+      ]
+     }
+    ]
+   }
+  }
+ }
+}

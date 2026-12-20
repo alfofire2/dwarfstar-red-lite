@@ -38,7 +38,7 @@ typedef struct {
     char *state;        /* bytes "ingested" by the previous request (NULL: reset) */
     size_t state_len;
     pthread_mutex_t mu; /* dev56: --workers N runs generations at the same time */
-    int tool_format;    /* dev59: --tool-format json|xml */
+    int tool_format;    /* dev59: --tool-format json|xml (dev86: qwen4) */
 } fake_ctx;
 
 static void state_append(fake_ctx *f, const char *p, size_t n) {
@@ -141,7 +141,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (strcmp(argv[i], "--help") == 0) {
-            printf("Usage: redlite-server-fake [--host H] [--port P] [--token-delay-ms N] [--queue N] [--workers N] [--tool-format json|xml] [--selftest]\n");
+            printf("Usage: redlite-server-fake [--host H] [--port P] [--token-delay-ms N] [--queue N] [--workers N] [--tool-format json|xml|qwen4] [--selftest]\n");
             return 0;
         }
         if (i + 1 >= argc) { fprintf(stderr, "missing value for %s\n", argv[i]); return 2; }
@@ -150,7 +150,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--token-delay-ms") == 0) ctx.token_delay_ms = (unsigned)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--queue") == 0) cfg.queue_max = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--workers") == 0) cfg.workers = (uint32_t)strtoul(argv[++i], NULL, 10);
-        else if (strcmp(argv[i], "--tool-format") == 0) ctx.tool_format = strcmp(argv[++i], "xml") == 0 ? RL_TOOLS_XML : RL_TOOLS_JSON;
+        else if (strcmp(argv[i], "--tool-format") == 0) { ++i; ctx.tool_format = strcmp(argv[i], "xml") == 0 ? RL_TOOLS_XML : strcmp(argv[i], "qwen4") == 0 ? RL_TOOLS_QWEN4 : RL_TOOLS_JSON; }
         else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
     }
     struct sigaction sa;

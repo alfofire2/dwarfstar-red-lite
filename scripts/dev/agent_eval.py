@@ -294,8 +294,46 @@ HARD_TASKS = [
 ]
 SUITES = {"basic": TASKS, "repo": REPO_TASKS, "hard": HARD_TASKS}
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from redlite.worker import read_pi_events  # noqa: E402  (dev86: the same reader `redlite delegate` uses)
+try:   # dev86: ten tasks hard enough to separate Qwen4 files and settings (scripts/dev/agent_tasks_xhard.py)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from agent_tasks_xhard import XHARD_TASKS
+    SUITES["xhard"] = XHARD_TASKS
+except ImportError:
+    pass
 
 REQ = re.compile(r"request \d+: prompt=(\d+) cached=(\d+) completion=(\d+) finish=(\w+)")
+
+
+SCORE = re.compile(r"^SCORE (\d+)/(\d+)\s*$", re.M)
+METRICS = {"llamacpp:prompt_tokens_total": "prompt_tokens", "llamacpp:tokens_predicted_total": "completion_tokens",
+           "llamacpp:prompt_seconds_total": "prompt_s", "llamacpp:tokens_predicted_seconds_total": "completion_s",
+           "llamacpp:prompt_tokens_cached_total": "cached_tokens", "llamacpp:spec_decode_num_draft_tokens_total": "draft_tokens",
+           "llamacpp:spec_decode_num_accepted_tokens_total": "draft_accepted"}
+
+
+def read_metrics(port: int) -> dict:
+    """dev86: llama-server's counters (started with --metrics); {} when the server has no /metrics."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=10) as r:
+            text = r.read().decode()
+    except OSError:
+        return {}
+    out = {}
+    for line in text.splitlines():
+        name, _, value = line.partition(" ")
+        if name in METRICS:
+            out[METRICS[name]] = float(value)
+    return out
+
+
+def write_agent_dir_qwen4(path: Path, port: int, context: int) -> None:
+    """dev86: the provider `redlite setup-pi --qwen4` writes, under the name this script passes to pi."""
+    from redlite.cli import pi_provider_qwen4
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "models.json").write_text(json.dumps({"providers": {"redlite": pi_provider_qwen4(port, context)}}, indent=2))
 
 
 def write_agent_dir(path: Path, port: int, model_id: str, context: int, temperature: float | None = None) -> None:
@@ -308,6 +346,92 @@ def write_agent_dir(path: Path, port: int, model_id: str, context: int, temperat
                     "contextWindow": context, "maxTokens": 4096,
                     **({"samplingParams": {"temperature": temperature}} if temperature is not None else {}),
                     "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}]}}}, indent=2))
+
+
+SUPERVISOR_PROMPT = """You are supervising a local coding model. The task below must be done in the current
+directory, and every change to a file must be made by the local model through `redlite delegate` as your
+instructions describe: you never create or edit a file yourself (no editor tools, no shell redirection, no sed -i).
+You plan, write the brief, review what the worker did (read the code, run the tests) and send corrections, at most
+three rounds. Finish with a short report of the result.
+
+The task:
+---
+{task}
+---"""
+
+
+def drive_delegate(prompts: list, work: Path, args) -> tuple:
+    """dev86: the task through `redlite delegate` (pi behind it, loop guard), optionally with its self-review."""
+    from redlite.worker import delegate, delegate_reviewed
+    kw = dict(port=args.port, context=args.context, thinking=args.thinking or "high", start_server=False, context_files=False,
+              retries=args.retries, log_dir=args.keep or None)
+    t0 = time.monotonic()
+    report: dict = {}
+    for k, prompt in enumerate(prompts):
+        left = max(1.0, args.timeout - (time.monotonic() - t0))
+        session = f"eval-{os.getpid()}-{int(time.time())}" if len(prompts) > 1 and k == 0 else report.get("session") or None
+        if args.driver == "review" and k == len(prompts) - 1:
+            report = delegate_reviewed(prompt, work, rounds=args.review_rounds, timeout=left, session=session, **kw)
+        else:
+            report = delegate(prompt, work, timeout=left, session=session, **kw)
+        if not report.get("ok"):
+            break
+    rc = 0 if report.get("ok") else -1 if report.get("stopped") == "timeout" else report.get("exit") or 1
+    events = {k: report.get(k, 0) for k in ("turns", "tool_calls", "tool_errors", "thinking_chars", "text_chars", "max_repeat",
+                                            "pi_output_tokens", "pi_input_tokens", "pi_cached_tokens")}
+    events["stopped"] = report.get("stopped", "")
+    events["retried"], events["logs"] = report.get("retried", []), [Path(p).name for p in report.get("logs", [])]
+    if "reviews" in report:
+        events["reviews"] = [{"lgtm": r["verdict"].strip().upper().startswith("LGTM"), "wall_s": r["wall_s"],
+                              "changed": r["changed"]} for r in report["reviews"]]
+    return report.get("final") or "", rc, report.get("error") or report.get("stopped") or "", events
+
+
+def drive_claude(prompts: list, work: Path, args) -> tuple:
+    """dev86: Claude Code headless as the supervisor (the redlite-worker skill as its instructions): it plans and
+    reviews, the local model writes through `redlite delegate`. Edit and Write are withheld; the transcript keeps
+    every shell command so a run where the supervisor wrote code itself can be found."""
+    skill = (ROOT / "integrations" / "claude-code" / "redlite-worker" / "SKILL.md").read_text().split("---", 2)[2]
+    env = {**os.environ, "REDLITE_PORT": str(args.port), "PATH": f"{ROOT / 'bin'}:{os.environ['PATH']}"}
+    task = "\n\nThen, in the same directory:\n\n".join(prompts)
+    cmd = ["claude", "-p", SUPERVISOR_PROMPT.format(task=task), "--model", args.supervisor_model,
+           "--append-system-prompt", skill, "--tools", "Bash,Read,Grep,Glob", "--allowedTools", "Bash", "Read", "Grep", "Glob",
+           "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
+           "--no-session-persistence", "--output-format", "stream-json", "--verbose"]
+    try:
+        out = subprocess.run(cmd, cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=args.timeout)
+        text, rc, err = out.stdout, out.returncode, out.stderr
+    except subprocess.TimeoutExpired as e:
+        text = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        rc, err = -1, "timeout"
+    if args.keep:
+        Path(args.keep).mkdir(parents=True, exist_ok=True)
+        (Path(args.keep) / f"claude.{int(time.time() * 1000)}.jsonl").write_text(text)
+    answer, events = "", {"delegations": 0, "supervisor_shell": 0, "supervisor_writes": []}
+    for line in text.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if ev.get("type") == "assistant":
+            for part in ev.get("message", {}).get("content", []):
+                if part.get("type") == "tool_use" and part.get("name") == "Bash":
+                    c = str(part.get("input", {}).get("command", ""))
+                    events["supervisor_shell"] += 1
+                    if "redlite delegate" in c:
+                        events["delegations"] += 1
+                    elif re.search(r"(^|[^<>0-9])>{1,2}\s*[\w./~-]|\bsed\s+-i|\btee\b|\bpatch\b|open\([^)]*['\"]w", c):
+                        events["supervisor_writes"].append(c[:200])
+        elif ev.get("type") == "result":
+            answer = ev.get("result") or ""
+            u = ev.get("usage") or {}
+            events.update({"supervisor_turns": ev.get("num_turns", 0), "supervisor_cost_usd": round(ev.get("total_cost_usd") or 0.0, 4),
+                           "supervisor_input_tokens": u.get("input_tokens", 0) + u.get("cache_creation_input_tokens", 0),
+                           "supervisor_cached_tokens": u.get("cache_read_input_tokens", 0),
+                           "supervisor_output_tokens": u.get("output_tokens", 0)})
+            if ev.get("is_error"):
+                rc = rc or 1
+    return answer, rc, err, events
 
 
 def run_task(task: dict, args) -> dict:
@@ -325,33 +449,57 @@ def run_task(task: dict, args) -> dict:
         else:
             snapshot = None
         for name, text in task["files"].items():
+            (work / name).parent.mkdir(parents=True, exist_ok=True)
             (work / name).write_text(text)
         log_start = Path(args.server_log).stat().st_size
+        m0 = read_metrics(args.port)
         env = {**os.environ, "PI_CODING_AGENT_DIR": args.agent_dir, "PI_OFFLINE": "1"}
+        from qwen4_bench import Energy   # dev86: GPU Joules of the whole machine while the task runs (scripts/dev/energy.c)
+        energy = Energy(args.energy).__enter__()
         t0 = time.monotonic()
         answer, rc, err = "", 0, ""
         prompts = task.get("prompts") or [task["prompt"]]
         session = ["--no-session"] if len(prompts) == 1 else ["--session-dir", str(work / ".pi-sessions"), "--session-id", "eval"]
+        driven = None
+        if args.driver != "pi":
+            answer, rc, err, driven = (drive_claude if args.driver == "claude" else drive_delegate)(prompts, work, args)
+            prompts = []
         for k, prompt in enumerate(prompts):   # several prompts: one pi session, continued
             try:
                 extra = ["--append-system-prompt", args.append_system] if args.append_system else []
+                if args.thinking:
+                    extra += ["--thinking", args.thinking]
+                if args.qwen4:
+                    extra += ["--mode", "json"]
                 out = subprocess.run(["pi", "--provider", "redlite", "--model", args.model_id, *session, *extra,
                                       "--no-extensions", "--no-skills", "--no-context-files", "-p", prompt],
                                      cwd=work, env=env, stdin=subprocess.DEVNULL,   # pi -p reads a piped stdin
                                      capture_output=True, text=True,
                                      timeout=max(1, args.timeout - (time.monotonic() - t0)))
                 answer, rc, err = answer + out.stdout, out.returncode, out.stderr
-            except subprocess.TimeoutExpired:
+            except subprocess.TimeoutExpired as e:
                 rc = -1
+                answer += (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
             if rc != 0:
                 break
         wall = time.monotonic() - t0
+        energy.__exit__()
+        m1 = read_metrics(args.port)
+        events = driven
+        if args.qwen4 and driven is None:
+            if args.keep:
+                Path(args.keep).mkdir(parents=True, exist_ok=True)
+                (Path(args.keep) / f"{task['id']}.{int(time.time())}.jsonl").write_text(answer)
+            events = read_pi_events(answer)
+            answer = events.pop("answer")
+            events.pop("final")
         with open(args.server_log, encoding="utf-8", errors="replace") as f:
             f.seek(log_start)
             reqs = [tuple(int(x) for x in m.groups()[:3]) for m in REQ.finditer(f.read())]
         problems = []
         if rc != 0:
-            problems.append(f"pi exit {rc}" + (": " + err.strip().splitlines()[-1][:160] if err.strip() else ""))
+            problems.append("timed out" if rc == -1 else
+                            f"pi exit {rc}" + (": " + err.strip().splitlines()[-1][:160] if err.strip() else ""))
         for name in task.get("unchanged", []):
             if (work / name).read_text() != task["files"][name]:
                 problems.append(f"{name} was modified")
@@ -364,18 +512,37 @@ def run_task(task: dict, args) -> dict:
             changed = [str(p.relative_to(work)) for p, b in snapshot.items() if not p.exists() or p.read_bytes() != b]
             if changed:
                 problems.append(f"modified {changed[:3]}")
+        score = None
         if "check" in task:
             (work / "check_task.py").write_text(task["check"])
             # no bytecode cache: a fix of the same length written within a second of a test run kept the stale .pyc
-            r = subprocess.run([sys.executable, "check_task.py"], cwd=work, capture_output=True, text=True, timeout=120,
-                               env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-            if r.returncode != 0:
-                problems.append("check: " + (r.stderr.strip().splitlines() or ["failed"])[-1][:200])
+            try:
+                r = subprocess.run([sys.executable, "check_task.py"], cwd=work, capture_output=True, text=True, timeout=120,
+                                   env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                found = SCORE.findall(r.stdout)   # dev86: the xhard checks print "SCORE passed/total" for partial credit
+                if found:
+                    score = [int(found[-1][0]), int(found[-1][1])]
+                if r.returncode != 0:
+                    problems.append("check: " + ((r.stderr.strip().splitlines() or ["failed"])[-1][:200]
+                                                 if not found else f"score {score[0]}/{score[1]}"))
+            except subprocess.TimeoutExpired:
+                problems.append("check: timed out")
     prompt = sum(r[0] for r in reqs)
     cached = sum(r[1] for r in reqs)
-    return {"id": task["id"], "pass": not problems, "problems": problems, "wall_s": round(wall, 1),
-            "requests": len(reqs), "prompt_tokens": prompt, "cached_tokens": cached,
-            "completion_tokens": sum(r[2] for r in reqs), "answer": answer.strip()[-300:]}
+    result = {"id": task["id"], "pass": not problems, "problems": problems, "wall_s": round(wall, 1),
+              "requests": len(reqs), "prompt_tokens": prompt, "cached_tokens": cached,
+              "completion_tokens": sum(r[2] for r in reqs), "answer": answer.strip()[-300:]}
+    if energy.joules:
+        result["gpu_j"] = round(energy.joules.get("gpu_j", 0.0), 1)
+    if score:
+        result["score"] = score
+    if events:
+        result.update(events)
+    if m0 and m1:   # llama-server: tokens it evaluated (reused prefix tokens are not counted) and the time in each phase
+        result.update({k: round(m1[k] - m0.get(k, 0.0), 2) for k in m1})
+        for k in ("prompt_tokens", "completion_tokens", "cached_tokens", "draft_tokens", "draft_accepted"):
+            result[k] = int(result.get(k, 0))
+    return result
 
 
 def main() -> int:
@@ -391,27 +558,54 @@ def main() -> int:
     ap.add_argument("--tasks", help="comma-separated task ids (default: all)")
     ap.add_argument("--repo-ref", default="HEAD", help="dev74: git ref the repository tasks copy (a fixed tag keeps the tasks identical across commits)")
     ap.add_argument("--timeout", type=int, default=900, help="seconds per task")
+    ap.add_argument("--qwen4", action="store_true", help="dev86: the server is `redlite serve --qwen4` (llama-server): pi provider "
+                    "with reasoning, model id and, when the server runs with --metrics, token counts from /metrics")
+    ap.add_argument("--thinking", help="dev86: pi's --thinking level (Qwen4: off, low, high, xhigh)")
+    ap.add_argument("--keep", help="dev86: with --qwen4, keep every run's pi event stream in this directory")
+    ap.add_argument("--retries", type=int, default=0,
+                    help="dev86: drivers delegate and review: start a task again after a loop or hung-tool stop (default 0)")
+    ap.add_argument("--runs", type=int, default=1, help="dev86: repeat every task this many times (sampling moves the result)")
+    ap.add_argument("--driver", choices=["pi", "delegate", "review", "claude"], default="pi",
+                    help="dev86: who does the task. pi: the model alone through pi (default). delegate: `redlite delegate` "
+                    "(the same, with its loop guard). review: delegate, then the model reviews its own work in a second "
+                    "conversation and fixes what the review found. claude: Claude Code headless plans and reviews, the "
+                    "model writes through `redlite delegate` (uses the Claude account of this machine)")
+    ap.add_argument("--review-rounds", type=int, default=1, help="dev86: reviews at most with --driver review")
+    ap.add_argument("--supervisor-model", default="sonnet", help="dev86: the model of --driver claude")
+    ap.add_argument("--energy", help="dev86: path of the energy sampler (scripts/dev/energy.c): GPU Joules per task")
     ap.add_argument("--json", help="write the results here")
     args = ap.parse_args()
+    if args.driver != "pi" and not args.qwen4:
+        ap.error("--driver delegate, review and claude need --qwen4")
     tmp = None
+    if args.qwen4 and args.model_id == ap.get_default("model_id"):
+        args.model_id = "qwen4-35b-a3b"
     if not args.agent_dir:
         tmp = tempfile.TemporaryDirectory()
         args.agent_dir = tmp.name
-        write_agent_dir(Path(tmp.name), args.port, args.model_id, args.context, args.temperature)
+        if args.qwen4:
+            write_agent_dir_qwen4(Path(tmp.name), args.port, args.context)
+        else:
+            write_agent_dir(Path(tmp.name), args.port, args.model_id, args.context, args.temperature)
     tasks = [t for t in SUITES[args.suite] if not args.tasks or t["id"] in args.tasks.split(",")]
     results = []
-    for t in tasks:
-        r = run_task(t, args)
-        results.append(r)
-        reuse = r["cached_tokens"] / r["prompt_tokens"] if r["prompt_tokens"] else 0.0
-        print(f"{'PASS' if r['pass'] else 'FAIL'}  {r['id']:12s} {r['wall_s']:6.1f} s  {r['requests']:2d} requests  "
-              f"prompt {r['prompt_tokens']:6d} tok, {reuse:4.0%} reused  {'; '.join(r['problems'])}", flush=True)
+    for run in range(args.runs):
+        for t in tasks:
+            r = run_task(t, args)
+            r["run"] = run
+            results.append(r)
+            reuse = r["cached_tokens"] / r["prompt_tokens"] if r["prompt_tokens"] else 0.0
+            score = f"  score {r['score'][0]}/{r['score'][1]}" if "score" in r else ""
+            tokens = (f"prompt {r['prompt_tokens']:7d} tok  completion {r['completion_tokens']:7d} tok  "
+                      f"{r.get('turns', 0):3d} turns  repeat {r.get('max_repeat', 0):2d}" if "completion_s" in r
+                      else f"{r['requests']:2d} requests  prompt {r['prompt_tokens']:6d} tok, {reuse:4.0%} reused")
+            print(f"{'PASS' if r['pass'] else 'FAIL'}  {r['id']:14s} {r['wall_s']:7.1f} s  {tokens}{score}  "
+                  f"{'; '.join(r['problems'])}", flush=True)
+            if args.json:   # after every task: a long run that is interrupted keeps what it measured
+                Path(args.json).write_text(json.dumps(results, indent=2))
     passed = sum(r["pass"] for r in results)
     print(f"{passed}/{len(results)} tasks passed")
-    if args.json:
-        Path(args.json).write_text(json.dumps(results, indent=2))
     return 0 if passed == len(results) else 1
-
 
 if __name__ == "__main__":
     sys.exit(main())

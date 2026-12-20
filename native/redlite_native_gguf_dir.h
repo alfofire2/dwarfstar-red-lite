@@ -87,6 +87,11 @@ typedef struct {
 /* Parse header/metadata/directory. Does not mmap. */
 int rl_gguf_model_open(const char *path, rl_gguf_model *model, char *error, size_t error_cap);
 
+/* dev86: the integers stored under one metadata key (a scalar, or an array of integers or bools) that the model
+ * struct does not bind. Returns 1 with *count == 0 when the key is absent; 0 on a parse error, on a float or string
+ * value, or when the array is longer than cap. It walks the file's metadata once per call. */
+int rl_gguf_meta_u64s(const char *path, const char *key, uint64_t *out, uint32_t cap, uint32_t *count, char *error, size_t ecap);
+
 /* Map the entire file read-only (PROT_READ, MAP_PRIVATE). Idempotent. */
 int rl_gguf_model_map(rl_gguf_model *model, char *error, size_t error_cap);
 

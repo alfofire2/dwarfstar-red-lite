@@ -428,7 +428,96 @@ files apart (CF2 and Bartowski's IQ3_XXS both passed 16 of 18), so dev85 measure
 
 <p align="center"><img src="img/polyglot_coder.svg" alt="Aider polyglot pass rate of the Qwen3-Coder-Next files on the M4 Max"></p>
 
-## 11. What did not work
+## 11. Qwen4 as a local sub-agent
+
+dev86 serves Qwen4-35B-A3B as a worker for other tools: a stronger model or a script plans and reviews, and the
+local model writes the code (`redlite delegate`, [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md)). The
+question is which file, which reasoning effort and which speculation setting give the best mix of quality, speed
+and energy. One weekend on the M4 Max 48 GiB compared:
+- **six builds:** unsloth's UD-Q4_K_XL and UD-IQ3_XXS, ISTA-DASLab's IQ3_S and IQ3_XXS, and two builds of Swift, a
+  fine-tune of Qwen4 trained to think less;
+- **four reasoning efforts** (off, low, high, xhigh) on UD-Q4_K_XL;
+- **eight speculation settings** of the MTP head on UD-Q4_K_XL.
+
+Every number here is llama.cpp 3a4d304 on Metal behind `redlite serve --qwen4`, not Red Lite's own Metal code, and
+nothing was run on a 24 GiB Mac. Each setting ran once, the xhard suite twice per file, plus seven runs at `low` on four of the files. Decode is the median of three 400-token greedy runs; energy is
+the GPU counter alone, because the CPU counters do not move without root on macOS 27.
+
+<p align="center"><img src="img/qwen4_files_decode.svg" alt="Decode speed on code and prose of the Qwen4 builds on the M4 Max"></p>
+<p align="center"><img src="img/qwen4_files_kld.svg" alt="KL divergence of the Qwen4 builds from UD-Q6_K_XL"></p>
+
+**A 16.6 GB file decodes as fast as the 24.7 GB one.** ISTA-DASLab's IQ3_S (16.61 GB part 1) decoded 110.7 tok/s
+on code and 91.3 on prose with 24.6 GiB resident. UD-Q4_K_XL (24.72 GB) gave 97.8 / 81.4 in one run and
+105.9 / 88.0 in another the same evening, with 28.5 to 29.5 GiB resident. The price is distance from the 6-bit
+file: a mean KL divergence of 0.074 against 0.030, and the same top token 90.7 % of the time against 93.9 %.
+- The gap between the two UD-Q4_K_XL runs is larger than most gaps between builds, so the speed ranking is loose.
+- The Swift builds' KL divergence measures fine-tuning and quantization together. It says how far they are from the
+  base model, not how much the quantization lost.
+- The long-task suite (xhard, below) did not separate the files either.
+
+<p align="center"><img src="img/qwen4_speculation.svg" alt="Qwen4 decode speed and GPU energy per token by MTP draft depth"></p>
+
+**The MTP head pays at depth 2, and deeper drafts lose on prose.** Against no speculation, depth 2 decoded 41 % faster
+on code (105.9 against 75.1 tok/s) and 17 % faster on prose (88.0 against 74.9). The GPU energy per token fell on
+code (0.362 against 0.415 J) and barely moved on prose (0.437 against 0.430 J).
+- Depths 3 and 4 add 3 to 4 % on code and lose 3 to 10 % on prose, which also costs more energy per token.
+- A probability floor of 0.6 on the drafts, against the same depth without it, gives up 2 to 6 % of speed for 10
+  to 19 % less GPU energy per token.
+- llama.cpp's n-gram lookup on top of the MTP head gave nothing. The launcher keeps depth 2.
+- One sweep, one run per setting, on UD-Q4_K_XL only.
+
+**The agent suite written for the 2-bit model no longer separates anything.** At every reasoning effort UD-Q4_K_XL
+passed the six hard tasks (`low` in 167 s, `xhigh` in 522 s), and at `low` three of the four other builds that ran
+them did too (Swift Q4_K_XL passed five). The few failures in these runs were one task (`two_bugs`) wandering to the
+time limit, three times, and one hung tool call. These runs do not rank efforts or files on quality; the xhard suite
+(ten self-contained tasks graded by hidden tests) was written for that. Records: `benchmarks/m4max-dev86-qwen4-files.json`, `-effort.json` and
+`-speculation.json`.
+
+<p align="center"><img src="img/qwen4_xhard.svg" alt="Hidden tests passed by five Qwen4 builds on the xhard suite, two runs, on the M4 Max"></p>
+
+**Two runs of the long suite do not rank five files either.** The xhard suite (ten tasks, 360 hidden tests) ran
+twice on UD-Q4_K_XL, ISTA-DASLab's IQ3_S and IQ3_XXS and Swift's IQ3_S and Q4_K_XL, through `redlite delegate` at
+thinking `high` with a 131072 context, on the M4 Max on 2026-12-19. Every file passed 7 to 9 tasks per run, and in
+the second run 332 to 358 hidden tests.
+- The two runs had different loop guards. The first rule stopped three tasks (two `config_parser` runs at 0 of 75,
+  one proven false positive at 6 of 32) and was replaced; the second stopped none. With one run per file per round,
+  a gap of one or two tasks is noise.
+- What repeated: three tasks passed in full in all ten runs, and the two Swift builds missed one or two of the
+  interpreter task's 79 tests in both runs.
+- The 15.5 and 16.6 GB builds passed as many tasks as the 24.7 GB ones, within that noise. The default file stays.
+- Wall time and GPU energy are not compared: the Mac was on a 48 W charger with a draining battery for most of the
+  runs, and the decode rate of the tasks fell into two levels (about 60 to 79 and 91 to 103 tok/s) that follow the
+  power situation rather than the file (the cause was not measured). Tables: [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md), section 8; record
+  `benchmarks/m4max-dev86-qwen4-xhard.json`.
+
+<p align="center"><img src="img/qwen4_xhard_settings.svg" alt="Tokens written and GPU energy of four xhard runs on Swift IQ3_S at different efforts and with self review"></p>
+
+**More thinking and a self review cost more and passed no more tasks.** Four more xhard runs on Swift's IQ3_S, on
+the M4 Max on the 100 W charger the same afternoon, passed 7 to 9 tasks each. Against `high` (9 tasks, 179K tokens, 65 kJ of GPU,
+36 min), `xhigh` wrote 1.7 times the tokens in 2.2 times the time and lost one task to the 1200 s limit with all its
+tests passing; one round of self review wrote 1.4 times the tokens in 2.4 times the time and passed 8; `low` passed
+9 with 24 % fewer tokens and 17 % less GPU energy. One run each, so this ranks nothing, but it gives no reason to
+make `xhigh` or `--review` the default ([REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md), section 9; record
+`benchmarks/m4max-dev86-qwen4-xhard-settings.json`). `redlite serve --qwen4 --idle-unload SECONDS` now unloads the
+model when idle. Measured with the same llama-server option on the M4 Max, the server's resident set went from 21.0
+and 23.8 GiB to 0.4 GiB and the next request took 1.5 and 1.9 s with the files still cached; the GPU drew nothing loaded or asleep, so this frees memory, not GPU energy.
+
+**`low` passed as many tasks as `high` on four builds.** Six more xhard runs at `low` the following night, on
+UD-Q4_K_XL, ISTA-DASLab's IQ3_S and Swift's IQ3_S and Q4_K_XL (two runs per build, one on Swift Q4_K_XL, counting
+the afternoon's `low` run), passed 59 of 70 tasks (84.3 %) against 67 of 80 (83.8 %) for the eight `high` runs of
+the same builds, and wrote 0.83 times the tokens.
+- Two runs of one setting on one build differed more than the two settings did: UD-Q4_K_XL at `low` passed 6, then
+  10. This ranks nothing.
+- Every task `low` failed lost only 1 to 3 hidden tests; none was stopped or reached the time limit.
+- Wall time and GPU energy are not compared across the two sets: the `high` runs ran mostly at the lower power
+  level, the `low` runs at the upper one, and the charger's reading fell from 100 W to 70 W during the night. At the
+  same power level, on Swift IQ3_S, `low` used 0.74 times the tokens and 0.80 times the GPU energy in the same wall
+  time.
+- `redlite delegate` keeps `high` as its default (every earlier measurement used it); `low` is the documented choice
+  when energy or time matters ([REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md), section 10; record
+  `benchmarks/m4max-dev86-qwen4-xhard-settings.json`).
+
+## 12. What did not work
 
 [WHAT_DID_NOT_WORK.md](WHAT_DID_NOT_WORK.md) lists every reverted attempt with its measurement. Highlights:
 

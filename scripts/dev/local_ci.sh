@@ -1,15 +1,17 @@
 #!/bin/bash
-# The model-free checks that GitHub CI ran until 2026-10-03 (removed: hosted runners are paid), run locally.
+# The model-free checks of the hosted CI (.github/workflows/ci.yml), run locally.
 # Same steps: ruff (fatal errors), compileall, make native and make sanitize with compiler warnings as failures,
 # make test. macOS or Linux. Prints "LOCAL CI: PASS" or the first failing step.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 LOG="${TMPDIR:-/tmp}/redlite-local-ci"; mkdir -p "$LOG"
+# gcc on a CPU with AVX10.1 prints a cc1 note about -march=native on every file: not a warning of this code
+NOT_OURS='is aliased to 512 bit'
 step() { # name command...
   local name="$1"; shift
   if ! "$@" >"$LOG/$name.log" 2>&1; then echo "FAIL  $name (see $LOG/$name.log)"; exit 1; fi
-  if [[ "$name" == native || "$name" == sanitize ]] && grep -q 'warning:' "$LOG/$name.log"; then
-    echo "FAIL  $name: compiler warnings"; grep -n 'warning:' "$LOG/$name.log" | head; exit 1
+  if [[ "$name" == native || "$name" == sanitize ]] && grep 'warning:' "$LOG/$name.log" | grep -v "$NOT_OURS" >/dev/null; then
+    echo "FAIL  $name: compiler warnings"; grep -n 'warning:' "$LOG/$name.log" | grep -v "$NOT_OURS" | head; exit 1
   fi
   echo "PASS  $name"
 }

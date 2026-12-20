@@ -224,9 +224,18 @@ static int read_metadata(FILE *f, rl_gguf_model *m, char *error, size_t cap) {
             {"tokenizer.ggml.add_bos_token", NULL, NULL, &m->add_bos, NULL},
             {"tokenizer.ggml.add_eos_token", NULL, NULL, &m->add_eos, NULL},
         };
+        /* dev86: Qwen4 (qwen4exp.*) stores the hyper-parameters the two architectures share under its own prefix.
+         * There a key may also be an array (per layer); those stay unbound and are read with rl_gguf_meta_u64s. */
+        char alias[128];
+        const char *lookup = key;
+        if (strncmp(key, "qwen4exp.", 9) == 0 && strlen(key) + 2u < sizeof(alias)) {
+            snprintf(alias, sizeof(alias), "qwen3next.%s", key + 9);
+            lookup = alias;
+        }
         int bound = 0;
         for (size_t b = 0; b < sizeof(bindings) / sizeof(bindings[0]); ++b) {
-            if (strcmp(key, bindings[b].key) == 0) {
+            if (strcmp(lookup, bindings[b].key) == 0) {
+                if (lookup != key && (type == GGUF_ARRAY || type == GGUF_STRING)) break;
                 if (type == GGUF_ARRAY || type == GGUF_STRING || !bind_scalar(f, type, &bindings[b])) {
                     free(key); set_error(error, cap, "GGUF scalar metadata has an unexpected type"); return 0;
                 }
@@ -284,6 +293,7 @@ size_t rl_gguf_row_bytes(uint32_t ggml_type, uint64_t ncols) {
         case 16: return ncols % 256u ? 0 : (size_t)(ncols / 256u) * 66u;    /* IQ2_XXS */
         case 17: return ncols % 256u ? 0 : (size_t)(ncols / 256u) * 74u;    /* IQ2_XS */
         case 18: return ncols % 256u ? 0 : (size_t)(ncols / 256u) * 98u;    /* IQ3_XXS (dev31) */
+        case 20: return ncols % 32u ? 0 : (size_t)(ncols / 32u) * 18u;      /* IQ4_NL (dev86) */
         case 21: return ncols % 256u ? 0 : (size_t)(ncols / 256u) * 110u;   /* IQ3_S */
         case 22: return ncols % 256u ? 0 : (size_t)(ncols / 256u) * 82u;    /* IQ2_S */
         case 23: return ncols % 256u ? 0 : (size_t)(ncols / 256u) * 136u;   /* IQ4_XS */
@@ -297,7 +307,7 @@ const char *rl_gguf_type_name(uint32_t ggml_type) {
     switch (ggml_type) {
         case 0: return "F32"; case 1: return "F16"; case 8: return "Q8_0"; case 10: return "Q2_K";
         case 12: return "Q4_K"; case 13: return "Q5_K"; case 14: return "Q6_K"; case 16: return "IQ2_XXS";
-        case 17: return "IQ2_XS"; case 18: return "IQ3_XXS"; case 21: return "IQ3_S"; case 22: return "IQ2_S";
+        case 17: return "IQ2_XS"; case 18: return "IQ3_XXS"; case 20: return "IQ4_NL"; case 21: return "IQ3_S"; case 22: return "IQ2_S";
         case 23: return "IQ4_XS"; case 29: return "IQ1_M"; case 30: return "BF16";
         default: return "UNKNOWN";
     }
@@ -314,6 +324,55 @@ uint64_t rl_gguf_payload_bytes(uint32_t ggml_type, uint32_t n_dims, const uint64
     }
     if (rows > UINT64_MAX / rb) return 0;
     return rows * (uint64_t)rb;
+}
+
+static int read_scalar_as_u64(FILE *f, uint32_t type, uint64_t *out) {
+    uint8_t b[8];
+    const size_t n = scalar_size(type);
+    if (!n || type == GGUF_F32 || type == GGUF_F64 || !read_exact(f, b, n)) return 0;
+    uint64_t v = 0;
+    for (size_t i = n; i-- > 0;) v = (v << 8) | b[i];
+    if (type == GGUF_I8) v = (uint64_t)(int64_t)(int8_t)v;
+    else if (type == GGUF_I16) v = (uint64_t)(int64_t)(int16_t)v;
+    else if (type == GGUF_I32) v = (uint64_t)(int64_t)(int32_t)v;
+    *out = v;
+    return 1;
+}
+
+int rl_gguf_meta_u64s(const char *path, const char *key, uint64_t *out, uint32_t cap, uint32_t *count, char *error, size_t ecap) {
+    if (!path || !key || !out || !count) { set_error(error, ecap, "invalid metadata query"); return 0; }
+    *count = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) { snprintf(error, ecap, "open %s failed: %s", path, strerror(errno)); return 0; }
+    uint8_t magic[4];
+    uint32_t version = 0;
+    uint64_t tensors = 0, kvs = 0;
+    int ok = read_exact(f, magic, 4) && memcmp(magic, "GGUF", 4) == 0 && read_u32(f, &version) &&
+             (version == 2u || version == 3u) && read_u64(f, &tensors) && read_u64(f, &kvs) && kvs <= (1ull << 24);
+    for (uint64_t i = 0; ok && i < kvs; ++i) {
+        char *k = NULL;
+        uint32_t type = 0;
+        if (!read_string(f, &k) || !read_u32(f, &type)) { free(k); ok = 0; break; }
+        const int match = strcmp(k, key) == 0;
+        free(k);
+        if (!match) { ok = skip_value(f, type); continue; }
+        if (type == GGUF_ARRAY) {
+            uint32_t subtype = 0;
+            uint64_t n = 0;
+            ok = read_u32(f, &subtype) && read_u64(f, &n) && n <= cap;
+            for (uint64_t j = 0; ok && j < n; ++j) ok = read_scalar_as_u64(f, subtype, &out[j]);
+            if (ok) *count = (uint32_t)n;
+        } else {
+            ok = cap >= 1u && read_scalar_as_u64(f, type, &out[0]);
+            if (ok) *count = 1u;
+        }
+        fclose(f);
+        if (!ok) snprintf(error, ecap, "metadata key %s is not an integer scalar or an array of at most %u integers", key, cap);
+        return ok;
+    }
+    fclose(f);
+    if (!ok) set_error(error, ecap, "GGUF metadata parse failed");
+    return ok;
 }
 
 int rl_gguf_model_open(const char *path, rl_gguf_model *m, char *error, size_t cap) {

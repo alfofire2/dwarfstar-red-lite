@@ -1,0 +1,398 @@
+#define _POSIX_C_SOURCE 200809L
+#define _DARWIN_C_SOURCE 1
+
+/*
+ * dev86: redlite-qwen4-server, the OpenAI-compatible HTTP server (redlite_native_server.c) on the native Qwen4 runtime
+ * (rl_qwen4, Metal backend). No third-party engine: the chat template (RL_TOOLS_QWEN4, the same ids as llama.cpp at the
+ * Qwen4 pin), the tokenizer, the sampler and the model are Red Lite's.
+ *
+ *   redlite-qwen4-server MODEL [--ple TABLE] [--host H] [--port P] [--context N] [--cache-mib N] [--batch N] [--mtp]
+ *                        [--max-tokens N] [--temperature T] [--top-k K] [--top-p P] [--min-p M]
+ *                        [--presence-penalty P] [--frequency-penalty F] [--queue N] [--no-reuse] [--threads N]
+ *
+ * One request at a time (the core's FIFO queue). The prompt is the request rendered with Qwen4's template; thinking is on
+ * unless the request sets reasoning_effort "off"/"none" or chat_template_kwargs.enable_thinking false, and comes back as
+ * reasoning_content; tool calls come back as tool_calls. The state is kept between requests: a prompt that extends the
+ * ids the state holds prefills only the new ones; one that extends only the previous prompt (the client re-rendered the
+ * answer: Qwen4's template trims the reasoning and the content) returns to the copy of the state taken after that prompt
+ * (rl_qwen4_metal_mark / rewind) and prefills from there; anything else resets. --mtp: the file's MTP block drafts the
+ * token after the next and the trunk verifies both in one pass (exact for any sampler: the draft is kept only when it is
+ * the token sampled from the first row's logits); it needs every expert resident (--cache-mib 18432 on ISTA IQ3_S).
+ * Ctrl-C stops the current generation, answers the client and closes the model.
+ */
+
+#include "redlite_native_gguf_dir.h"
+#include "redlite_native_qwen4.h"
+#include "redlite_native_sampler.h"
+#include "redlite_native_server.h"
+#include "redlite_native_tokenizer.h"
+
+#include <errno.h>
+#include <math.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#ifndef REDLITE_VERSION
+#define REDLITE_VERSION "dev"
+#endif
+
+static volatile sig_atomic_t g_stop = 0;
+static void on_signal(int sig) { (void)sig; g_stop = 1; }
+
+static double now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1.0e6;
+}
+
+static uint32_t argmax(const float *x, uint32_t n) {
+    uint32_t best = 0;
+    for (uint32_t i = 1; i < n; ++i) if (x[i] > x[best]) best = i;
+    return best;
+}
+
+typedef struct {
+    rl_qwen4 *m;
+    const rl_qwen4_info *info;
+    rl_tokenizer *tk;
+    int reuse, mtp;
+    uint32_t batch;
+    size_t W;                    /* hc * hidden: one trunk residual */
+    float *logits, *lg2, *h2;    /* [vocab], [2 * vocab], [2 * W] */
+    float *hbuf, *hcat, *h_prev, *mlog, *mark_h;   /* MTP: [batch * W] x 2, [W], [vocab], [W] */
+    rl_qwen4_trace *tr;          /* [batch] */
+    uint32_t *history;           /* ids the state holds, in order */
+    uint32_t history_len;
+    uint32_t mark_len;           /* the mark is the state after history[0 .. mark_len) (the last prompt) */
+} q4srv;
+
+/* ids through the trunk in chunks of batch (the MTP block over them too, from h_prev); logits: the last token's */
+static int prefill(q4srv *c, const uint32_t *ids, uint32_t n, char *error, size_t cap) {
+    for (uint32_t i = 0; i < n;) {
+        const uint32_t k = n - i < c->batch ? n - i : c->batch, pos = rl_qwen4_metal_position(c->m);
+        float *lg = i + k == n ? c->logits : NULL;
+        if (!c->mtp) {
+            if (!rl_qwen4_metal_prefill(c->m, ids + i, k, lg, NULL, error, cap)) return 0;
+            i += k;
+            continue;
+        }
+        for (uint32_t j = 0; j < k; ++j) { memset(&c->tr[j], 0, sizeof(c->tr[j])); c->tr[j].residual = c->hbuf + (size_t)j * c->W; }
+        if (!rl_qwen4_metal_prefill(c->m, ids + i, k, lg, c->tr, error, cap)) return 0;
+        /* the block over the chunk in one pass: token j with the trunk's residual at the position before it */
+        memcpy(c->hcat, c->h_prev, c->W * sizeof(float));
+        if (k > 1u) memcpy(c->hcat + c->W, c->hbuf, (size_t)(k - 1u) * c->W * sizeof(float));
+        if (!rl_qwen4_metal_mtp_fill(c->m, c->hcat, ids + i, k, pos, error, cap)) return 0;
+        memcpy(c->h_prev, c->hbuf + (size_t)(k - 1u) * c->W, c->W * sizeof(float));
+        i += k;
+    }
+    return 1;
+}
+
+/* one trunk step of token (the MTP block's K/V at its position first, when on) */
+static int step(q4srv *c, uint32_t token, char *error, size_t cap) {
+    if (!c->mtp) return rl_qwen4_metal_step(c->m, token, c->logits, NULL, error, cap);
+    if (!rl_qwen4_metal_mtp_step(c->m, c->h_prev, token, rl_qwen4_metal_position(c->m), NULL, NULL, NULL, error, cap)) return 0;
+    memset(&c->tr[0], 0, sizeof(c->tr[0]));
+    c->tr[0].residual = c->h_prev;
+    return rl_qwen4_metal_step(c->m, token, c->logits, c->tr, error, cap);
+}
+
+static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn emit, void *sink,
+                       rl_server_result *result, int *status, char *error, size_t cap) {
+    q4srv *c = (q4srv *)user;
+    const double t_request = now_ms();
+    if (!rl_server_qwen4_effort(req, error, cap)) { *status = 400; return 0; }
+    char *prompt = rl_server_prompt(req, RL_TOOLS_QWEN4);
+    if (!prompt) { snprintf(error, cap, "out of memory"); return 0; }
+    const size_t plen = strlen(prompt);
+    uint32_t *ids = (uint32_t *)malloc((plen + 1u) * sizeof(uint32_t));   /* a token covers at least one byte */
+    const int32_t needed = ids ? rl_tokenizer_encode(c->tk, prompt, plen, 1, ids, plen + 1u, error, cap) : -1;
+    free(prompt);
+    if (needed <= 0) { free(ids); if (!error[0]) snprintf(error, cap, "out of memory"); return 0; }
+    result->prompt_tokens = (uint32_t)needed;
+    const uint32_t context = c->info->context;
+    if ((uint32_t)needed >= context) {
+        free(ids);
+        *status = 400;
+        snprintf(error, cap, "the prompt (%d tokens) does not fit the server context (%u); start the server with a larger --context", needed, context);
+        return 0;
+    }
+    /* the answer stops at the context's end (finish_reason "length") */
+    const uint32_t max_tokens = req->max_tokens < context - (uint32_t)needed ? req->max_tokens : context - (uint32_t)needed;
+
+    rl_sampler_params sp;
+    rl_sampler_params_default(&sp);
+    sp.temperature = req->temperature;
+    sp.top_p = req->top_p;
+    sp.top_k = (uint32_t)req->top_k;
+    sp.min_p = req->min_p;
+    sp.presence_penalty = req->presence_penalty;
+    sp.frequency_penalty = req->frequency_penalty;
+    if (req->has_seed) sp.seed = req->seed;
+    rl_sampler sampler;
+    if (!rl_sampler_init(&sampler, &sp, c->info->vocab)) { free(ids); snprintf(error, cap, "sampler allocation failed"); return 0; }
+
+    /* the state: extend it, return to the mark after the previous prompt, or start over */
+    uint32_t reused = 0, rewound = 0;
+    if (c->reuse && rl_qwen4_metal_position(c->m) == c->history_len)
+        reused = rl_prefix_reuse(c->history, c->history_len, ids, (uint32_t)needed);
+    if (!reused && c->reuse && c->mark_len && c->mark_len < (uint32_t)needed && c->mark_len <= c->history_len &&
+        memcmp(c->history, ids, (size_t)c->mark_len * sizeof(uint32_t)) == 0 && rl_qwen4_metal_rewind(c->m, error, cap)) {
+        rewound = reused = c->mark_len;
+        if (c->mtp) memcpy(c->h_prev, c->mark_h, c->W * sizeof(float));
+    }
+    error[0] = '\0';
+    if (!reused) {
+        rl_qwen4_metal_reset(c->m);
+        if (c->mtp) memset(c->h_prev, 0, c->W * sizeof(float));
+    }
+    c->mark_len = 0;
+    c->history_len = 0;   /* invalid until this request's ids are in the state */
+    const double t_prefill = now_ms();
+    int ok = prefill(c, ids + reused, (uint32_t)needed - reused, error, cap);
+    const double prefill_ms = now_ms() - t_prefill;
+    if (ok) {
+        memcpy(c->history, ids, (size_t)needed * sizeof(uint32_t));
+        c->history_len = (uint32_t)needed;
+        if (c->reuse && rl_qwen4_metal_mark(c->m, error, cap)) {
+            c->mark_len = (uint32_t)needed;
+            if (c->mtp) memcpy(c->mark_h, c->h_prev, c->W * sizeof(float));
+        }
+        error[0] = '\0';
+    }
+    free(ids);
+    result->cached_tokens = reused;
+
+    uint32_t generated = 0, passes = 0, kept = 0, singles = 0;
+    double first_ms = -1.0;
+    int fin = 0;
+    const double t_gen = now_ms();
+#define EMIT(tok) do { \
+        if (rl_tokenizer_is_eog(c->tk, (tok))) { fin = 1; break; } \
+        char piece_[512]; const int32_t n_ = rl_tokenizer_decode(c->tk, (tok), piece_, sizeof(piece_)); \
+        if (n_ < 0) { snprintf(error, cap, "token decode failed"); ok = 0; fin = 1; break; } \
+        generated++; \
+        rl_sampler_accept(&sampler, (tok)); \
+        if (first_ms < 0.0) first_ms = now_ms(); \
+        if (!emit(sink, piece_, (size_t)n_)) { fin = 1; break; } \
+        if (generated >= max_tokens) { result->finish_length = 1; fin = 1; break; } \
+    } while (0)
+    uint32_t u = 0;   /* the pending token: emitted, not in the state yet */
+    if (ok) { u = rl_sampler_sample(&sampler, c->logits); EMIT(u); }
+    while (ok && !fin) {
+        if (!c->mtp) {
+            if (!(ok = step(c, u, error, cap))) break;
+            c->history[c->history_len++] = u;
+            u = rl_sampler_sample(&sampler, c->logits);
+            EMIT(u);
+            continue;
+        }
+        /* the block drafts d after u; the trunk runs u and d in one pass; d is kept when it is the token sampled
+         * from u's row, and the next token is sampled from d's row */
+        const uint32_t pos = rl_qwen4_metal_position(c->m);
+        if (!(ok = rl_qwen4_metal_mtp_step(c->m, c->h_prev, u, pos, c->mlog, NULL, NULL, error, cap))) break;
+        const uint32_t pair[2] = {u, argmax(c->mlog, c->info->vocab)};
+        const int v = rl_qwen4_metal_verify2(c->m, pair, c->lg2, c->h2, error, cap);
+        if (v == 0) { ok = 0; break; }
+        if (v < 0) {   /* no pass here (past the indexer's top-k, or the context's end): one step, its K/V already written */
+            memset(&c->tr[0], 0, sizeof(c->tr[0]));
+            c->tr[0].residual = c->h_prev;
+            if (!(ok = rl_qwen4_metal_step(c->m, u, c->logits, c->tr, error, cap))) break;
+            singles++;
+            c->history[c->history_len++] = u;
+            u = rl_sampler_sample(&sampler, c->logits);
+            EMIT(u);
+            continue;
+        }
+        passes++;
+        c->history[c->history_len++] = u;
+        memcpy(c->h_prev, c->h2, c->W * sizeof(float));   /* the trunk's residual at pos */
+        const uint32_t a = rl_sampler_sample(&sampler, c->lg2);
+        if (a != pair[1]) {
+            if (!(ok = rl_qwen4_metal_reject_last(c->m, error, cap))) break;
+            u = a;
+            EMIT(u);
+            continue;
+        }
+        kept++;
+        c->history[c->history_len++] = a;
+        EMIT(a);
+        if (fin) break;
+        /* the block's K/V at pos + 1 (from the residual at pos), then the residual at pos + 1 */
+        if (!(ok = rl_qwen4_metal_mtp_step(c->m, c->h_prev, a, pos + 1u, NULL, NULL, NULL, error, cap))) break;
+        memcpy(c->h_prev, c->h2 + c->W, c->W * sizeof(float));
+        u = rl_sampler_sample(&sampler, c->lg2 + c->info->vocab);
+        EMIT(u);
+    }
+#undef EMIT
+    const double gen_ms = now_ms() - t_gen;
+    rl_sampler_free(&sampler);
+    result->completion_tokens = generated;
+    if (!ok) { c->history_len = 0; c->mark_len = 0; }   /* unknown state: the next request resets */
+    if (ok) {
+        const uint32_t fed = (uint32_t)needed - reused;
+        fprintf(stderr, "[redlite-qwen4-server] prefill %u tok (%u cached%s) %.0f ms (%.1f tok/s), ttft %.0f ms, decode %u tok %.0f ms (%.1f tok/s)\n",
+                fed, reused, rewound ? ", back to the previous prompt's mark" : "", prefill_ms, prefill_ms > 0 ? fed * 1000.0 / prefill_ms : 0.0,
+                first_ms >= 0.0 ? first_ms - t_request : 0.0, generated, gen_ms, generated > 1u ? (generated - 1u) * 1000.0 / gen_ms : 0.0);
+        if (passes || singles)
+            fprintf(stderr, "[redlite-qwen4-server] MTP: %u two-token passes, draft kept in %u (%.1f %%), %u single steps\n",
+                    passes, kept, passes ? 100.0 * kept / passes : 0.0, singles);
+    }
+    return ok;
+}
+
+static void usage(FILE *out) {
+    fprintf(out,
+        "redlite-qwen4-server " REDLITE_VERSION " - OpenAI-compatible HTTP server on the native Qwen4-35B-A3B runtime (Metal)\n\n"
+        "Usage: redlite-qwen4-server MODEL [options]\n\n"
+        "  --ple FILE          the GGUF holding the n-gram table (default: the model file, or its part 2)\n"
+        "  --host H            bind address (default 127.0.0.1)\n"
+        "  --port P            TCP port (default 8080; 0 = ephemeral)\n"
+        "  --context N         positions of state (default 32768); a request's prompt must fit, its answer stops at the end\n"
+        "  --cache-mib N       routed-expert cache in MiB (default 18432: every expert of ISTA IQ3_S and the MTP block's)\n"
+        "  --batch N           prompt tokens per prefill chunk (default 512, at most 32768 / top-k)\n"
+        "  --mtp               speculative decoding with the file's MTP block (needs every expert resident; exact)\n"
+        "  --max-tokens N      default max_tokens when a request omits it (default 4096)\n"
+        "  --temperature T     default temperature (default 1.0, Qwen's thinking-mode value)\n"
+        "  --top-k K           default top-k (default 20)\n"
+        "  --top-p P           default top-p (default 0.95)\n"
+        "  --min-p M           default min-p (default 0)\n"
+        "  --presence-penalty P, --frequency-penalty F   defaults, -2..2 (default 0)\n"
+        "  --queue N           chat requests that may wait behind the running one (default 16; more get 503)\n"
+        "  --no-reuse          reset the state for every request\n"
+        "  --threads N         CPU threads of the reference path (default: the library's)\n\n"
+        "Endpoints: POST /v1/chat/completions (stream true/false), GET /v1/models, GET /health\n");
+}
+
+static int parse_u32(const char *s, uint32_t *out) {
+    if (!s || !*s) return 0;
+    errno = 0;
+    char *end = NULL;
+    const unsigned long v = strtoul(s, &end, 10);
+    if (errno || !end || *end || v > UINT32_MAX) return 0;
+    *out = (uint32_t)v;
+    return 1;
+}
+
+static int parse_f32(const char *s, float *out) {
+    if (!s || !*s) return 0;
+    char *end = NULL;
+    const double v = strtod(s, &end);
+    if (!end || *end || !isfinite(v)) return 0;
+    *out = (float)v;
+    return 1;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2 || strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0) { usage(argc < 2 ? stderr : stdout); return argc < 2 ? 2 : 0; }
+    const char *model = argv[1], *ple = NULL;
+    rl_server_config scfg;
+    rl_server_config_default(&scfg);
+    scfg.default_max_tokens = 4096u;
+    scfg.default_temperature = 1.0f;
+    scfg.default_top_k = 20u;
+    scfg.default_top_p = 0.95f;
+    uint32_t context = 32768u, cache_mib = 18432u, batch = 512u, threads = 0u;
+    int reuse = 1, mtp = 0;
+    for (int i = 2; i < argc; ++i) {
+        if (strcmp(argv[i], "--no-reuse") == 0) { reuse = 0; continue; }
+        if (strcmp(argv[i], "--mtp") == 0) { mtp = 1; continue; }
+        if (i + 1 >= argc) { usage(stderr); return 2; }
+        const char *o = argv[i], *v = argv[++i];
+        uint32_t u = 0;
+        int good = 1;
+        if (strcmp(o, "--ple") == 0) ple = v;
+        else if (strcmp(o, "--host") == 0) scfg.host = v;
+        else if (strcmp(o, "--port") == 0) { good = parse_u32(v, &u) && u <= 65535u; scfg.port = (uint16_t)u; }
+        else if (strcmp(o, "--context") == 0) good = parse_u32(v, &context) && context >= 64u;
+        else if (strcmp(o, "--cache-mib") == 0) good = parse_u32(v, &cache_mib) && cache_mib > 0u;
+        else if (strcmp(o, "--batch") == 0) good = parse_u32(v, &batch) && batch > 0u;
+        else if (strcmp(o, "--threads") == 0) good = parse_u32(v, &threads) && threads <= 256u;
+        else if (strcmp(o, "--max-tokens") == 0) good = parse_u32(v, &scfg.default_max_tokens) && scfg.default_max_tokens > 0u;
+        else if (strcmp(o, "--temperature") == 0) good = parse_f32(v, &scfg.default_temperature) && scfg.default_temperature >= 0.0f;
+        else if (strcmp(o, "--top-k") == 0) good = parse_u32(v, &scfg.default_top_k);
+        else if (strcmp(o, "--top-p") == 0) good = parse_f32(v, &scfg.default_top_p) && scfg.default_top_p > 0.0f && scfg.default_top_p <= 1.0f;
+        else if (strcmp(o, "--min-p") == 0) good = parse_f32(v, &scfg.default_min_p) && scfg.default_min_p >= 0.0f && scfg.default_min_p <= 1.0f;
+        else if (strcmp(o, "--presence-penalty") == 0) good = parse_f32(v, &scfg.default_presence_penalty) && fabsf(scfg.default_presence_penalty) <= 2.0f;
+        else if (strcmp(o, "--frequency-penalty") == 0) good = parse_f32(v, &scfg.default_frequency_penalty) && fabsf(scfg.default_frequency_penalty) <= 2.0f;
+        else if (strcmp(o, "--queue") == 0) good = parse_u32(v, &scfg.queue_max);
+        else { fprintf(stderr, "unknown option %s\n", o); usage(stderr); return 2; }
+        if (!good) { fprintf(stderr, "invalid value for %s: %s\n", o, v); return 2; }
+    }
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_signal;
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+
+    char error[512] = {0};
+    const double t_open = now_ms();
+    rl_gguf_model g;
+    if (!rl_gguf_model_open(model, &g, error, sizeof(error))) { fprintf(stderr, "model open failed: %s\n", error); return 1; }
+    if (rl_server_tool_format(g.chat_template) != RL_TOOLS_QWEN4) {
+        fprintf(stderr, "%s has no Qwen4 chat template (\"Reasoning effort is set to\"); redlite-qwen4-server serves Qwen4-35B-A3B only\n", model);
+        rl_gguf_model_close(&g);
+        return 1;
+    }
+    rl_tokenizer *tk = rl_tokenizer_create(&g, error, sizeof(error));
+    if (!tk) { fprintf(stderr, "tokenizer failed: %s\n", error); rl_gguf_model_close(&g); return 1; }
+    q4srv c;
+    memset(&c, 0, sizeof(c));
+    c.tk = tk;
+    c.reuse = reuse;
+    int rc = 1;
+    if (!rl_qwen4_open(model, ple, context, (int)threads, &c.m, error, sizeof(error))) { fprintf(stderr, "Qwen4 open failed: %s\n", error); goto done; }
+    c.info = rl_qwen4_get_info(c.m);
+    if ((uint64_t)batch * c.info->top_k > 32768u) { fprintf(stderr, "--batch %u: at most %u (32768 / top-k)\n", batch, 32768u / c.info->top_k); goto done; }
+    c.batch = batch;
+    if (!rl_qwen4_metal_open(c.m, cache_mib, error, sizeof(error))) { fprintf(stderr, "Metal backend open failed: %s\n", error); goto done; }
+    if (mtp) {
+        rl_qwen4_metal_stats st;
+        rl_qwen4_metal_get_stats(c.m, &st);
+        if (!st.mtp || !st.verify) {
+            fprintf(stderr, "[redlite-qwen4-server] --mtp ignored: it needs the file's MTP block and every expert resident (a larger --cache-mib)\n");
+            mtp = 0;
+        }
+    }
+    c.mtp = mtp;
+    c.W = (size_t)c.info->hc * c.info->hidden;
+    c.logits = (float *)malloc((size_t)c.info->vocab * sizeof(float));
+    c.history = (uint32_t *)malloc(((size_t)context + 2u) * sizeof(uint32_t));
+    if (mtp) {
+        c.lg2 = (float *)malloc(2u * (size_t)c.info->vocab * sizeof(float));
+        c.h2 = (float *)malloc(2u * c.W * sizeof(float));
+        c.hbuf = (float *)malloc((size_t)batch * c.W * sizeof(float));
+        c.hcat = (float *)malloc((size_t)batch * c.W * sizeof(float));
+        c.h_prev = (float *)calloc(c.W, sizeof(float));
+        c.mark_h = (float *)calloc(c.W, sizeof(float));
+        c.mlog = (float *)malloc((size_t)c.info->vocab * sizeof(float));
+        c.tr = (rl_qwen4_trace *)calloc(batch, sizeof(rl_qwen4_trace));
+    }
+    if (!c.logits || !c.history || (mtp && (!c.lg2 || !c.h2 || !c.hbuf || !c.hcat || !c.h_prev || !c.mark_h || !c.mlog || !c.tr))) {
+        fprintf(stderr, "allocation failed\n");
+        goto done;
+    }
+    {
+        rl_qwen4_metal_stats st;
+        rl_qwen4_metal_get_stats(c.m, &st);
+        fprintf(stderr, "[redlite-qwen4-server] ready in %.1f s (Metal, expert cache %u MiB: %u of %u slots resident, context %u, prefill chunks of %u%s%s)\n",
+                (now_ms() - t_open) / 1000.0, cache_mib, st.resident_slots, st.slot_capacity, context, batch,
+                mtp ? ", MTP speculation" : "", reuse ? "" : ", no state reuse");
+    }
+    {
+        rl_server_backend backend = {&c, "qwen4-35b-a3b", q4_generate, RL_TOOLS_QWEN4};
+        if (rl_server_run(&scfg, &backend, &g_stop, error, sizeof(error))) rc = 0;
+        else fprintf(stderr, "server failed: %s\n", error);
+    }
+done:
+    free(c.logits); free(c.history); free(c.lg2); free(c.h2); free(c.hbuf); free(c.hcat); free(c.h_prev); free(c.mark_h); free(c.mlog); free(c.tr);
+    if (c.m) { rl_qwen4_metal_close(c.m); rl_qwen4_close(c.m); }
+    rl_tokenizer_destroy(tk);
+    rl_gguf_model_close(&g);
+    if (!rc) fprintf(stderr, "[redlite-qwen4-server] shut down cleanly\n");
+    return rc;
+}

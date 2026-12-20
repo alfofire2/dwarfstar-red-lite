@@ -1,5 +1,5 @@
 {
- "_readme": "Data of the charts in docs/img/, drawn by scripts/dev/make_charts.py. Every value is copied from the measured record named in its chart's sources; add a row when a milestone measures something new, then run the script. Bars: label, values (one per series), optional text shown instead of the first value, optional muted (grey: a comparison, not Red Lite).",
+ "_readme": "Data of the charts in docs/img/, drawn by scripts/dev/make_charts.py. Every value is copied from the measured record named in its chart's sources; add a row when a milestone measures something new, then run the script. Bars: label, values (one per series), optional text shown instead of the first value, optional texts (one per series) shown instead of every value, optional muted (grey: a comparison, not Red Lite).",
  "charts": [
   {
    "id": "decode_m4max",
@@ -913,6 +913,348 @@
    ],
    "sources": [
     "benchmarks/m4max-dev85-coding.json"
+   ]
+  },
+  {
+   "id": "qwen4_files_decode",
+   "title": "Qwen4-35B-A3B builds: decode with MTP (M4 Max 48 GiB, llama.cpp)",
+   "unit": "tok/s, 400 tokens, greedy, median of three runs",
+   "note": "llama.cpp 3a4d304 on Metal behind redlite serve --qwen4, not Red Lite's own Metal code; context 65536, MTP depth 2, thinking off, one session per build (dev86). The two UD-Q4_K_XL rows are the same configuration run twice the same evening: their gap is larger than most gaps between builds. Resident: UD-Q4_K_XL 28.5 and 29.5 GiB, Swift Q4_K_XL 32.0, ISTA IQ3_S 24.6, Swift IQ3_S 24.5, ISTA IQ3_XXS 23.6 GiB. UD-IQ3_XXS has no speed row. Nothing measured on 24 GiB.",
+   "series": [
+    "code",
+    "prose"
+   ],
+   "bars": [
+    {
+     "label": "UD-Q4_K_XL 24.72 GB, run 1",
+     "values": [
+      97.8,
+      81.4
+     ]
+    },
+    {
+     "label": "UD-Q4_K_XL 24.72 GB, run 2",
+     "values": [
+      105.9,
+      88.0
+     ]
+    },
+    {
+     "label": "Swift Q4_K_XL 24.72 GB",
+     "values": [
+      108.9,
+      85.7
+     ]
+    },
+    {
+     "label": "ISTA IQ3_S 16.61 GB",
+     "values": [
+      110.7,
+      91.3
+     ]
+    },
+    {
+     "label": "Swift IQ3_S 16.61 GB",
+     "values": [
+      109.2,
+      89.1
+     ]
+    },
+    {
+     "label": "ISTA IQ3_XXS 15.54 GB",
+     "values": [
+      108.2,
+      85.8
+     ]
+    }
+   ],
+   "sources": [
+    "benchmarks/m4max-dev86-qwen4-files.json",
+    "benchmarks/m4max-dev86-qwen4-speculation.json"
+   ]
+  },
+  {
+   "id": "qwen4_files_kld",
+   "title": "Qwen4-35B-A3B builds: KL divergence from UD-Q6_K_XL (M4 Max 48 GiB)",
+   "unit": "mean KL divergence per token, lower is closer to the 6-bit file",
+   "note": "llama-perplexity --kl-divergence, 72 chunks of 512 tokens of text written after the model's release (dev86). Grey: Swift, a fine-tune of Qwen4; its distance from the base model mixes fine-tuning and quantization. Same top token as UD-Q6_K_XL: 93.9 % (UD-Q4_K_XL) to 89.6 % (ISTA IQ3_XXS).",
+   "series": [
+    "mean KL divergence"
+   ],
+   "bars": [
+    {
+     "label": "UD-Q4_K_XL 24.72 GB",
+     "values": [
+      0.030267
+     ]
+    },
+    {
+     "label": "Swift Q4_K_XL 24.72 GB",
+     "values": [
+      0.033225
+     ],
+     "muted": true
+    },
+    {
+     "label": "UD-IQ3_XXS",
+     "values": [
+      0.057323
+     ]
+    },
+    {
+     "label": "ISTA IQ3_S 16.61 GB",
+     "values": [
+      0.074287
+     ]
+    },
+    {
+     "label": "Swift IQ3_S 16.61 GB",
+     "values": [
+      0.076974
+     ],
+     "muted": true
+    },
+    {
+     "label": "ISTA IQ3_XXS 15.54 GB",
+     "values": [
+      0.092866
+     ]
+    }
+   ],
+   "sources": [
+    "benchmarks/m4max-dev86-qwen4-files.json"
+   ]
+  },
+  {
+   "id": "qwen4_speculation",
+   "title": "Qwen4-35B-A3B, MTP draft depth (UD-Q4_K_XL, M4 Max 48 GiB, llama.cpp)",
+   "unit": "tok/s, GPU joules per token in brackets",
+   "note": "qwen4_bench.py: 400 tokens, greedy, thinking off, median of three runs; GPU energy only (IOReport). llama.cpp 3a4d304 on Metal behind redlite serve --qwen4, context 65536, one sweep on 2026-12-18 (dev86). p-min 0.6: drafts below that probability are not proposed. Nothing measured on 24 GiB.",
+   "series": [
+    "code",
+    "prose"
+   ],
+   "bars": [
+    {
+     "label": "no MTP",
+     "values": [
+      75.1,
+      74.9
+     ],
+     "texts": [
+      "75.1 (0.415 J)",
+      "74.9 (0.430 J)"
+     ]
+    },
+    {
+     "label": "depth 1",
+     "values": [
+      96.7,
+      86.3
+     ],
+     "texts": [
+      "96.7 (0.345 J)",
+      "86.3 (0.398 J)"
+     ]
+    },
+    {
+     "label": "depth 2 (default)",
+     "values": [
+      105.9,
+      88.0
+     ],
+     "texts": [
+      "105.9 (0.362 J)",
+      "88.0 (0.437 J)"
+     ]
+    },
+    {
+     "label": "depth 3",
+     "values": [
+      109.3,
+      85.8
+     ],
+     "texts": [
+      "109.3 (0.364 J)",
+      "85.8 (0.465 J)"
+     ]
+    },
+    {
+     "label": "depth 4",
+     "values": [
+      110.3,
+      79.5
+     ],
+     "texts": [
+      "110.3 (0.350 J)",
+      "79.5 (0.489 J)"
+     ]
+    },
+    {
+     "label": "depth 3, p-min 0.6",
+     "values": [
+      104.0,
+      80.6
+     ],
+     "texts": [
+      "104.0 (0.326 J)",
+      "80.6 (0.378 J)"
+     ]
+    },
+    {
+     "label": "depth 4, p-min 0.6",
+     "values": [
+      107.5,
+      78.1
+     ],
+     "texts": [
+      "107.5 (0.307 J)",
+      "78.1 (0.397 J)"
+     ]
+    },
+    {
+     "label": "depth 2 + ngram-mod",
+     "values": [
+      100.8,
+      90.0
+     ],
+     "texts": [
+      "100.8 (0.366 J)",
+      "90.0 (0.400 J)"
+     ]
+    }
+   ],
+   "sources": [
+    "benchmarks/m4max-dev86-qwen4-speculation.json"
+   ]
+  },
+  {
+   "id": "qwen4_xhard",
+   "title": "Qwen4-35B-A3B builds on the xhard agent suite, two runs (M4 Max 48 GiB, llama.cpp)",
+   "unit": "hidden tests passed of 360, tasks passed of 10 in brackets",
+   "note": "Ten tasks graded by hidden tests, thinking high, redlite delegate through pi, 1200 s per task, context 131072, MTP depth 2, llama.cpp 3a4d304 on Metal behind redlite serve --qwen4, 2026-12-19 (dev86). Run 1 used the first loop rule, which stopped three tasks (config_parser at 0 of 75 on UD-Q4_K_XL and on ISTA IQ3_S, refactor_split at 6 of 32 on ISTA IQ3_XXS, a proven false positive); run 2 the back-to-back rule, which stopped none. Swift Q4_K_XL's run 1 lost one task to the 1200 s limit. One run per file per round: a gap of one or two tasks is noise. Swift is a fine-tune of Qwen4. Part 1 sizes in decimal GB; every build but UD-Q4_K_XL borrows its 11.52 GB n-gram table. No time or energy here: the power state changed during the runs. Nothing measured on 24 GiB.",
+   "series": [
+    "run 1",
+    "run 2"
+   ],
+   "bars": [
+    {
+     "label": "UD-Q4_K_XL (24.7 GB)",
+     "values": [
+      285,
+      358
+     ],
+     "texts": [
+      "285 (9/10)",
+      "358 (9/10)"
+     ]
+    },
+    {
+     "label": "ISTA IQ3_S (16.6 GB)",
+     "values": [
+      285,
+      332
+     ],
+     "texts": [
+      "285 (9/10)",
+      "332 (8/10)"
+     ]
+    },
+    {
+     "label": "ISTA IQ3_XXS (15.5 GB)",
+     "values": [
+      332,
+      335
+     ],
+     "texts": [
+      "332 (7/10)",
+      "335 (9/10)"
+     ]
+    },
+    {
+     "label": "Swift IQ3_S (16.6 GB)",
+     "values": [
+      352,
+      358
+     ],
+     "texts": [
+      "352 (7/10)",
+      "358 (9/10)"
+     ]
+    },
+    {
+     "label": "Swift Q4_K_XL (24.7 GB)",
+     "values": [
+      356,
+      358
+     ],
+     "texts": [
+      "356 (8/10)",
+      "358 (8/10)"
+     ]
+    }
+   ],
+   "sources": [
+    "benchmarks/m4max-dev86-qwen4-xhard.json"
+   ]
+  },
+  {
+   "id": "qwen4_xhard_settings",
+   "title": "Qwen4 on the xhard suite, four settings on Swift IQ3_S (M4 Max 48 GiB, llama.cpp)",
+   "unit": "per run of ten tasks: tokens written in thousands, and GPU kJ; tasks passed of 10 in brackets",
+   "note": "One build (Swift IQ3_S, 16.61 GB), redlite delegate through pi, 1200 s per task, context 131072, MTP depth 2, llama.cpp 3a4d304 on Metal behind redlite serve --qwen4, 2026-12-19, all four runs on the 100 W charger (dev86). One run per setting: a gap of one or two tasks is noise. The retry never acted (no task was stopped). xhigh lost worker_pool to the 1200 s limit with its 16 tests passing. Self review: one round, the same model in a second conversation. GPU energy only; not comparable with the qwen4_xhard runs, most of which ran at a lower power level. Nothing measured on 24 GiB.",
+   "series": [
+    "tokens (K)",
+    "GPU kJ"
+   ],
+   "bars": [
+    {
+     "label": "low",
+     "values": [
+      136.7,
+      53.7
+     ],
+     "texts": [
+      "137K (9/10)",
+      "54 kJ"
+     ]
+    },
+    {
+     "label": "high, retries 1",
+     "values": [
+      179.5,
+      64.7
+     ],
+     "texts": [
+      "179K (9/10)",
+      "65 kJ"
+     ]
+    },
+    {
+     "label": "high, self review",
+     "values": [
+      249.9,
+      102.2
+     ],
+     "texts": [
+      "250K (8/10)",
+      "102 kJ"
+     ]
+    },
+    {
+     "label": "xhigh",
+     "values": [
+      307.9,
+      112.5
+     ],
+     "texts": [
+      "308K (7/10)",
+      "112 kJ"
+     ]
+    }
+   ],
+   "sources": [
+    "benchmarks/m4max-dev86-qwen4-xhard-settings.json"
    ]
   }
  ]

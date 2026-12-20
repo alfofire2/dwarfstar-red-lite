@@ -39,6 +39,14 @@ them.
 | dev45b | MTP draft through the trunk's Q5_K head instead of the MTP file's Q8_0 head | draft 1.56 → 1.51 ms, decode +0.3-0.8 % | inside noise; the head is not the draft's bound |
 | dev35 | grouped decode attention, 4 threads per position for the scores | attention 175 vs 165 ms per 64 tokens at ~8400 positions | more threads per row did not add memory parallelism that mattered |
 | dev35 | grouped decode attention with blocks of 256 / 64 / 32 positions | 164 / 146 / 180 ms vs 113 ms with 128 | 256: too few threadgroups (66); 64 and 32: more merge work and shorter loops ([DEV35](REDLITE_DEV35_LONG_DECODE.md)) |
+| dev86 | Qwen4 Metal decode: dev38's concurrent encoders (barrier after every dispatch except the groups {qkvz, ba}, {q, k, v}, {router, shared gate, up, scalar}, {n-gram key, value}), after GPU-routed decode | ISTA IQ3_S, 17408 MiB cache, 1546-token prompt, 200 tokens, battery 80 %, 100 W: 61.19 / 61.10 / 60.94 vs 63.83 / 62.56 / 62.34 tok/s; alternated pairs 61.45 vs 58.89, 62.58 vs 62.08 | the token is one long chain: nearly every dispatch reads the one before it, and the groups hold 2 to 4 small GEMVs ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), stage 3) |
+| dev86 | Qwen4 Metal decode: the hyper-connection read fused (`q4_hc_upmix`: `hc_lo`, the Q8_0 `up` product and `hc_mix` in one dispatch, a SIMD group per hidden position for its 4 rows of `up`), on top of `q4_rows_wide` | same setup, battery 76 to 77 %, 100 W, alternated pairs: 70.75 / 71.31 / 69.81 vs 69.10 / 69.18 / 69.60 tok/s (+2.3 % on the medians), then 70.38 / 70.76 / 69.67 vs 69.27 / 69.10 / 70.63 (+1.6 %); six-pair medians 70.57 vs 69.22 (+1.9 %); profile 1 wall 13.754 vs 13.763 ms | the read's kernels went 1.11 -> 0.61 ms in profile 2, which counts a floor per command buffer; in one command buffer the saved dispatches were not on the critical path ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), stage 3) |
+| dev86 | Qwen4 Metal decode: the BF16 matrices (`attn_k`, `attn_v`, indexer projections, `ssm_beta_alpha`, n-gram key and value, `output_hc_*`) read in place by `q4_rows_wide` instead of their float32 copies, half the bytes, the same sums (bit-identical) | ISTA IQ3_S, 17408 MiB, 1546-token prompt, 200 tokens, battery 80 %, 100 W, six alternated pairs on f343f67: 70.83 / 71.00 / 72.05 / 70.89 / 70.84 / 70.90 vs 70.83 / 70.43 / 70.61 / 70.68 / 71.80 / 71.22 tok/s, medians 70.90 vs 70.76 (+0.2 %); profile 1 wall 13.48 vs 13.75 ms, GPU busy 12.91 vs 13.21 ms | profile 1 saw 0.3 ms less GPU time per token but the runs did not; below the 2 % bar ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), stage 3, attempt 11) |
+| dev86 | Qwen4 Metal decode: `q4_rows_wide` (a threadgroup per row) for every Q8_0 product, the 256- and 512-value rows of `hc_*_up` and `ffn_down_shexp` included | 65.99 vs 65.48 tok/s (alternated, medians of three); Q8_0 2.50 -> 3.03 ms in profile 2 | 8192 groups of 32 threads with one step each are slower than `rl_rows_q8`'s 4 rows per SIMD group; kept for Q8_0 rows of 1024 values or more only (+6.1 %) |
+| dev86 | Qwen4 Metal decode: the hyper-connection read fused again, after the third round (`q4_hc_upmix`: `hc_lo`, the Q8_0 `up` product and `hc_mix` in one dispatch for one token, 160 dispatches fewer per token; switch `RL_QWEN4_HC_FUSE`) | ISTA IQ3_S, 17408 MiB, 1546-token prompt, 200 tokens, battery 77 %, 100 W, three alternated pairs on 89aae56: 71.59 / 71.22 / 71.19 vs 71.38 / 71.74 / 71.29 tok/s, medians 71.22 vs 71.38; profile 1 wall 13.567 vs 13.737 ms (-1.2 %) | profile 2: the read's other kernels 1.13 -> 0.61 ms, but its Q8_0 products 1.39 -> 1.61 ms (the fused product read `up` at 210 GB/s against `rl_rows_q8`'s 231); below the 2 % bar, reverted ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), stage 3, attempt 12) |
+| dev86 | Qwen4 Metal decode: `rl_route` in one SIMD group (`q4_route`: each lane keeps 8 of the 256 router logits in registers, the 8 top-k rounds without threadgroup memory or barriers, the same choice and weights; switch `RL_QWEN4_ROUTE_SG`) | same setup, three alternated pairs: 71.81 / 72.32 / 72.06 vs 70.68 / 70.89 / 71.30 tok/s, medians 72.06 vs 70.89 (+1.65 %); profile 1 wall 13.477 / 13.430 vs 13.638 / 13.585 ms (-1.2 %) | the 40 router dispatches gave back about 0.16 ms per token, below the 2 % bar; reverted ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), stage 3, attempt 13) |
+| dev86 | Qwen4 MTP verify pass with the engine's dev45 two-vector row kernels (`rl_rows2r2_q4k`, `rl_rows2r2_q5k`, `rl_rows2r2_q6k`) for the K-quant products | synthetic `qwen4exp` GGUF, `redlite-qwen4-metal-test`: row 0 of the first pass against a single step, logits 1.49e-05 and residual 1.23e-05 apart; with only one of the three kernels in use 3.5e-06 (Q4_K), 3.7e-06 (Q5_K), 5.9e-06 (Q6_K) | the kernels share the dequantization between the two dots and the compiler sums each dot in another order than in the 1-row kernels `q4m_rows` uses, so a near-tie could change the greedy text; replaced by `q4v_*` kernels that call the 1-row helpers once per vector, bit-identical ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), section 7) |
+| dev86 | Qwen4 MTP verify pass: both rows' expert gate/up in one two-input dispatch (`redmetal_topk_pool_encode_device_hc2`: the pool's two-input gate/up pipeline over 16 experts, then each row's fused `down_hc`; switch `RL_QWEN4_EX_ROWS2`) | ISTA IQ3_S, 18432 MiB, speed prompt, 200 tokens, `--mtp`, battery 78 to 79 %, 100 W, three alternated pairs: 82.51 / 84.09 / 81.94 (median 82.51) vs 82.96 / 80.78 / 80.76 (80.78) tok/s, +2.1 %; profile 1 per pass 19.386 / 19.585 vs 19.911 / 19.463 ms; bit-identical | at the 2 % bar on the medians and within the run-to-run spread in the profile (the first run off was the fastest of all six): the second row's experts are other weights, so one dispatch saves only launch overhead; reverted, patch not kept in the tree ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), section 7) |
 
 - **Decode kernel attempts that did not pay (dev74, M4 Max, CF2, alternated pairs).** dev74 kept six decode
   changes (see [DEV74](REDLITE_DEV74_DECODE_KERNELS.md)); these were measured and reverted:
@@ -348,6 +356,12 @@ them.
   macOS slowed the Mac: 256K-token decode measured 5.0 tok/s instead of 16.0, ingestion 44.9 tok/s instead of 182.
   A decode bench without the prefill disagreed, which led to the cause (`pmset -g batt`, `system_profiler
   SPPowerDataType`). Check the charger's wattage before long runs; the scripts now pause below 30 % battery.
+- **A 48 W charger on the M4 Max (dev86).** The same trap with a stronger charger: during the xhard runs of
+  2026-12-19 the battery fell from 80 % to 7 % by 11:03 while `pmset` said AC power. The per-task decode rates of
+  those runs fall into two levels, about 60 to 79 tok/s at mostly 10 to 17 W of mean GPU power and about 91 to 103
+  tok/s at mostly 23 to 38 W, and every task after the swap to a 100 W charger is at the upper one. No power state
+  was logged per task, so the cause is not proven; the wall time and GPU energy of those runs were not used to
+  compare files (`docs/REDLITE_DEV86_SUBAGENT.md`, section 8). The run script then waited for 45 % battery below 40 %.
 - **llama.cpp's batched path as the oracle (dev65).** To make the long-context comparison faster, the oracle first
   decoded the prefix in batches of 256. It then disagreed with its own token-by-token output already at 1,200 ids
   (KL 0.094, top token different), so it was not a reference. Decoding the prefix token by token with nothing
@@ -423,7 +437,86 @@ them.
   first try. That run was discarded; a single unnamed block now goes to the only solution file, and
   `tests/test_polyglot_eval.py` covers the formats.
 
+- **A loop guard that counts repeated runs of words (dev86): it stopped a run that was working.** `redlite
+  delegate` first stopped a run when any run of 12 words occurred 6 times in the last 20,000 characters of the
+  reasoning. On the M4 Max, xhard r1 with ISTA-DASLab's IQ3_XXS: in `refactor_split` the model drafted the code in
+  its reasoning and wrote the same argument check 8 times in 70,000 characters; the run was stopped at 6 of 32
+  hidden tests. Over the 47 kept reasoning blocks of 4000 characters or more this was the rule's only stop, and
+  blocks of runs that passed reach 4 and 5 repeats. Two `config_parser` stops (0 of 75 each) left no log. The guard
+  now wants 6 copies of one passage back to back: it fires on none of the 47 blocks, and no real loop was recorded
+  to test it on.
+
+- **The Qwen4 Metal prefill read expert slabs that were not resident (dev86): wrong from the second chunk on.** The
+  first real-model run of `scripts/dev/qwen4_metal_check.sh` (M4 Max, ISTA-DASLab IQ3_S, 4096 MiB expert cache)
+  passed token-by-token decode and a prompt in one chunk, and failed with chunks of 16: from the first token of the
+  second chunk the streams differed by 0.1 to 5 relative, 1750 expert-set mismatches over 64 tokens. A 20-token run
+  with no eviction showed it too, with layers 0 to 4 right and layer 5 wrong. The batched expert encoder of
+  `redmetal_topk.m` calls `useResource` on the slabs of a plan only when the plan spans at most three of them;
+  beyond that it counts on the pool's residency set being attached to the queue (macOS 15+). `redmetal_engine.m`
+  attaches it; the Qwen4 backend, with a queue of its own, did not. In a second chunk a layer's plan mixes hits in
+  older slabs with misses loaded into a slab created just then, and that slab, never made resident, was read as
+  zeros. Fixed by the same attachment in `rl_qwen4_metal_open`. The model-free test had chunks of every size and
+  passed, because its fixture (8 experts per layer) never had a plan over more than three slabs; with 64 experts it
+  had such plans and still passed, because every slab had been made resident by an earlier decode encoder. Its new
+  case, a fresh backend with one-token chunks and then one chunk of 24 tokens, failed at layer 5 (2.5e-01) before
+  the fix. Slabs that some earlier command buffer made resident can read correctly without being resident: a test
+  of residency needs a slab first touched by the encoder under test.
+
+- **The routed-expert size as the Qwen4 Metal cache for full residency (dev86): too small.** ISTA-DASLab's IQ3_S
+  has 12.22 GiB of routed experts, but a 13312 MiB cache held 7888 slots and evicted (12935 loads in a 1745-token
+  run on the M4 Max). The file's layers have no slot class that holds 576 slots, so the pool falls back to uniform
+  slots of the largest triplet in the file, 1.69 MiB: that is the MTP block's (`blk.40`, which the Metal decode did
+  not run before stage B of the MTP work), not the trunk's 1.29 MiB.
+  10240 trunk experts then need about 16.9 GiB: 17408 MiB gave 10315 slots and no eviction.
+
+- **The Qwen4 MTP block one past the layer table (dev86, found in review): an out-of-bounds write from a file.** Stage
+  A stored the MTP block at `layers[n_layer]` of a `layers[RL_QWEN4_MAX_LAYERS]` table, and the open check let 64
+  trunk layers plus the block through; the table now has `RL_QWEN4_MAX_LAYERS + 1` entries, and the offline test's
+  64-layer fixture with an MTP block (UBSan: index 64 out of bounds before the fix) opens and steps under `make sanitize`.
+
+- **llama.cpp's own MTP input product on ISTA-DASLab's IQ3_S (dev86): not an exact oracle.** The block's `eh_proj`
+  (Q4_K, 4096 values to 2048, one column per residual stream) runs through llama.cpp's Metal `mul_mv_ext` kernel for
+  4 columns, which is 0.3 to 1 % off float32-exact math (first output values, native against llama.cpp: 0.05282448
+  and -0.10908027 against 0.053316 and -0.110338; the native product matches ggml's own dequantization, and on
+  UD-Q4_K_XL, whose `eh_proj` is Q5_K, the two agree to 1.0e-6). Downstream that was enough for 3 (document) and 2
+  (chat) MTP expert-set mismatches and logits off by up to 0.19. `parity --mtp-eh-ref` starts the native block from
+  llama.cpp's `eh_proj` output: then logits 1.6e-05, every set equal. `qwen4_parity.sh` passes `--mtp-eh-ref` on
+  every file.
+- **The Qwen4 MTP block on the GPU-routed decode needs its experts resident too (dev86).** With GPU routing the
+  routed-expert table covers the MTP block as a 41st layer: 10496 slots on ISTA-DASLab's IQ3_S. 17408 MiB holds
+  10315, so at the cache the trunk needs the backend opens without the block (`metal-parity --mtp` and
+  `--mtp-measure` refuse); 18432 MiB holds 10922. Loading the block's experts on demand would evict trunk experts
+  that the routed decode reads without the LRU knowing.
+- **`q4_hc_lo` and a hyper-connection matrix without write weights (dev86).** The kernel split each token's `lo` row
+  at `rank + hc` entries, but the output head's `down` matrix has `rank` rows only (no write weights). With one token
+  the index never passes `rank`, so every check before the MTP verify pass was blind to it; with two rows the second
+  read the first's tail (row 1 logits 0.13 off on the fixture, residual exact). It now takes the matrix's row count.
+
+- **Prefix reuse alone does not help a Qwen4 conversation (dev86).** Qwen4's template drops the previous turn's
+  thinking from history, so the next prompt does not extend the ids the server holds (prompt plus sampled answer) and
+  `rl_prefix_reuse` falls back to a cold prefill. `redlite-qwen4-server` keeps a mark of the recurrent state after
+  each prompt and rewinds to it. The mark is the last prompt only: in the first `qwen4_server_check.py` order (a
+  branch from turn 1 sent after an unrelated request) the branch reused 0 ids, because the unrelated request had
+  moved the mark. The check now sends the branch right after turn 1 (34 of 65 reused); one mark per conversation is
+  open.
+- **Batched prefill and single steps are not bit-identical in Qwen4's Metal backend (dev86).** The first rewind test
+  compared prefill-to-13 plus a step against stepping one token at a time and failed at the first logit. The two
+  paths sum in different orders. The test now compares the rewind against the same calls without the detour (prefill
+  to the mark, a step, prefill of the rest), which is what the server does.
+- **llama.cpp's renderer goes through nlohmann JSON (dev86).** Rendering Qwen4 tool-call arguments with the Qwen3
+  server's number printer gave different ids from llama.cpp for `1E5` (llama.cpp: `100000.0`), `1e20` (`1e+20`),
+  `0.000012` (`1.2e-05`) and `-0` (`0`). The Qwen4 path prints numbers as nlohmann does; the Qwen3 path is unchanged.
+
 ## Not reached, blocked or not attempted
+
+- **Exact MTP speculation for Qwen4 on Metal (dev86, stage C): reached later the same day, short of llama.cpp.**
+  The first plan was to run the pending token and the draft through the 1-row decode twice per round: two steps for
+  at most two tokens, no gain by construction; and dispatching every decode product a second time right after the
+  first took the step from 13.58 to 18.25 ms (profile 1, 64 tokens, ISTA IQ3_S): the weights do not come back from a
+  cache. The two-row verify pass (67ff04a) gives 80.93 tok/s against 70.27 on the speed prompt and 73.41 against 70.03
+  on prose (ISTA IQ3_S, M4 Max), where llama.cpp's depth 2 reaches 105.2 and 86.4: a pass costs 1.46 decode steps,
+  6.1 ms more for the second row (eight other experts per layer 2.7 ms, the DeltaNet recurrence 1.3, the attention
+  0.7), and there is no depth 2 yet ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), section 7).
 
 - **GitHub CI green (dev28): not reached, then removed (2026-10-03).** GitHub refused to start hosted jobs on
   this account ("recent account payments have failed or your spending limit needs to be increased"). The
@@ -483,3 +576,76 @@ them.
   than CG2 needs at 128K (36,209 MiB), so a computed limit would only have lowered it. What stops 128K is the 70 %
   rule, and it stays: in dev36 IQ3_M with every expert resident (footprint 35.2 GiB) ran out of GPU memory on its
   third run, below macOS's limit. At 128K the planner uses the 4 GiB cache.
+- **Aider's polyglot benchmark as a measure of Qwen4-35B-A3B (dev86): stopped.** Through llama.cpp on the M4 Max,
+  UD-Q4_K_XL passed 31.5 % in two tries with thinking off (greedy), where CG2 passes 59.8 %; with thinking, 43 % of
+  the first 14 Python exercises (CG2 71 % on the same) at 19.5K tokens per exercise. The failures are working code
+  in a format the hidden tests do not accept (a list of lines where the test wants verses, another exception type):
+  the exercise text does not state it and Qwen3-Coder-Next knows these exercises. With an agent that can run the
+  tests the same file passed 12 of 12 hard tasks in 40 % of CG2's time.
+- **Qwen4 UD-Q6_K_XL with the MTP head at a 262K context on 48 GiB (dev86).** llama.cpp ran out of GPU memory at
+  load (`kIOGPUCommandBufferCallbackErrorOutOfMemory`) and then answered every request with an error. It fits at
+  131K with MTP, or at 262K without it (a 251K prompt: decode 50 tok/s, against 88 for UD-Q4_K_XL with MTP).
+  `redlite serve --qwen4` turns MTP off in that case. llama-server's default of four slots multiplies the KV cache
+  and failed the same way; the launcher passes `--parallel 1`.
+- **The agent suites as a ranking of Qwen4 files (dev86).** UD-Q4_K_XL passed 12 of 12 hard and 8 of 8 repo tasks,
+  UD-IQ3_XXS 11 of 12 and 8 of 8: the suites written for the 2-bit Qwen3-Coder-Next are saturated and cannot show
+  what a bit of precision is worth. A harder suite of long tasks is needed first.
+- **Comparing the Qwen4 CPU reference with llama.cpp token after token without the router choices (dev86): a trap.**
+  Nine tokens matched to 5e-6, then a 48-token run failed from token 16 on (logits off by up to 1.5, one argmax of
+  48 different). No formula was wrong: layer 10's router gives experts 165 and 12 the same probability to seven
+  digits (0.0077730), llama.cpp's float32 picks one and the double reference the other, and the different expert
+  then enters every later token through the attention cache and the DeltaNet state. The oracle tool now writes
+  every layer's top-k (`--router-out`) and `redlite-qwen4 parity --router-ref` follows llama.cpp on a near-tie
+  (within 1e-4 relative of the eighth probability), counts it, and fails on any other difference: 48 tokens then
+  match to 8.8e-6. Free-running greedy text from a prompt that crosses a near-tie differs for the same reason
+  (after 6 tokens from that document prompt); the greedy checks use prompts without one.
+- **A near-tie tolerance of 1e-4 relative to the boundary score for Qwen4's block selection (dev86): too strict.**
+  Past 2048 positions the attention keeps the 512 best-scored blocks. Against llama.cpp, 13 of 1490 selections
+  differed, each by blocks next to the boundary; with the tolerance taken on the boundary score, 6 of them counted
+  as mismatches (gaps up to 5.1e-4). The scores there are dense and the two implementations' inputs differ by up
+  to 4e-5 after 2000 float32 steps. Measured against the best block's score the gaps are 6.6e-6 to 1.1e-4; the
+  tool now uses 5e-4 of the best score, a threshold chosen after the measurement.
+- **The hard agent suite as a ranking of reasoning efforts or Qwen4 files (dev86): saturated.** On the M4 Max through
+  llama.cpp (UD-Q4_K_XL, pi alone, one run each) the six tasks passed 6 of 6 at every effort, off, low, high and
+  xhigh; only time and tokens moved (167 s at low, 522 s at xhigh). In the quick pass of four more builds three
+  passed 6 of 6 and Swift Q4_K_XL 5 of 6. In the speculation sweep one task (`two_bugs`) wandered to the time limit
+  in 2 of 8 runs at thinking low, so one run per setting moves the result by a task, which is the whole difference
+  being looked for. The xhard suite (ten longer tasks with hidden tests and partial credit) was written for this.
+- **llama.cpp's n-gram lookup beside the MTP head for Qwen4 (dev86): no gain.** UD-Q4_K_XL, M4 Max, context 65536,
+  depth 2 with `ngram-mod` on top against depth 2 alone (`qwen4_bench.py`, median of 3): code 100.8 against
+  105.9 tok/s, prose 90.0 against 88.0 tok/s, GPU 0.366 against 0.362 J/token on code; 254 of 469 drafts accepted
+  on code against 245 of 308. In the hard suite (one run) decode was 101.2 against 99.8 tok/s with 67 % of the
+  drafts accepted against 85 %. Not kept.
+- **Deeper MTP drafts for Qwen4 (dev86): faster on code, slower on prose.** Same setup. Depth 3 and 4 decode code at
+  109.3 and 110.3 tok/s against 105.9 at depth 2, but prose at 85.8 and 79.5 against 88.0, and prose costs 0.465
+  and 0.489 GPU J/token against 0.437 (drafts accepted on prose: 238 of 482 and 244 of 618). An agent mixes both;
+  the launcher keeps depth 2. A probability floor of 0.6 on the drafts lowers the energy (depth 4: 0.307 J/token on
+  code, 0.397 on prose) at 2 to 6 % of speed against the same depth without the floor; it is not a default.
+- **Thinking off as the fast setting for the Qwen4 worker (dev86).** In the hard suite (UD-Q4_K_XL, pi alone, one
+  run each) thinking off took 244 s against 167 s at low: more turns, 86,810 prompt tokens evaluated against 40,441,
+  and 4 tool errors against 1. In that run, turning the reasoning off did not save time.
+- **llama.cpp's CPU backend as the parity oracle for Qwen4 (dev86): a trap.** `REDLITE_REF_NGL=0
+  scripts/dev/qwen4_parity.sh` on ISTA-DASLab's IQ3_S "failed": 48 tokens, 228 expert-set mismatches, worst layer
+  6.7e-2, logits 0.58. Nothing in the reference was wrong: (1) the error is already there at layer 0 of token 0,
+  with an identical embedding; (2) `scripts/dev/dequant_check.sh` on that file finds the IQ4_XS, IQ2_XXS, IQ1_M,
+  IQ2_XS, IQ2_S, IQ3_S, BF16, Q8_0 and Q6_K rows bit-identical to ggml; (3) UD-IQ3_XXS, which matches the Metal
+  oracle to 4.0e-5, fails the same way against the CPU oracle (4 tokens, worst layer 3.1e-2, 28 expert-set
+  mismatches). ggml's CPU matrix product with quantized weights quantizes the activations too (Q8_K or Q8_0), where
+  Metal dequantizes the weights and multiplies in float. The parity oracle must run on Metal.
+- **A text older than the model for Qwen4's KL divergence (dev86).** The first text tried for
+  `llama-perplexity --kl-divergence`, older files of this repository, was partly memorized (perplexity 1.14 on the
+  first file). The measurement uses dev86 files written after the model's release instead (reference perplexity
+  3.8681 +/- 0.068 with UD-Q6_K_XL).
+- **The native Qwen4 server at llama.cpp's speed on agent prompts (dev86).** Through pi on two hard-suite tasks
+  (ISTA IQ3_S, M4 Max, 2026-12-20) the native server decoded 29.7 tok/s over the run and prefilled 264 tok/s, with
+  prompts of 12K to 25K tokens; llama.cpp ran the same suite at 99.8 tok/s with drafts (UD-Q4_K_XL). Past 2048
+  positions the native decode chooses the attention blocks on the CPU (2.7 ms of 31 ms per token at 20K) and waits
+  on 11 command buffers per token, and the MTP verify pass does not apply there. `redlite serve --qwen4` stays on
+  llama.cpp by default. Stage 6 (PLAN, section 9) brought the same smoke to 71.0 tok/s decode and 510 tok/s
+  prefill, and the hard suite to 5 of 6 in 287 s; llama.cpp's 100 tok/s decode and its prompt speed are still not
+  reached.
+- **Same ids as the previous binary past 2048 positions (dev86, stage 6): a trap, not a regression.** The GPU block
+  choice keeps the reference's set but writes the kept positions in block order, where the CPU choice wrote them in
+  score order. The attention's sums then run in another order, and on the 6K and 20K prompts the greedy text of
+  8390d65 leaves 524434e's at generated token 62 and 117 (M4 Max, ISTA IQ3_S). Both match the CPU reference within
+  the parity bounds (every set equal); compare a change past 2048 with its switch off, not with an older binary.

@@ -21,12 +21,12 @@ FLAGS=(-O1 -g -std=c11 -D_FILE_OFFSET_BITS=64 -D_POSIX_C_SOURCE=200809L
 
 build() {
   local name="$1"; shift
-  "${CC_CMD[@]}" "${FLAGS[@]}" "$@" -lm -o "$OUT/$name"
+  "${CC_CMD[@]}" "${FLAGS[@]}" "$@" -lm -lpthread -o "$OUT/$name"
 }
 
 NATIVE_MAIN=("$N/redlite_native_main.c" "$N/redlite_native_gguf.c" "$N/redlite_native_cache.c"
   "$N/redlite_native_model.c" "$N/redlite_native_tables.c" "$N/redlite_native_reference.c" "$N/redlite_native_iq3.c"
-  "$N/redlite_native_router.c")
+  "$N/redlite_native_iq2_xxs.c" "$N/redlite_native_router.c")
 if [[ "$(uname -s)" == "Darwin" ]]; then
   # the macOS redlite-native also carries the Metal top-k path (as in build_native.sh)
   "${CC_CMD[@]}" "${FLAGS[@]}" -Wno-gnu-conditional-omitted-operand -Wno-nullability-extension \
@@ -47,11 +47,23 @@ build redlite-shared-exec-offline-test \
 build redlite-engine-offline-test \
   "$N/redlite_native_engine_offline_test.c" "$N/redlite_native_gguf_dir.c" \
   "$N/redlite_native_quant_cpu.c" "$N/redlite_native_iq3.c" "$N/redlite_native_shared_exec.c" \
-  "$N/redlite_native_iq2_xxs.c" "$N/redlite_native_sampler.c"
+  "$N/redlite_native_iq2_xxs.c" "$N/redlite_native_tables.c" "$N/redlite_native_sampler.c"
 build redlite-server-fake \
   "$N/redlite_native_server.c" "$N/redlite_native_server_fake.c" -pthread
 build redlite-sampler-dist \
   "$N/redlite_native_sampler_dist_cli.c" "$N/redlite_native_sampler.c"
+QWEN4=("$N/redlite_native_qwen4.c" "$N/redlite_native_tokenizer.c" "$N/redlite_native_gguf_dir.c" "$N/redlite_native_quant_cpu.c" "$N/redlite_native_iq3.c"
+  "$N/redlite_native_shared_exec.c" "$N/redlite_native_iq2_xxs.c" "$N/redlite_native_tables.c")
+build redlite-qwen4 "$N/redlite_native_qwen4_cli.c" "$N/redlite_native_qwen4_fixture.c" "$N/redlite_native_server.c" "${QWEN4[@]}" -pthread   # dev86
+build redlite-qwen4-offline-test "$N/redlite_native_qwen4_offline_test.c" "$N/redlite_native_qwen4_fixture.c" "${QWEN4[@]}" -pthread
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  # dev86 stage 3b: the Qwen4 Metal backend's model-free parity test (host code under the sanitizers)
+  # shellcheck source=scripts/qwen4_metal_sources.sh
+  source "$ROOT/scripts/qwen4_metal_sources.sh"
+  "${CC_CMD[@]}" "${FLAGS[@]}" -Wno-gnu-conditional-omitted-operand -Wno-nullability-extension -fobjc-arc -DRL_QWEN4_METAL=1 \
+    "$N/redlite_native_qwen4_metal_test.c" "$N/redlite_native_qwen4_fixture.c" "${QWEN4_METAL_SOURCES[@]}" \
+    "${QWEN4_METAL_LIBS[@]}" -o "$OUT/redlite-qwen4-metal-test"
+fi
 build redlite-gguf-fuzz \
   "$N/redlite_native_gguf_fuzz.c" "$N/redlite_native_gguf.c" "$N/redlite_native_gguf_dir.c"
 if [[ "$(uname -s)" == "Darwin" ]]; then
@@ -77,6 +89,9 @@ if [[ "$(uname -s)" == "Darwin" ]]; then ASAN_OPTIONS="${ASAN_OPTIONS/detect_lea
 "$OUT/redlite-router-offline-test"
 "$OUT/redlite-shared-exec-offline-test"
 "$OUT/redlite-engine-offline-test"
+"$OUT/redlite-qwen4" selftest
+"$OUT/redlite-qwen4-offline-test"
+if [[ "$(uname -s)" == "Darwin" ]]; then "$OUT/redlite-qwen4-metal-test"; fi
 "$OUT/redlite-gguf-fuzz" --iterations "${REDLITE_FUZZ_ITERATIONS:-2000}"
 "$OUT/redlite-server-fake" --selftest
 if [[ "$(uname -s)" == "Darwin" ]]; then "$OUT/redlite-engine" kernel-selftest; fi

@@ -1,0 +1,1296 @@
+{
+ "id": "dev86-qwen4-xhard",
+ "machine": "Apple M4 Max 48 GiB",
+ "os": "macOS 27.0.1",
+ "engine": "llama.cpp 3a4d304, Metal, behind redlite serve --qwen4",
+ "model": "Qwen4-35B-A3B",
+ "source": "docs/REDLITE_DEV86_SUBAGENT.md, section 8",
+ "date": "2026-12-19",
+ "settings": "xhard suite (10 tasks, 360 hidden tests), thinking high, driver delegate (redlite delegate through pi, loop guard and 600 s tool-call timeout on, retries 0), 1200 s per task, context 131072, MTP depth 2, sampling at temperature 1.0, one run per file per round",
+ "command": ".deps/weekend/xhard.sh NAME PART1 high delegate RUN: python3 scripts/dev/agent_eval.py --qwen4 --suite xhard --thinking high --driver delegate --port 8091 --context 131072 --timeout 1200 --energy .deps/redmetal/redlite-energy --server-log server.log --json xhard_NAME_high_delegate_rRUN.json",
+ "report": "python3 scripts/dev/xhard_report.py xhard_*_high_delegate_r1.json xhard_*_high_delegate_r2.json",
+ "table": "every build except UD-Q4_K_XL borrows unsloth's UD-Q4_K_XL part 2 (11.52 GB, IQ4_NL) as --ple",
+ "energy": "GPU rail only (IOReport via .deps/redmetal/redlite-energy); the CPU counters do not move without root on macOS 27",
+ "derived": "decode_tok_s = completion tokens over llama-server's completion seconds summed over the run's tasks; gpu_w_mean = GPU joules over wall seconds",
+ "limits": [
+  "r1 and r2 are not two samples of one setup: r1 ran with the first loop rule, which stopped three tasks (config_parser on UD-Q4_K_XL and on ISTA-IQ3_S at 0 of 75, refactor_split on ISTA-IQ3_XXS at 6 of 32); r2 ran with the back-to-back rule, which stopped nothing. The ISTA-IQ3_XXS stop is a proven false positive; the two config_parser stops kept no event log.",
+  "One run per file per round, sampling at temperature 1.0: a difference of one or two tasks between files is noise; the record ranks nothing.",
+  "Power was not controlled. Until 11:03 the Mac ran on a 48 W charger with the battery falling from 80 % to 7 % (pmset said AC power, powermode 2). Per-task decode rates fall into two levels with few tasks between: about 60 to 79 tok/s at mostly 10 to 17 W of mean GPU power, and about 91 to 103 tok/s at mostly 23 to 38 W. Every task after the charger swap is at the upper level, UD-Q4_K_XL r1 (the first run) entirely, most tasks of the other runs before 11:03 at the lower one. No per-task power state was logged, so the cause is not measured, but wall time, decode speed and GPU energy do not compare files.",
+  "In UD-Q4_K_XL r1 the worker had no tool-call timeout yet (added at 03:24, before ISTA-IQ3_S r1); no task in any run was stopped by it.",
+  "SWIFT-Q4_K_XL r1 interp reached the 1200 s task limit (78 of 79 hidden tests)."
+ ],
+ "builds": {
+  "UD-Q4_K_XL": {
+   "build": "unsloth UD-Q4_K_XL, its own n-gram table",
+   "part1_gb": 24.72,
+   "runs": {
+    "r1": {
+     "time": "02:48:21 to 03:25:34",
+     "power": "48 W charger, battery draining",
+     "loop_rule": "first (any 12-word run seen 6 times)",
+     "passed": 9,
+     "of": 10,
+     "hidden_passed": 285,
+     "hidden_total": 360,
+     "wall_s": 2186.7,
+     "completion_tokens": 176846,
+     "thinking_chars": 250334,
+     "gpu_j": 64116.1,
+     "decode_tok_s": 93.6,
+     "gpu_w_mean": 29.3,
+     "drafts_accepted": 105595,
+     "drafts": 142312,
+     "turns": 152,
+     "tool_calls": 189,
+     "tool_errors": 26,
+     "stops": {
+      "config_parser": "loop"
+     },
+     "tasks": {
+      "interp": {
+       "score": [
+        79,
+        79
+       ],
+       "pass": true,
+       "wall_s": 440.2,
+       "completion_tokens": 39019,
+       "gpu_j": 15760.0
+      },
+      "refactor_split": {
+       "score": [
+        32,
+        32
+       ],
+       "pass": true,
+       "wall_s": 544.7,
+       "completion_tokens": 48787,
+       "gpu_j": 16862.2
+      },
+      "stale_report": {
+       "score": [
+        18,
+        18
+       ],
+       "pass": true,
+       "wall_s": 86.9,
+       "completion_tokens": 7270,
+       "gpu_j": 2476.1
+      },
+      "c_port": {
+       "score": [
+        36,
+        36
+       ],
+       "pass": true,
+       "wall_s": 219.5,
+       "completion_tokens": 16578,
+       "gpu_j": 6026.1
+      },
+      "worker_pool": {
+       "score": [
+        16,
+        16
+       ],
+       "pass": true,
+       "wall_s": 212.8,
+       "completion_tokens": 8019,
+       "gpu_j": 3173.8
+      },
+      "db_migrate": {
+       "score": [
+        29,
+        29
+       ],
+       "pass": true,
+       "wall_s": 115.2,
+       "completion_tokens": 10638,
+       "gpu_j": 4364.0
+      },
+      "cli_report": {
+       "score": [
+        30,
+        30
+       ],
+       "pass": true,
+       "wall_s": 99.1,
+       "completion_tokens": 7966,
+       "gpu_j": 2609.3
+      },
+      "fast_timeline": {
+       "score": [
+        23,
+        23
+       ],
+       "pass": true,
+       "wall_s": 137.8,
+       "completion_tokens": 10903,
+       "gpu_j": 3730.7
+      },
+      "config_parser": {
+       "score": [
+        0,
+        75
+       ],
+       "pass": false,
+       "wall_s": 197.6,
+       "completion_tokens": 16245,
+       "gpu_j": 5558.9,
+       "stopped": "loop"
+      },
+      "house_rules": {
+       "score": [
+        22,
+        22
+       ],
+       "pass": true,
+       "wall_s": 132.9,
+       "completion_tokens": 11421,
+       "gpu_j": 3555.0
+      }
+     }
+    },
+    "r2": {
+     "time": "08:30:55 to 09:42:00",
+     "power": "48 W charger, battery draining",
+     "loop_rule": "back-to-back (6 near-copies of one passage in a row, commit 2c14941)",
+     "passed": 9,
+     "of": 10,
+     "hidden_passed": 358,
+     "hidden_total": 360,
+     "wall_s": 4231.0,
+     "completion_tokens": 244406,
+     "thinking_chars": 423436,
+     "gpu_j": 52961.3,
+     "decode_tok_s": 69.0,
+     "gpu_w_mean": 12.5,
+     "drafts_accepted": 146969,
+     "drafts": 194618,
+     "turns": 198,
+     "tool_calls": 211,
+     "tool_errors": 44,
+     "stops": {},
+     "tasks": {
+      "interp": {
+       "score": [
+        79,
+        79
+       ],
+       "pass": true,
+       "wall_s": 794.8,
+       "completion_tokens": 46933,
+       "gpu_j": 9413.0
+      },
+      "refactor_split": {
+       "score": [
+        32,
+        32
+       ],
+       "pass": true,
+       "wall_s": 768.7,
+       "completion_tokens": 49578,
+       "gpu_j": 8845.3
+      },
+      "stale_report": {
+       "score": [
+        18,
+        18
+       ],
+       "pass": true,
+       "wall_s": 76.1,
+       "completion_tokens": 3897,
+       "gpu_j": 912.8
+      },
+      "c_port": {
+       "score": [
+        36,
+        36
+       ],
+       "pass": true,
+       "wall_s": 380.6,
+       "completion_tokens": 19650,
+       "gpu_j": 4392.7
+      },
+      "worker_pool": {
+       "score": [
+        16,
+        16
+       ],
+       "pass": true,
+       "wall_s": 422.2,
+       "completion_tokens": 8071,
+       "gpu_j": 1922.6
+      },
+      "db_migrate": {
+       "score": [
+        29,
+        29
+       ],
+       "pass": true,
+       "wall_s": 104.0,
+       "completion_tokens": 9322,
+       "gpu_j": 3846.7
+      },
+      "cli_report": {
+       "score": [
+        30,
+        30
+       ],
+       "pass": true,
+       "wall_s": 99.0,
+       "completion_tokens": 7997,
+       "gpu_j": 3076.3
+      },
+      "fast_timeline": {
+       "score": [
+        23,
+        23
+       ],
+       "pass": true,
+       "wall_s": 444.2,
+       "completion_tokens": 26410,
+       "gpu_j": 7359.9
+      },
+      "config_parser": {
+       "score": [
+        75,
+        75
+       ],
+       "pass": true,
+       "wall_s": 972.7,
+       "completion_tokens": 62009,
+       "gpu_j": 11249.7
+      },
+      "house_rules": {
+       "score": [
+        20,
+        22
+       ],
+       "pass": false,
+       "wall_s": 168.7,
+       "completion_tokens": 10539,
+       "gpu_j": 1942.3
+      }
+     }
+    }
+   }
+  },
+  "ISTA-IQ3_S": {
+   "build": "ISTA-DASLab GSQ-RCO IQ3_S, unsloth's n-gram table as --ple",
+   "part1_gb": 16.61,
+   "runs": {
+    "r1": {
+     "time": "03:25:34 to 04:38:18",
+     "power": "48 W charger, battery draining",
+     "loop_rule": "first (any 12-word run seen 6 times)",
+     "passed": 9,
+     "of": 10,
+     "hidden_passed": 285,
+     "hidden_total": 360,
+     "wall_s": 4337.3,
+     "completion_tokens": 248466,
+     "thinking_chars": 418919,
+     "gpu_j": 59353.7,
+     "decode_tok_s": 72.1,
+     "gpu_w_mean": 13.7,
+     "drafts_accepted": 146883,
+     "drafts": 202882,
+     "turns": 209,
+     "tool_calls": 227,
+     "tool_errors": 45,
+     "stops": {
+      "config_parser": "loop"
+     },
+     "tasks": {
+      "interp": {
+       "score": [
+        79,
+        79
+       ],
+       "pass": true,
+       "wall_s": 824.7,
+       "completion_tokens": 54430,
+       "gpu_j": 14206.8
+      },
+      "refactor_split": {
+       "score": [
+        32,
+        32
+       ],
+       "pass": true,
+       "wall_s": 1097.2,
+       "completion_tokens": 72028,
+       "gpu_j": 13042.3
+      },
+      "stale_report": {
+       "score": [
+        18,
+        18
+       ],
+       "pass": true,
+       "wall_s": 130.1,
+       "completion_tokens": 7734,
+       "gpu_j": 1588.2
+      },
+      "c_port": {
+       "score": [
+        36,
+        36
+       ],
+       "pass": true,
+       "wall_s": 390.3,
+       "completion_tokens": 19910,
+       "gpu_j": 4608.3
+      },
+      "worker_pool": {
+       "score": [
+        16,
+        16
+       ],
+       "pass": true,
+       "wall_s": 758.7,
+       "completion_tokens": 13339,
+       "gpu_j": 2957.0
+      },
+      "db_migrate": {
+       "score": [
+        29,
+        29
+       ],
+       "pass": true,
+       "wall_s": 255.5,
+       "completion_tokens": 23316,
+       "gpu_j": 7772.1
+      },
+      "cli_report": {
+       "score": [
+        30,
+        30
+       ],
+       "pass": true,
+       "wall_s": 115.8,
+       "completion_tokens": 9589,
+       "gpu_j": 3607.0
+      },
+      "fast_timeline": {
+       "score": [
+        23,
+        23
+       ],
+       "pass": true,
+       "wall_s": 273.7,
+       "completion_tokens": 17151,
+       "gpu_j": 5326.6
+      },
+      "config_parser": {
+       "score": [
+        0,
+        75
+       ],
+       "pass": false,
+       "wall_s": 321.4,
+       "completion_tokens": 20168,
+       "gpu_j": 4118.3,
+       "stopped": "loop"
+      },
+      "house_rules": {
+       "score": [
+        22,
+        22
+       ],
+       "pass": true,
+       "wall_s": 169.9,
+       "completion_tokens": 10801,
+       "gpu_j": 2127.1
+      }
+     }
+    },
+    "r2": {
+     "time": "07:25:33 to 08:30:55",
+     "power": "48 W charger, battery draining",
+     "loop_rule": "back-to-back (6 near-copies of one passage in a row, commit 2c14941)",
+     "passed": 8,
+     "of": 10,
+     "hidden_passed": 332,
+     "hidden_total": 360,
+     "wall_s": 3896.2,
+     "completion_tokens": 221238,
+     "thinking_chars": 442541,
+     "gpu_j": 55821.7,
+     "decode_tok_s": 76.1,
+     "gpu_w_mean": 14.3,
+     "drafts_accepted": 131440,
+     "drafts": 179342,
+     "turns": 199,
+     "tool_calls": 233,
+     "tool_errors": 41,
+     "stops": {},
+     "tasks": {
+      "interp": {
+       "score": [
+        79,
+        79
+       ],
+       "pass": true,
+       "wall_s": 664.5,
+       "completion_tokens": 43876,
+       "gpu_j": 10417.5
+      },
+      "refactor_split": {
+       "score": [
+        29,
+        32
+       ],
+       "pass": false,
+       "wall_s": 731.0,
+       "completion_tokens": 49924,
+       "gpu_j": 9886.5
+      },
+      "stale_report": {
+       "score": [
+        18,
+        18
+       ],
+       "pass": true,
+       "wall_s": 156.4,
+       "completion_tokens": 10419,
+       "gpu_j": 1995.5
+      },
+      "c_port": {
+       "score": [
+        36,
+        36
+       ],
+       "pass": true,
+       "wall_s": 568.6,
+       "completion_tokens": 29965,
+       "gpu_j": 6892.3
+      },
+      "worker_pool": {
+       "score": [
+        16,
+        16
+       ],
+       "pass": true,
+       "wall_s": 796.7,
+       "completion_tokens": 10504,
+       "gpu_j": 2969.2
+      },
+      "db_migrate": {
+       "score": [
+        4,
+        29
+       ],
+       "pass": false,
+       "wall_s": 112.1,
+       "completion_tokens": 10496,
+       "gpu_j": 4280.7
+      },
+      "cli_report": {
+       "score": [
+        30,
+        30
+       ],
+       "pass": true,
+       "wall_s": 61.9,
+       "completion_tokens": 5220,
+       "gpu_j": 2233.4
+      },
+      "fast_timeline": {
+       "score": [
+        23,
+        23
+       ],
+       "pass": true,
+       "wall_s": 104.1,
+       "completion_tokens": 8892,
+       "gpu_j": 3441.4
+      },
+      "config_parser": {
+       "score": [
+        75,
+        75
+       ],
+       "pass": true,
+       "wall_s": 487.0,
+       "completion_tokens": 38251,
+       "gpu_j": 11025.8
+      },
+      "house_rules": {
+       "score": [
+        22,
+        22
+       ],
+       "pass": true,
+       "wall_s": 213.9,
+       "completion_tokens": 13691,
+       "gpu_j": 2679.4
+      }
+     }
+    }
+   }
+  },
+  "ISTA-IQ3_XXS": {
+   "build": "ISTA-DASLab GSQ-RCO IQ3_XXS, unsloth's n-gram table as --ple",
+   "part1_gb": 15.54,
+   "runs": {
+    "r1": {
+     "time": "06:26:08 to 07:19:50",
+     "power": "48 W charger, battery draining",
+     "loop_rule": "first (any 12-word run seen 6 times)",
+     "passed": 7,
+     "of": 10,
+     "hidden_passed": 332,
+     "hidden_total": 360,
+     "wall_s": 3195.7,
+     "completion_tokens": 210460,
+     "thinking_chars": 325542,
+     "gpu_j": 42914.0,
+     "decode_tok_s": 72.9,
+     "gpu_w_mean": 13.4,
+     "drafts_accepted": 126057,
+     "drafts": 168604,
+     "turns": 160,
+     "tool_calls": 180,
+     "tool_errors": 33,
+     "stops": {
+      "refactor_split": "loop"
+     },
+     "tasks": {
+      "interp": {
+       "score": [
+        78,
+        79
+       ],
+       "pass": false,
+       "wall_s": 815.6,
+       "completion_tokens": 59446,
+       "gpu_j": 12549.5
+      },
+      "refactor_split": {
+       "score": [
+        6,
+        32
+       ],
+       "pass": false,
+       "wall_s": 272.8,
+       "completion_tokens": 19619,
+       "gpu_j": 3821.3,
+       "stopped": "loop"
+      },
+      "stale_report": {
+       "score": [
+        18,
+        18
+       ],
+       "pass": true,
+       "wall_s": 66.6,
+       "completion_tokens": 3840,
+       "gpu_j": 947.2
+      },
+      "c_port": {
+       "score": [
+        36,
+        36
+       ],
+       "pass": true,
+       "wall_s": 269.5,
+       "completion_tokens": 16613,
+       "gpu_j": 3502.7
+      },
+      "worker_pool": {
+       "score": [
+        16,
+        16
+       ],
+       "pass": true,
+       "wall_s": 154.2,
+       "completion_tokens": 8145,
+       "gpu_j": 1914.5
+      },
+      "db_migrate": {
+       "score": [
+        29,
+        29
+       ],
+       "pass": true,
+       "wall_s": 227.7,
+       "completion_tokens": 15481,
+       "gpu_j": 3074.9
+      },
+      "cli_report": {
+       "score": [
+        30,
+        30
+       ],
+       "pass": true,
+       "wall_s": 132.2,
+       "completion_tokens": 8058,
+       "gpu_j": 1651.5
+      },
+      "fast_timeline": {
+       "score": [
+        23,
+        23
+       ],
+       "pass": true,
+       "wall_s": 259.6,
+       "completion_tokens": 15191,
+       "gpu_j": 3154.8
+      },
+      "config_parser": {
+       "score": [
+        74,
+        75
+       ],
+       "pass": false,
+       "wall_s": 826.5,
+       "completion_tokens": 52857,
+       "gpu_j": 10180.3
+      },
+      "house_rules": {
+       "score": [
+        22,
+        22
+       ],
+       "pass": true,
+       "wall_s": 171.0,
+       "completion_tokens": 11210,
+       "gpu_j": 2117.3
+      }
+     }
+    },
+    "r2": {
+     "time": "11:51:51 to 12:30:04",
+     "power": "100 W charger, started after an 11 minute wait for the battery (30 % to 45 %)",
+     "loop_rule": "back-to-back (6 near-copies of one passage in a row, commit 2c14941)",
+     "passed": 9,
+     "of": 10,
+     "hidden_passed": 335,
+     "hidden_total": 360,
+     "wall_s": 2266.4,
+     "completion_tokens": 205451,
+     "thinking_chars": 397929,
+     "gpu_j": 79080.0,
+     "decode_tok_s": 98.6,
+     "gpu_w_mean": 34.9,
+     "drafts_accepted": 122069,
+     "drafts": 166530,
+     "turns": 177,
+     "tool_calls": 193,
+     "tool_errors": 46,
+     "stops": {},
+     "tasks": {
+      "interp": {
+       "score": [
+        79,
+        79
+       ],
+       "pass": true,
+       "wall_s": 430.8,
+       "completion_tokens": 38989,
+       "gpu_j": 15268.1
+      },
+      "refactor_split": {
+       "score": [
+        32,
+        32
+       ],
+       "pass": true,
+       "wall_s": 458.1,
+       "completion_tokens": 42758,
+       "gpu_j": 16352.9
+      },
+      "stale_report": {
+       "score": [
+        18,
+        18
+       ],
+       "pass": true,
+       "wall_s": 74.9,
+       "completion_tokens": 6772,
+       "gpu_j": 2851.9
+      },
+      "c_port": {
+       "score": [
+        36,
+        36
+       ],
+       "pass": true,
+       "wall_s": 157.4,
+       "completion_tokens": 14190,
+       "gpu_j": 5288.8
+      },
+      "worker_pool": {
+       "score": [
+        16,
+        16
+       ],
+       "pass": true,
+       "wall_s": 91.7,
+       "completion_tokens": 7516,
+       "gpu_j": 2921.9
+      },
+      "db_migrate": {
+       "score": [
+        4,
+        29
+       ],
+       "pass": false,
+       "wall_s": 120.6,
+       "completion_tokens": 10574,
+       "gpu_j": 4452.8
+      },
+      "cli_report": {
+       "score": [
+        30,
+        30
+       ],
+       "pass": true,
+       "wall_s": 69.3,
+       "completion_tokens": 5842,
+       "gpu_j": 2528.5
+      },
+      "fast_timeline": {
+       "score": [
+        23,
+        23
+       ],
+       "pass": true,
+       "wall_s": 166.9,
+       "completion_tokens": 15206,
+       "gpu_j": 5912.3
+      },
+      "config_parser": {
+       "score": [
+        75,
+        75
+       ],
+       "pass": true,
+       "wall_s": 511.7,
+       "completion_tokens": 46685,
+       "gpu_j": 17367.8
+      },
+      "house_rules": {
+       "score": [
+        22,
+        22
+       ],
+       "pass": true,
+       "wall_s": 185.0,
+       "completion_tokens": 16919,
+       "gpu_j": 6135.0
+      }
+     }
+    }
+   }
+  },
+  "SWIFT-ISTA-IQ3_S": {
+   "build": "Swift (a fine-tune of Qwen4 trained to think less) on ISTA-DASLab's IQ3_S allocation, unsloth's n-gram table as --ple",
+   "part1_gb": 16.61,
+   "runs": {
+    "r1": {
+     "time": "05:33:44 to 06:26:08",
+     "power": "48 W charger, battery draining",
+     "loop_rule": "first (any 12-word run seen 6 times)",
+     "passed": 7,
+     "of": 10,
+     "hidden_passed": 352,
+     "hidden_total": 360,
+     "wall_s": 3113.3,
+     "completion_tokens": 177782,
+     "thinking_chars": 332956,
+     "gpu_j": 40985.6,
+     "decode_tok_s": 71.9,
+     "gpu_w_mean": 13.2,
+     "drafts_accepted": 105146,
+     "drafts": 145004,
+     "turns": 187,
+     "tool_calls": 198,
+     "tool_errors": 40,
+     "stops": {},
+     "tasks": {
+      "interp": {
+       "score": [
+        77,
+        79
+       ],
+       "pass": false,
+       "wall_s": 798.2,
+       "completion_tokens": 32035,
+       "gpu_j": 7965.4
+      },
+      "refactor_split": {
+       "score": [
+        32,
+        32
+       ],
+       "pass": true,
+       "wall_s": 566.1,
+       "completion_tokens": 45401,
+       "gpu_j": 11716.6
+      },
+      "stale_report": {
+       "score": [
+        18,
+        18
+       ],
+       "pass": true,
+       "wall_s": 89.4,
+       "completion_tokens": 5115,
+       "gpu_j": 1158.4
+      },
+      "c_port": {
+       "score": [
+        36,
+        36
+       ],
+       "pass": true,
+       "wall_s": 170.7,
+       "completion_tokens": 10416,
+       "gpu_j": 2145.6
+      },
+      "worker_pool": {
+       "score": [
+        16,
+        16
+       ],
+       "pass": true,
+       "wall_s": 274.7,
+       "completion_tokens": 11843,
+       "gpu_j": 3081.2
+      },
+      "db_migrate": {
+       "score": [
+        27,
+        29
+       ],
+       "pass": false,
+       "wall_s": 161.6,
+       "completion_tokens": 9536,
+       "gpu_j": 1993.9
+      },
+      "cli_report": {
+       "score": [
+        30,
+        30
+       ],
+       "pass": true,
+       "wall_s": 127.5,
+       "completion_tokens": 6885,
+       "gpu_j": 1613.5
+      },
+      "fast_timeline": {
+       "score": [
+        23,
+        23
+       ],
+       "pass": true,
+       "wall_s": 195.6,
+       "completion_tokens": 10332,
+       "gpu_j": 2233.5
+      },
+      "config_parser": {
+       "score": [
+        71,
+        75
+       ],
+       "pass": false,
+       "wall_s": 505.1,
+       "completion_tokens": 32127,
+       "gpu_j": 6287.0
+      },
+      "house_rules": {
+       "score": [
+        22,
+        22
+       ],
+       "pass": true,
+       "wall_s": 224.4,
+       "completion_tokens": 14092,
+       "gpu_j": 2790.5
+      }
+     }
+    },
+    "r2": {
+     "time": "09:42:00 to 10:35:12",
+     "power": "48 W charger, battery draining",
+     "loop_rule": "back-to-back (6 near-copies of one passage in a row, commit 2c14941)",
+     "passed": 9,
+     "of": 10,
+     "hidden_passed": 358,
+     "hidden_total": 360,
+     "wall_s": 3162.8,
+     "completion_tokens": 171894,
+     "thinking_chars": 302796,
+     "gpu_j": 39347.3,
+     "decode_tok_s": 74.4,
+     "gpu_w_mean": 12.4,
+     "drafts_accepted": 101888,
+     "drafts": 139778,
+     "turns": 179,
+     "tool_calls": 200,
+     "tool_errors": 16,
+     "stops": {},
+     "tasks": {
+      "interp": {
+       "score": [
+        77,
+        79
+       ],
+       "pass": false,
+       "wall_s": 509.4,
+       "completion_tokens": 31995,
+       "gpu_j": 6408.0
+      },
+      "refactor_split": {
+       "score": [
+        32,
+        32
+       ],
+       "pass": true,
+       "wall_s": 509.3,
+       "completion_tokens": 35689,
+       "gpu_j": 6739.0
+      },
+      "stale_report": {
+       "score": [
+        18,
+        18
+       ],
+       "pass": true,
+       "wall_s": 60.6,
+       "completion_tokens": 3317,
+       "gpu_j": 873.8
+      },
+      "c_port": {
+       "score": [
+        36,
+        36
+       ],
+       "pass": true,
+       "wall_s": 241.3,
+       "completion_tokens": 15805,
+       "gpu_j": 4507.7
+      },
+      "worker_pool": {
+       "score": [
+        16,
+        16
+       ],
+       "pass": true,
+       "wall_s": 95.8,
+       "completion_tokens": 6614,
+       "gpu_j": 1790.0
+      },
+      "db_migrate": {
+       "score": [
+        29,
+        29
+       ],
+       "pass": true,
+       "wall_s": 115.4,
+       "completion_tokens": 8036,
+       "gpu_j": 1710.3
+      },
+      "cli_report": {
+       "score": [
+        30,
+        30
+       ],
+       "pass": true,
+       "wall_s": 104.2,
+       "completion_tokens": 6930,
+       "gpu_j": 1425.7
+      },
+      "fast_timeline": {
+       "score": [
+        23,
+        23
+       ],
+       "pass": true,
+       "wall_s": 458.6,
+       "completion_tokens": 30427,
+       "gpu_j": 5958.3
+      },
+      "config_parser": {
+       "score": [
+        75,
+        75
+       ],
+       "pass": true,
+       "wall_s": 1002.8,
+       "completion_tokens": 27242,
+       "gpu_j": 7836.0
+      },
+      "house_rules": {
+       "score": [
+        22,
+        22
+       ],
+       "pass": true,
+       "wall_s": 65.4,
+       "completion_tokens": 5839,
+       "gpu_j": 2098.5
+      }
+     }
+    }
+   }
+  },
+  "SWIFT-Q4_K_XL": {
+   "build": "Swift Q4_K_XL, unsloth's n-gram table as --ple",
+   "part1_gb": 24.72,
+   "runs": {
+    "r1": {
+     "time": "04:38:18 to 05:33:44",
+     "power": "48 W charger, battery draining",
+     "loop_rule": "first (any 12-word run seen 6 times)",
+     "passed": 8,
+     "of": 10,
+     "hidden_passed": 356,
+     "hidden_total": 360,
+     "wall_s": 3283.4,
+     "completion_tokens": 162030,
+     "thinking_chars": 246411,
+     "gpu_j": 40748.7,
+     "decode_tok_s": 73.3,
+     "gpu_w_mean": 12.4,
+     "drafts_accepted": 97160,
+     "drafts": 129520,
+     "turns": 162,
+     "tool_calls": 186,
+     "tool_errors": 28,
+     "stops": {
+      "interp": "timeout"
+     },
+     "tasks": {
+      "interp": {
+       "score": [
+        78,
+        79
+       ],
+       "pass": false,
+       "wall_s": 1200.1,
+       "completion_tokens": 23046,
+       "gpu_j": 4237.3,
+       "stopped": "timeout"
+      },
+      "refactor_split": {
+       "score": [
+        32,
+        32
+       ],
+       "pass": true,
+       "wall_s": 467.0,
+       "completion_tokens": 41319,
+       "gpu_j": 15896.0
+      },
+      "stale_report": {
+       "score": [
+        18,
+        18
+       ],
+       "pass": true,
+       "wall_s": 73.4,
+       "completion_tokens": 5709,
+       "gpu_j": 2503.6
+      },
+      "c_port": {
+       "score": [
+        36,
+        36
+       ],
+       "pass": true,
+       "wall_s": 181.7,
+       "completion_tokens": 9818,
+       "gpu_j": 2108.6
+      },
+      "worker_pool": {
+       "score": [
+        16,
+        16
+       ],
+       "pass": true,
+       "wall_s": 107.2,
+       "completion_tokens": 5421,
+       "gpu_j": 1292.0
+      },
+      "db_migrate": {
+       "score": [
+        29,
+        29
+       ],
+       "pass": true,
+       "wall_s": 168.3,
+       "completion_tokens": 10788,
+       "gpu_j": 2306.3
+      },
+      "cli_report": {
+       "score": [
+        27,
+        30
+       ],
+       "pass": false,
+       "wall_s": 132.3,
+       "completion_tokens": 7330,
+       "gpu_j": 1500.3
+      },
+      "fast_timeline": {
+       "score": [
+        23,
+        23
+       ],
+       "pass": true,
+       "wall_s": 129.1,
+       "completion_tokens": 6023,
+       "gpu_j": 1293.7
+      },
+      "config_parser": {
+       "score": [
+        75,
+        75
+       ],
+       "pass": true,
+       "wall_s": 619.3,
+       "completion_tokens": 40200,
+       "gpu_j": 7257.5
+      },
+      "house_rules": {
+       "score": [
+        22,
+        22
+       ],
+       "pass": true,
+       "wall_s": 205.0,
+       "completion_tokens": 12376,
+       "gpu_j": 2353.4
+      }
+     }
+    },
+    "r2": {
+     "time": "10:35:12 to 11:40:50",
+     "power": "48 W charger and a draining battery until 11:03, then the 100 W charger; the swap put the Mac to sleep for 16 s at 11:04:36",
+     "loop_rule": "back-to-back (6 near-copies of one passage in a row, commit 2c14941)",
+     "passed": 8,
+     "of": 10,
+     "hidden_passed": 358,
+     "hidden_total": 360,
+     "wall_s": 3871.2,
+     "completion_tokens": 191536,
+     "thinking_chars": 319777,
+     "gpu_j": 58436.6,
+     "decode_tok_s": 78.8,
+     "gpu_w_mean": 15.1,
+     "drafts_accepted": 114221,
+     "drafts": 154380,
+     "turns": 195,
+     "tool_calls": 215,
+     "tool_errors": 37,
+     "stops": {},
+     "tasks": {
+      "interp": {
+       "score": [
+        78,
+        79
+       ],
+       "pass": false,
+       "wall_s": 314.3,
+       "completion_tokens": 23402,
+       "gpu_j": 8108.1
+      },
+      "refactor_split": {
+       "score": [
+        32,
+        32
+       ],
+       "pass": true,
+       "wall_s": 839.8,
+       "completion_tokens": 50206,
+       "gpu_j": 10004.5
+      },
+      "stale_report": {
+       "score": [
+        18,
+        18
+       ],
+       "pass": true,
+       "wall_s": 74.0,
+       "completion_tokens": 3810,
+       "gpu_j": 887.0
+      },
+      "c_port": {
+       "score": [
+        36,
+        36
+       ],
+       "pass": true,
+       "wall_s": 342.1,
+       "completion_tokens": 18508,
+       "gpu_j": 3838.8
+      },
+      "worker_pool": {
+       "score": [
+        15,
+        16
+       ],
+       "pass": false,
+       "wall_s": 535.5,
+       "completion_tokens": 6364,
+       "gpu_j": 1779.5
+      },
+      "db_migrate": {
+       "score": [
+        29,
+        29
+       ],
+       "pass": true,
+       "wall_s": 143.4,
+       "completion_tokens": 12464,
+       "gpu_j": 5034.1
+      },
+      "cli_report": {
+       "score": [
+        30,
+        30
+       ],
+       "pass": true,
+       "wall_s": 65.9,
+       "completion_tokens": 4866,
+       "gpu_j": 1484.7
+      },
+      "fast_timeline": {
+       "score": [
+        23,
+        23
+       ],
+       "pass": true,
+       "wall_s": 1002.1,
+       "completion_tokens": 23117,
+       "gpu_j": 8624.2
+      },
+      "config_parser": {
+       "score": [
+        75,
+        75
+       ],
+       "pass": true,
+       "wall_s": 469.3,
+       "completion_tokens": 41263,
+       "gpu_j": 15692.3
+      },
+      "house_rules": {
+       "score": [
+        22,
+        22
+       ],
+       "pass": true,
+       "wall_s": 84.8,
+       "completion_tokens": 7536,
+       "gpu_j": 2983.4
+      }
+     }
+    }
+   }
+  }
+ }
+}

@@ -247,6 +247,70 @@ int main(int argc, char **argv) {
         }
         printf("Q8_0 expert decoder   : OK (bit-identical to the dense Q8_0 dequantizer)\n");
     }
+    for (int pass = 0; pass < 2; ++pass) {   /* dev86: the Q5_K and Q6_K expert decoders equal the dense dequantizers bit for bit */
+        const uint32_t type = pass ? 14u : 13u, bytes = pass ? 210u : 176u;
+        float ref[256], v[8];
+        for (uint32_t trial = 0; trial < 64u; ++trial) {
+            uint8_t blk[210];
+            uint32_t st = 4242u + trial * 7919u + type;
+            for (uint32_t i = 0; i < bytes; ++i) { st = st * 1103515245u + 12345u; blk[i] = (uint8_t)(st >> 16); }
+            if (pass) { blk[208] = 0x00; blk[209] = 0x1c; } else { blk[0] = 0x00; blk[1] = 0x1c; blk[2] = 0x00; blk[3] = 0x18; }   /* finite scales */
+            if (!rl_quant_dequant_row(type, blk, 256u, NULL, ref)) { fprintf(stderr, "dense dequant of type %u failed\n", type); return 1; }
+            for (uint32_t g = 0; g < 32u; ++g) {
+                rl_iq3_group8(type, blk, g, v);
+                if (memcmp(v, ref + 8u * g, sizeof(v)) != 0) { fprintf(stderr, "%s expert group %u differs from the dense dequantizer\n", pass ? "Q6_K" : "Q5_K", g); return 1; }
+            }
+        }
+        printf("%s expert decoder   : OK (bit-identical to the dense %s dequantizer, 64 random blocks)\n", pass ? "Q6_K" : "Q5_K", pass ? "Q6_K" : "Q5_K");
+    }
+    {   /* dev86: the IQ2_XXS expert decoder (ISTA-DASLab's Qwen4 files) equals the dense dequantizer bit for bit, and the
+         * row dot without a caller's codebook equals the one with it */
+        uint8_t grid[RL_IQ2_XXS_GRID_COUNT];
+        if (!rl_native_iq2_xxs_build_grid(grid, error, sizeof(error))) { fprintf(stderr, "IQ2_XXS grid: %s\n", error); return 1; }
+        float ref[256], v[8], x[256];
+        for (uint32_t i = 0; i < 256u; ++i) x[i] = (float)((int)(i * 37u % 101u) - 50) / 64.0f;
+        for (uint32_t trial = 0; trial < 64u; ++trial) {
+            uint8_t blk[66];
+            uint32_t st = 9001u + trial * 7919u;
+            for (uint32_t i = 0; i < 66u; ++i) { st = st * 1103515245u + 12345u; blk[i] = (uint8_t)(st >> 16); }
+            blk[0] = 0x00; blk[1] = 0x20;   /* finite block scale */
+            if (!rl_quant_dequant_row(16u, blk, 256u, grid, ref)) { fprintf(stderr, "dense IQ2_XXS dequant failed\n"); return 1; }
+            for (uint32_t g = 0; g < 32u; ++g) {
+                rl_iq3_group8(16u, blk, g, v);
+                if (memcmp(v, ref + 8u * g, sizeof(v)) != 0) { fprintf(stderr, "IQ2_XXS expert group %u differs from the dense dequantizer\n", g); return 1; }
+            }
+            double a = 0.0, b = 0.0;
+            if (!rl_quant_row_dot(16u, blk, x, 256u, NULL, &a) || !rl_iq3_row_dot(16u, blk, x, 256u, &b) || a != b) {
+                fprintf(stderr, "IQ2_XXS row dot without a codebook differs (%.9g vs %.9g)\n", a, b); return 1;
+            }
+        }
+        if (rl_iq3_block_bytes(16u) != 66u || !rl_iq3_group8_supported(16u) || rl_iq3_supported(16u)) { fprintf(stderr, "IQ2_XXS expert type not registered\n"); return 1; }
+        printf("IQ2_XXS expert decoder: OK (bit-identical to the dense IQ2_XXS dequantizer, 64 random blocks)\n");
+    }
+    {   /* dev86: IQ2_XS and IQ1_M rows in the CPU reference, known blocks.
+         * IQ2_XS: d = 1, index 0 (eight magnitudes 8), scale 0 -> 0.125 * 8 = 1; scale nibble 3 and sign field 1 -> -7, 7...
+         * IQ1_M: d = 1 (nibbles 0x3c00 spread over the scale words), index 0 (eight -1), delta +1/8, scale 0 -> -0.875 */
+        uint8_t xs[74] = {0}, m[56] = {0};
+        float v[256];
+        float x[256];
+        for (uint32_t i = 0; i < 256u; ++i) x[i] = 1.0f;
+        double dot = 0.0;
+        xs[1] = 0x3c;
+        int ok = rl_quant_dequant_row(17u, xs, 256u, NULL, v);
+        for (uint32_t i = 0; ok && i < 256u; ++i) ok = v[i] == 1.0f;
+        xs[66] = 0x03; xs[3] = 0x02;   /* first 16 values: scale 3; group 0: sign field 1 -> bit 0 and (odd parity) bit 7 */
+        ok = ok && rl_quant_dequant_row(17u, xs, 256u, NULL, v) && v[0] == -7.0f && v[1] == 7.0f && v[7] == -7.0f && v[8] == 7.0f && v[16] == 1.0f;
+        ok = ok && rl_quant_row_dot(17u, xs, x, 256u, NULL, &dot) && dot == 240.0 + 16.0 * 7.0 - 4.0 * 7.0;
+        if (!ok) { fprintf(stderr, "IQ2_XS CPU row decode wrong (%g %g %g, dot %g)\n", (double)v[0], (double)v[1], (double)v[16], dot); return 1; }
+        m[53] = 0xc0; m[55] = 0x30;
+        ok = rl_quant_dequant_row(29u, m, 256u, NULL, v);
+        for (uint32_t i = 0; ok && i < 256u; ++i) ok = v[i] == -0.875f;
+        m[32] = 0x08; m[48] = 0x01;    /* group 0: delta -1/8; groups 0 and 1: scale 1 -> 3 * (-1 - 0.125), 3 * (-1 + 0.125) */
+        ok = ok && rl_quant_dequant_row(29u, m, 256u, NULL, v) && v[0] == -3.375f && v[8] == -2.625f && v[16] == -0.875f;
+        ok = ok && rl_quant_row_dot(29u, m, x, 256u, NULL, &dot) && dot == 8.0 * -3.375 + 8.0 * -2.625 + 240.0 * -0.875;
+        if (!ok) { fprintf(stderr, "IQ1_M CPU row decode wrong (%g %g %g, dot %g)\n", (double)v[0], (double)v[8], (double)v[16], dot); return 1; }
+        printf("IQ2_XS / IQ1_M rows   : OK (known blocks, dequantized row and row dot)\n");
+    }
     if (!synthetic_gguf_test(error, sizeof(error))) { fprintf(stderr, "synthetic GGUF test failed: %s\n", error); return 1; }
     printf("synthetic GGUF parse  : OK (token_type length mismatch rejected)\n");
     if (!sampler_selftest(error, sizeof(error))) { fprintf(stderr, "sampler selftest failed: %s\n", error); return 1; }

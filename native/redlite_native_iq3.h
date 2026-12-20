@@ -26,7 +26,8 @@ extern "C" {
 int rl_iq3_supported(uint32_t ggml_type);
 
 /* dev36: rl_iq3_group8 / the Metal decoders also cover Q4_K (12) for routed experts (the IQ3_M GGUF has Q4_K down
- * projections); rl_iq3_supported() stays IQ-only so dense Q4_K keeps its own kernels */
+ * projections); rl_iq3_supported() stays IQ-only so dense Q4_K keeps its own kernels.
+ * dev45: Q8_0 (8). dev86: Q5_K (13) and Q6_K (14), the routed experts of Qwen4's 4-bit and 6-bit files. */
 int rl_iq3_group8_supported(uint32_t ggml_type);
 
 /* bytes of one 256-value block (0 for other types) */

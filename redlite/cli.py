@@ -12,8 +12,11 @@ import sys
 from . import __version__
 from .hardware import GIB, _sysctl, detect, gpu_wired_limit_mib
 from .model_catalog import VARIANTS, resolve_variant
-from .planner import native_defaults, native_mtp_max_context, native_plan_context, plan_for, select_coder_model, select_native_model
-from .runner import engine_status, run_completion, run_server, run_bench, run_native_chat, run_native_server, ROOT
+from .planner import (QWEN4_DIR, QWEN4_MTP_FILE, native_defaults, native_mtp_max_context, native_plan_context, plan_for,
+                      qwen4_context, qwen4_table, resolve_qwen4_model, select_coder_model, select_native_model,
+                      select_qwen4_model)
+from .runner import (QWEN4_MODEL_ID, ROOT, engine_status, qwen4_native_server_cmd, qwen4_server_cmd, run_bench,
+                     run_completion, run_native_chat, run_native_server, run_qwen4_server, run_server)
 from .telemetry import snapshot
 from .benchmark import run_sweep
 
@@ -167,8 +170,29 @@ def pi_provider(port: int, context: int, host: str = "127.0.0.1") -> dict:
     }
 
 
+def pi_provider_qwen4(port: int, context: int, host: str = "127.0.0.1") -> dict:
+    """dev86: pi's provider entry for `redlite serve --qwen4` (llama-server). Qwen4 thinks by default; its template
+    knows the efforts off, low, high and xhigh (the server answers 400 to any other), so pi's other levels are
+    disabled. Sampling is Qwen's recommendation for each mode."""
+    return {
+        "baseUrl": f"http://{host}:{port}/v1", "api": "openai-completions", "apiKey": "redlite",
+        "compat": {"supportsDeveloperRole": False, "supportsStore": False, "supportsStrictMode": False,
+                   "supportsReasoningEffort": True, "thinkingFormat": "openai", "maxTokensField": "max_tokens"},
+        "models": [{"id": QWEN4_MODEL_ID, "name": "Qwen4-35B-A3B (Red Lite, local)", "reasoning": True,
+                    "thinkingLevelMap": {"off": "off", "minimal": None, "low": "low", "medium": None, "high": "high",
+                                         "xhigh": "xhigh", "max": None},
+                    "input": ["text"], "contextWindow": context, "maxTokens": min(32768, context // 4),
+                    "samplingParams": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
+                    "samplingParamsByThinkingLevel": {"off": {"temperature": 0.7, "top_p": 0.8, "presence_penalty": 1.5}},
+                    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}],
+    }
+
+
 def cmd_setup_pi(args) -> int:
     """Adds (or updates) the "redlite" provider in pi's models.json; other providers are kept."""
+    qwen4 = getattr(args, "qwen4", False)
+    name = "redlite-qwen4" if qwen4 else "redlite"
+    context = args.context or (262144 if qwen4 else 65536)
     agent_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent").expanduser()
     path = agent_dir / "models.json"
     config = {}
@@ -177,7 +201,7 @@ def cmd_setup_pi(args) -> int:
             config = json.loads(path.read_text())
         except json.JSONDecodeError as e:
             _die(f"{path} is not valid JSON ({e}); fix or move it, then run redlite setup-pi again")
-    config.setdefault("providers", {})["redlite"] = pi_provider(args.port, args.context)
+    config.setdefault("providers", {})[name] = (pi_provider_qwen4 if qwen4 else pi_provider)(args.port, context)
     agent_dir.mkdir(parents=True, exist_ok=True)
     # models.json may hold other providers' API keys: keep the file's permissions, and create it private (0600)
     mode = path.stat().st_mode & 0o777 if path.is_file() else 0o600
@@ -188,9 +212,14 @@ def cmd_setup_pi(args) -> int:
         f.write(json.dumps(config, indent=2) + "\n")
     os.chmod(tmp, mode)   # the umask may have narrowed it
     tmp.replace(path)
-    print(f"pi provider \"redlite\" written to {path} (server http://127.0.0.1:{args.port}, context {args.context}, "
+    if qwen4:
+        print(f"pi provider \"{name}\" written to {path} (server http://127.0.0.1:{args.port}, context {context}, thinking on)")
+        print(f"start the server:  redlite serve --qwen4 --context {context} --port {args.port}")
+        print(f"then:              pi --provider {name} --model {QWEN4_MODEL_ID}")
+        return 0
+    print(f"pi provider \"redlite\" written to {path} (server http://127.0.0.1:{args.port}, context {context}, "
           f"temperature {AGENT_TEMPERATURE})")
-    print(f"start the server:  redlite serve --native --coder --context {args.context} --port {args.port}")
+    print(f"start the server:  redlite serve --native --coder --context {context} --port {args.port}")
     print(f"then:              pi --provider redlite --model {SERVER_MODEL_ID}")
     return 0
 
@@ -200,11 +229,14 @@ def cmd_download(args) -> int:
         v = resolve_variant(args.variant)
     except ValueError as e:
         _die(str(e))
-    dest = Path(args.dir).expanduser().resolve()
+    dest = (Path(args.dir).expanduser() / v.subdir).resolve()
     dest.mkdir(parents=True, exist_ok=True)
-    cmd = [*_hf_binary(), v.repo, v.filename, "--local-dir", str(dest)]
+    cmd = [*_hf_binary(), v.repo, v.filename, *v.extra_files, "--local-dir", str(dest)]
     print(f"variant : {v.key} ({v.nominal_gb:.1f} GB, quality={v.quality})")
     print("command :", " ".join(cmd))
+    if (v.filename.endswith("-00001-of-00002.gguf") and not v.extra_files
+            and qwen4_table(dest / v.filename, Path(args.dir).expanduser()) is None):
+        print("note    : this build comes without its n-gram table (part 2); get one with: redlite download qwen4-table")
     if args.dry_run:
         return 0
     try:
@@ -536,7 +568,107 @@ def cmd_chat(args) -> int:
         _die("Native Red Lite runtime not built. Run: make native")
 
 
+# dev86: redlite serve --qwen4 --native. Context: the native KV cache is float32, about 51 MiB per 1K positions with the
+# MTP block (docs/REDLITE_DEV86_QWEN4_PLAN.md, native server); the cache holds every expert of ISTA IQ3_S and the MTP
+# block's at 18432 MiB, the value measured on the M4 Max 48 GiB.
+QWEN4_NATIVE_CONTEXT = 65536
+QWEN4_NATIVE_CACHE_MIB = 18432
+
+
+def _serve_qwen4(args) -> int:
+    """dev86: Qwen4-35B-A3B through the llama.cpp of scripts/bootstrap_qwen4.sh, or with --native through
+    redlite-qwen4-server (the native runtime, no third-party engine)."""
+    model = Path(args.model).expanduser() if args.model else None
+    if model and not model.is_file():   # a name: ista-iq3s, swift-q4, qwen4-swift-q4, a build's folder
+        try:
+            model = resolve_qwen4_model(NATIVE_MODELS_DIR, args.model)
+        except ValueError as e:
+            _die(str(e))
+    hw = detect(model.parent if model else NATIVE_MODELS_DIR)
+    _require_apple(hw)
+    model = model or select_qwen4_model(NATIVE_MODELS_DIR, hw.ram_bytes)
+    if model is None or not model.is_file():
+        _die(f"No Qwen4 model found in {NATIVE_MODELS_DIR / QWEN4_DIR}. Download one: redlite download qwen4 "
+             "(48 GiB) or qwen4-24gb, and redlite download qwen4-mtp")
+    context = args.context or qwen4_context(model)
+    ple = qwen4_table(model, NATIVE_MODELS_DIR)
+    if ple is None and "-00001-of-00002" in model.name and not model.with_name(model.name.replace("-00001-of-00002", "-00002-of-00002")).is_file():
+        _die(f"{model.name} has no second part (the n-gram table) next to it, and no other Qwen4 build in "
+             f"{NATIVE_MODELS_DIR / QWEN4_DIR} has one to lend. Download one: redlite download qwen4-table")
+    if getattr(args, "native", False):
+        if args.idle_unload:
+            _die("--idle-unload is a llama-server option; the native Qwen4 server keeps the model loaded")
+        big = hw.ram_bytes / GIB >= 40
+        context = args.context or QWEN4_NATIVE_CONTEXT
+        cache = args.cache_mib or (QWEN4_NATIVE_CACHE_MIB if big else 4096)
+        mtp_on = big and not args.no_mtp
+        print(f"[redlite] native Qwen4 server: model {model.name}, context {context}, expert cache {cache} MiB, MTP "
+              f"{'on' if mtp_on else 'off'}, thinking on (the client sets reasoning_effort: off, low, high, xhigh)")
+        try:
+            return run_qwen4_server(qwen4_native_server_cmd(str(model), args.host, args.port, context, str(ple) if ple else None,
+                                                            cache, mtp_on, args.batch, args.extra), args.dry_run)
+        except FileNotFoundError:
+            _die("redlite-qwen4-server not built. Run: make native (or bash scripts/build_qwen4_server.sh)")
+    mtp = NATIVE_MODELS_DIR / QWEN4_DIR / QWEN4_MTP_FILE
+    mtp = str(mtp) if mtp.is_file() and not args.no_mtp else None
+    if mtp and "UD-Q6_K_XL" in model.name and context > 131072 and hw.ram_bytes / GIB < 60:
+        # M4 Max 48 GiB: with the MTP head this file ran out of GPU memory at 262K; without it a 251K prompt ran
+        mtp = None
+        print("[redlite] MTP off: UD-Q6_K_XL with MTP does not fit above a 131072 context on this Mac")
+    print(f"[redlite] model {model.name}, context {context}, MTP {'on' if mtp else 'off'}, thinking on (the client "
+          "sets reasoning_effort: off, low, high, xhigh)")
+    if hw.ram_bytes / GIB < 40:
+        print("[redlite] note: Qwen4 is measured on a 48 GiB Mac only; on this Mac start with a short context")
+    try:
+        return run_qwen4_server(qwen4_server_cmd(str(model), args.host, args.port, context, mtp, args.extra,
+                                                 str(ple) if ple else None, args.idle_unload), args.dry_run)
+    except FileNotFoundError:
+        _die("llama.cpp for Qwen4 not built. Run: scripts/bootstrap_qwen4.sh")
+
+
+CLAUDE_SKILL = ROOT / "integrations" / "claude-code" / "redlite-worker" / "SKILL.md"
+
+
+def cmd_setup_claude_code(args) -> int:
+    """dev86: installs the redlite-worker skill for Claude Code (the planner and reviewer of `redlite delegate`)."""
+    if not CLAUDE_SKILL.is_file():
+        _die(f"skill source not found: {CLAUDE_SKILL}")
+    base = Path(args.project).expanduser() / ".claude" if args.project else Path.home() / ".claude"
+    target = base / "skills" / "redlite-worker" / "SKILL.md"
+    if args.dry_run:
+        print(f"[redlite] would write {target}")
+        return 0
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(CLAUDE_SKILL.read_text())
+    print(f"[redlite] wrote {target}")
+    print("in Claude Code: ask to use the local worker for a task, or type /redlite-worker")
+    if not shutil.which("pi"):
+        print("the worker needs the pi coding agent: npm install -g @earendil-works/pi-coding-agent")
+    return 0
+
+
+def cmd_delegate(args) -> int:
+    """dev86: one task for the local model (Qwen4 behind `redlite serve --qwen4`, driven by pi). See redlite/worker.py."""
+    from . import worker
+    task = " ".join(args.task).strip()
+    if args.task_file:
+        task = (sys.stdin.read() if args.task_file == "-" else Path(args.task_file).expanduser().read_text()).strip()
+    if not task:
+        _die("give the task as arguments, or --task-file FILE (- reads stdin)")
+    progress = None if args.quiet else (lambda line: print(f"[redlite] {line}", file=sys.stderr, flush=True))
+    kw = dict(port=args.port, context=args.context, thinking=None if args.thinking == "default" else args.thinking,
+              timeout=args.timeout, session=args.session, start_server=not args.no_start,
+              loop_guard=not args.no_loop_guard, context_files=not args.no_context_files, progress=progress,
+              tool_timeout=args.tool_timeout, retries=args.retries)
+    cwd = Path(args.cwd).expanduser()
+    report = worker.delegate_reviewed(task, cwd, rounds=args.review, **kw) if args.review else worker.delegate(task, cwd, **kw)
+    print(json.dumps(report, indent=2) if args.json else worker.format_report(report))
+    return 0 if report.get("ok") else int(report.get("exit") or 1)
+
+
 def cmd_serve(args) -> int:
+    if getattr(args, "qwen4", False):
+        return _serve_qwen4(args)
     if args.native:
         return _serve_native(args)
     if not args.model:
@@ -606,6 +738,16 @@ def _parse_contexts(value: str) -> list[int]:
     return contexts
 
 
+def _idle_seconds(value: str) -> int:
+    try:
+        seconds = int(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"expected whole seconds, got {value!r}") from e
+    if seconds < 1:
+        raise argparse.ArgumentTypeError("must be at least 1 second")
+    return seconds
+
+
 def cmd_sweep(args) -> int:
     hw = detect(Path(args.model).parent)
     _require_apple(hw)
@@ -658,7 +800,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("setup-pi", help="Configure the pi coding agent for a local redlite serve --native")
     s.add_argument("--port", type=int, default=8080)
     # dev65: 64K, the agent window that measured best (hard suite, CF2, M4 Max: 16/18 at 64K, 10/18 at 32K)
-    s.add_argument("--context", type=int, default=65536, help="the --context the server runs with (default 65536)")
+    s.add_argument("--context", type=int, default=None,
+                   help="the --context the server runs with (default 65536; --qwen4: 262144)")
+    s.add_argument("--qwen4", action="store_true", help="configure the provider for redlite serve --qwen4 instead")
     s.set_defaults(func=cmd_setup_pi)
 
     s = sub.add_parser("download", help="Download a curated GGUF from Hugging Face")
@@ -725,6 +869,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--port", type=int, default=8080)
     s.add_argument("--native", action="store_true",
                    help="Serve with the native Red Lite runtime (redlite-server) instead of llama-server")
+    s.add_argument("--qwen4", action="store_true",
+                   help="Serve Qwen4-35B-A3B (models folder qwen4/) through llama.cpp with thinking, MTP and a long context; "
+                        "with --native through the native runtime (redlite-qwen4-server, no llama.cpp)")
+    s.add_argument("--idle-unload", type=_idle_seconds, default=None, metavar="SECONDS",
+                   help="--qwen4: unload the model after SECONDS without a request (llama-server --sleep-idle-seconds); "
+                        "the next request loads it again")
     s.add_argument("--cache-mib", type=int, default=None,
                    help="--native: routed-expert cache in MiB (default: the model's full-residency cache when RAM >= 40 GiB "
                         "and it fits, otherwise 4096)")
@@ -750,6 +900,38 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dry-run", action="store_true")
     s.add_argument("--engine-args", dest="extra", nargs=argparse.REMAINDER, default=[])
     s.set_defaults(func=cmd_serve)
+
+    s = sub.add_parser("setup-claude-code", help="Install the Claude Code skill that delegates code writing to redlite delegate")
+    s.add_argument("--project", help="install into this project's .claude/ instead of ~/.claude/")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(func=cmd_setup_claude_code)
+
+    s = sub.add_parser("delegate", help="Hand one coding task to the local Qwen4 (sub-agent for a planner such as Claude Code)")
+    s.add_argument("task", nargs="*", help="the task, in plain words (or use --task-file)")
+    s.add_argument("--task-file", help="read the task from this file (- for stdin)")
+    s.add_argument("--cwd", default=".", help="the directory the model works in (default: here)")
+    s.add_argument("--thinking", choices=["default", "off", "low", "high", "xhigh"], default="high",
+                   help="reasoning effort (default high)")
+    s.add_argument("--timeout", type=float, default=3600, help="seconds before the run is stopped (default 3600)")
+    s.add_argument("--tool-timeout", type=float, default=600, metavar="SECONDS",
+                   help="kill a command the model started that is still running after this long, so the model can "
+                        "go on (a server in the foreground, a prompt waiting on input); 0 never (default 600)")
+    s.add_argument("--retries", type=int, default=1, metavar="N",
+                   help="start the task again up to N times when the run was stopped by the loop guard or a hung "
+                        "tool call, within the same --timeout (default 1; 0 reports the stop at once)")
+    s.add_argument("--session", help="a name: the same name later continues this conversation (fixes after a review)")
+    s.add_argument("--review", type=int, default=0, metavar="N",
+                   help="after the task, a second conversation of the model reviews the result and its defects go back "
+                        "for a fix, up to N times (no stronger model needed; default 0)")
+    s.add_argument("--port", type=int, default=int(os.environ.get("REDLITE_PORT", "8080")),
+                   help="the server's port (default 8080, or REDLITE_PORT)")
+    s.add_argument("--context", type=int, default=131072, help="context of a server this command starts (default 131072)")
+    s.add_argument("--no-start", action="store_true", help="fail when no server answers instead of starting one")
+    s.add_argument("--no-loop-guard", action="store_true", help="do not stop a run whose reasoning repeats itself")
+    s.add_argument("--no-context-files", action="store_true", help="do not load AGENTS.md / CLAUDE.md of the directory")
+    s.add_argument("--json", action="store_true", help="print the report as JSON")
+    s.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
+    s.set_defaults(func=cmd_delegate)
 
     s = sub.add_parser("bench", help="Benchmark selected execution profile")
     _add_plan_args(s)

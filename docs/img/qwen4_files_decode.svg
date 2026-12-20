@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="810" height="461" viewBox="0 0 810 461">
+<style>.bg{fill:#ffffff}text{font-family:-apple-system,Helvetica,Arial,sans-serif;fill:#24292f}.t{font-size:15px;font-weight:600}.n{font-size:11px;fill:#57606a}.l{font-size:12px}.v{font-size:12px;font-weight:600}.g{stroke:#d0d7de}@media (prefers-color-scheme:dark){.bg{fill:#0d1117}text{fill:#e6edf3}.n{fill:#8d96a0}.g{stroke:#30363d}}</style>
+<rect class="bg" width="810" height="461"/>
+<text class="t" x="10" y="24">Qwen4-35B-A3B builds: decode with MTP (M4 Max 48 GiB, llama.cpp)</text>
+<rect x="230" y="38" width="12" height="12" fill="#d64545"/><text class="l" x="247" y="48">code</text>
+<rect x="340" y="38" width="12" height="12" fill="#3b7dd8"/><text class="l" x="357" y="48">prose</text>
+<text class="l" x="222" y="98" text-anchor="end">UD-Q4_K_XL 24.72 GB, run 1</text>
+<rect x="230" y="76" width="415.2" height="15" rx="2" fill="#d64545"/><text class="v" x="650.2" y="88">97.8</text>
+<rect x="230" y="94" width="345.6" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="580.6" y="106">81.4</text>
+<text class="l" x="222" y="144" text-anchor="end">UD-Q4_K_XL 24.72 GB, run 2</text>
+<rect x="230" y="122" width="449.6" height="15" rx="2" fill="#d64545"/><text class="v" x="684.6" y="134">105.9</text>
+<rect x="230" y="140" width="373.6" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="608.6" y="152">88</text>
+<text class="l" x="222" y="190" text-anchor="end">Swift Q4_K_XL 24.72 GB</text>
+<rect x="230" y="168" width="462.4" height="15" rx="2" fill="#d64545"/><text class="v" x="697.4" y="180">108.9</text>
+<rect x="230" y="186" width="363.9" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="598.9" y="198">85.7</text>
+<text class="l" x="222" y="236" text-anchor="end">ISTA IQ3_S 16.61 GB</text>
+<rect x="230" y="214" width="470.0" height="15" rx="2" fill="#d64545"/><text class="v" x="705.0" y="226">110.7</text>
+<rect x="230" y="232" width="387.6" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="622.6" y="244">91.3</text>
+<text class="l" x="222" y="282" text-anchor="end">Swift IQ3_S 16.61 GB</text>
+<rect x="230" y="260" width="463.6" height="15" rx="2" fill="#d64545"/><text class="v" x="698.6" y="272">109.2</text>
+<rect x="230" y="278" width="378.3" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="613.3" y="290">89.1</text>
+<text class="l" x="222" y="328" text-anchor="end">ISTA IQ3_XXS 15.54 GB</text>
+<rect x="230" y="306" width="459.4" height="15" rx="2" fill="#d64545"/><text class="v" x="694.4" y="318">108.2</text>
+<rect x="230" y="324" width="364.3" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="599.3" y="336">85.8</text>
+<text class="n" x="10" y="391">tok/s, 400 tokens, greedy, median of three runs. llama.cpp 3a4d304 on Metal behind redlite serve --qwen4, not Red Lite&#x27;s own</text>
+<text class="n" x="10" y="406">Metal code; context 65536, MTP depth 2, thinking off, one session per build (dev86). The two UD-Q4_K_XL rows are the same</text>
+<text class="n" x="10" y="421">configuration run twice the same evening: their gap is larger than most gaps between builds. Resident: UD-Q4_K_XL 28.5 and</text>
+<text class="n" x="10" y="436">29.5 GiB, Swift Q4_K_XL 32.0, ISTA IQ3_S 24.6, Swift IQ3_S 24.5, ISTA IQ3_XXS 23.6 GiB. UD-IQ3_XXS has no speed row. Nothing</text>
+<text class="n" x="10" y="451">measured on 24 GiB.</text>
+</svg>

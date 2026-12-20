@@ -128,8 +128,14 @@ static int run_readers(const uint8_t *p, size_t n) {
     int result = 0;
     char error[256];
 
+    /* dev86: the standalone metadata query walks the same bytes on its own; on an accepted file it must agree */
+    uint64_t meta_v[4] = {0};
+    uint32_t meta_n = 0;
+    const int meta_ok = rl_gguf_meta_u64s(tmp_path, "qwen3next.block_count", meta_v, 4u, &meta_n, error, sizeof(error));
+
     rl_gguf_model m;
     if (rl_gguf_model_open(tmp_path, &m, error, sizeof(error))) {
+        if (!meta_ok || (meta_n == 1u && (uint32_t)meta_v[0] != m.n_layer)) { fprintf(stderr, "rl_gguf_meta_u64s disagrees with the accepted directory\n"); exit(1); }
         result |= 1;
         ++accepted_dir;
         if (rl_gguf_model_map(&m, error, sizeof(error))) {

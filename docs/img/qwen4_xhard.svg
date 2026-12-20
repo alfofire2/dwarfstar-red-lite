@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="870" height="445" viewBox="0 0 870 445">
+<style>.bg{fill:#ffffff}text{font-family:-apple-system,Helvetica,Arial,sans-serif;fill:#24292f}.t{font-size:15px;font-weight:600}.n{font-size:11px;fill:#57606a}.l{font-size:12px}.v{font-size:12px;font-weight:600}.g{stroke:#d0d7de}@media (prefers-color-scheme:dark){.bg{fill:#0d1117}text{fill:#e6edf3}.n{fill:#8d96a0}.g{stroke:#30363d}}</style>
+<rect class="bg" width="870" height="445"/>
+<text class="t" x="10" y="24">Qwen4-35B-A3B builds on the xhard agent suite, two runs (M4 Max 48 GiB, llama.cpp)</text>
+<rect x="230" y="38" width="12" height="12" fill="#d64545"/><text class="l" x="247" y="48">run 1</text>
+<rect x="340" y="38" width="12" height="12" fill="#3b7dd8"/><text class="l" x="357" y="48">run 2</text>
+<text class="l" x="222" y="98" text-anchor="end">UD-Q4_K_XL (24.7 GB)</text>
+<rect x="230" y="76" width="374.2" height="15" rx="2" fill="#d64545"/><text class="v" x="609.2" y="88">285 (9/10)</text>
+<rect x="230" y="94" width="470.0" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="705.0" y="106">358 (9/10)</text>
+<text class="l" x="222" y="144" text-anchor="end">ISTA IQ3_S (16.6 GB)</text>
+<rect x="230" y="122" width="374.2" height="15" rx="2" fill="#d64545"/><text class="v" x="609.2" y="134">285 (9/10)</text>
+<rect x="230" y="140" width="435.9" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="670.9" y="152">332 (8/10)</text>
+<text class="l" x="222" y="190" text-anchor="end">ISTA IQ3_XXS (15.5 GB)</text>
+<rect x="230" y="168" width="435.9" height="15" rx="2" fill="#d64545"/><text class="v" x="670.9" y="180">332 (7/10)</text>
+<rect x="230" y="186" width="439.8" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="674.8" y="198">335 (9/10)</text>
+<text class="l" x="222" y="236" text-anchor="end">Swift IQ3_S (16.6 GB)</text>
+<rect x="230" y="214" width="462.1" height="15" rx="2" fill="#d64545"/><text class="v" x="697.1" y="226">352 (7/10)</text>
+<rect x="230" y="232" width="470.0" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="705.0" y="244">358 (9/10)</text>
+<text class="l" x="222" y="282" text-anchor="end">Swift Q4_K_XL (24.7 GB)</text>
+<rect x="230" y="260" width="467.4" height="15" rx="2" fill="#d64545"/><text class="v" x="702.4" y="272">356 (8/10)</text>
+<rect x="230" y="278" width="470.0" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="705.0" y="290">358 (8/10)</text>
+<text class="n" x="10" y="345">hidden tests passed of 360, tasks passed of 10 in brackets. Ten tasks graded by hidden tests, thinking high, redlite delegate</text>
+<text class="n" x="10" y="360">through pi, 1200 s per task, context 131072, MTP depth 2, llama.cpp 3a4d304 on Metal behind redlite serve --qwen4, 2026-12-19</text>
+<text class="n" x="10" y="375">(dev86). Run 1 used the first loop rule, which stopped three tasks (config_parser at 0 of 75 on UD-Q4_K_XL and on ISTA IQ3_S,</text>
+<text class="n" x="10" y="390">refactor_split at 6 of 32 on ISTA IQ3_XXS, a proven false positive); run 2 the back-to-back rule, which stopped none. Swift</text>
+<text class="n" x="10" y="405">Q4_K_XL&#x27;s run 1 lost one task to the 1200 s limit. One run per file per round: a gap of one or two tasks is noise. Swift is a</text>
+<text class="n" x="10" y="420">fine-tune of Qwen4. Part 1 sizes in decimal GB; every build but UD-Q4_K_XL borrows its 11.52 GB n-gram table. No time or</text>
+<text class="n" x="10" y="435">energy here: the power state changed during the runs. Nothing measured on 24 GiB.</text>
+</svg>

@@ -14,6 +14,8 @@ DEPS = ROOT / ".deps"
 LLAMA_BIN = DEPS / "llama.cpp" / "build" / "bin"
 OMR_BIN = DEPS / "oversized-moe-runtime" / "build" / "bin"
 REDMETAL_BIN = DEPS / "redmetal"
+QWEN4_LLAMA_BIN = DEPS / "llama.cpp-qwen4" / "build" / "bin"   # dev86: scripts/bootstrap_qwen4.sh
+QWEN4_MODEL_ID = "qwen4-35b-a3b"                                # the id the server reports in /v1/models
 
 
 def _first_existing(paths: Iterable[Path]) -> Path:
@@ -224,6 +226,49 @@ def run_server(model: str, plan: Plan, host: str, port: int, extra: list[str] | 
     if dry_run:
         return 0
     return subprocess.call(cmd)
+
+
+def qwen4_server_cmd(model: str, host: str, port: int, context: int, mtp: str | None = None,
+                     extra: list[str] | None = None, ple: str | None = None,
+                     idle_unload: int | None = None) -> list[str]:
+    """dev86: llama-server for Qwen4-35B-A3B with the settings measured on the M4 Max (docs/REDLITE_DEV86_QWEN4_PLAN.md).
+
+    One slot: every slot holds its own KV cache, and four of them at 262K ran out of GPU memory. Sampling is Qwen's
+    thinking-mode recommendation; a client that sends its own values overrides it.
+    """
+    exe = _first_existing([QWEN4_LLAMA_BIN / "llama-server"])
+    cmd = [str(exe), "-m", model, "--alias", QWEN4_MODEL_ID, "--host", host, "--port", str(port),
+           "-c", str(context), "-ngl", "999", "--jinja", "--parallel", "1",
+           "--temp", "1.0", "--top-p", "0.95", "--top-k", "20"]
+    if ple:   # the n-gram table from another build's second part (planner.qwen4_table)
+        cmd += ["--ple", ple]
+    if mtp:
+        cmd += ["-md", mtp, "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
+    if idle_unload:   # the model leaves memory after this many idle seconds; the next request loads it again
+        cmd += ["--sleep-idle-seconds", str(idle_unload)]
+    return cmd + (extra or [])
+
+
+def qwen4_native_server_cmd(model: str, host: str, port: int, context: int, ple: str | None = None,
+                            cache_mib: int = 18432, mtp: bool = True, batch: int | None = None,
+                            extra: list[str] | None = None) -> list[str]:
+    """dev86: redlite-qwen4-server, the native Qwen4 runtime behind the OpenAI server core (no llama.cpp). Sampling
+    defaults are the llama-server command's (Qwen's thinking-mode values); --mtp is the file's own MTP block, which
+    the server drops with a note when the cache cannot hold every expert."""
+    exe = _first_existing([REDMETAL_BIN / "redlite-qwen4-server"])
+    cmd = [str(exe), model, "--host", host, "--port", str(port), "--context", str(context), "--cache-mib", str(cache_mib)]
+    if ple:
+        cmd += ["--ple", ple]
+    if batch:
+        cmd += ["--batch", str(batch)]
+    if mtp:
+        cmd += ["--mtp"]
+    return cmd + (extra or [])
+
+
+def run_qwen4_server(cmd: list[str], dry_run: bool = False) -> int:
+    print("[redlite]", " ".join(_quote(x) for x in cmd))
+    return 0 if dry_run else call_native_foreground(cmd)
 
 
 def run_bench(model: str, plan: Plan, prompt_tokens: int, gen_tokens: int, dry_run: bool = False) -> int:

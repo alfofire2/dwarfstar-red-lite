@@ -41,6 +41,35 @@ scripts/regress_m4.sh MODEL [--quick] # complete M4 regression suite (45 checks 
 make sanitize                   # ASan+UBSan build and run of every model-free native test, the GGUF fuzz and the server protocol tests (macOS or Linux)
 bash scripts/build_server.sh    # redlite-server (OpenAI HTTP on rl_engine) + redlite-server-fake (echo backend for tests/test_native_server.py)
 bash scripts/dev/build_ref_llama.sh   # dev-only oracle linked against the bootstrapped llama.cpp (never used at runtime)
+scripts/bootstrap_qwen4.sh      # dev86: second pinned llama.cpp (.deps/llama.cpp-qwen4) for `redlite serve --qwen4` (Qwen4-35B-A3B, models/qwen4/)
+bash scripts/build_qwen4.sh     # dev86: redlite-qwen4 (Qwen4 CPU reference: audit, parity, greedy) + its model-free offline test
+scripts/dev/qwen4_parity.sh MODEL [--long]   # dev86: redlite-qwen4 vs llama.cpp at the Qwen4 pin (oracle: REDLITE_LLAMA_DIR=.deps/llama.cpp-qwen4 REDLITE_REF_NAME=redlite-ref-llama-qwen4 bash scripts/dev/build_ref_llama.sh)
+bash scripts/build_qwen4_metal.sh   # dev86: redlite-qwen4-metal-test (Qwen4 Metal decode vs the CPU reference on a synthetic GGUF; model-free, in make native)
+.deps/redmetal/redlite-qwen4 metal-parity MODEL --tokens IDS [--cache-mib N] [--max-tokens N] [--batch N | --mtp | --verify]   # dev86: Qwen4 Metal decode (--batch N: prefill in chunks; --mtp: the MTP block at every position too, GPU-routed on ISTA IQ3_S needs --cache-mib 18432) vs the CPU reference on a real model; --verify: the MTP verify pass (two tokens, kept or taken back) bit for bit against single Metal steps (18432)
+.deps/redmetal/redlite-qwen4 parity MODEL ... --mtp-ref DUMP [--mtp-eh-ref]   # dev86: the CPU MTP block vs llama.cpp (dump: redlite-ref-llama-qwen4 MODEL mtp --tokens IDS --out DUMP; --mtp-eh-ref starts from llama.cpp's eh_proj output, which is not float32-exact on Q4_K)
+scripts/dev/qwen4_metal_check.sh MODEL [--long]   # dev86: Qwen4 Metal decode and batched prefill vs the CPU reference on a real model, plus one greedy chat answer (passes on ISTA IQ3_S and UD-Q4_K_XL on the M4 Max; REDLITE_QWEN4_PLE, REDLITE_QWEN4_CACHE_MIB, at 17408 or more also the MTP verify and a --mtp answer at REDLITE_QWEN4_MTP_CACHE_MIB, default 18432; --long adds 600 and 2545 ids of tests/fixtures/qwen4_long_ids.txt, past the indexer's 2048)
+RL_QWEN4_PROFILE=1|2|3|4 .deps/redmetal/redlite-qwen4 generate ... --metal   # dev86: per-token decode split on stderr (1: CPU parts and GPU busy time; 2: GPU time per stage and weight type, a command buffer per stage; 3 / 4: the same per prefill chunk)
+RL_QWEN4_ATTN=0 / RL_QWEN4_GPU_ROUTED=0 ...   # dev86 A/B: Qwen4 decode attention on the naive kernels / CPU router even when the cache holds every expert (GPU-routed needs it, e.g. --cache-mib 17408 on ISTA IQ3_S)
+RL_QWEN4_STATE_SG=0 / RL_QWEN4_ROWS_WIDE=0 ...   # dev86 A/B: Qwen4 DeltaNet recurrence one thread per state row (default a SIMD group) / F32 and long Q8_0 decode products on the engine's row kernels (default q4_rows_wide)
+RL_QWEN4_GEMM=0 / RL_QWEN4_ATTN_FA=0 / RL_QWEN4_PAR_ROUTER=0 ...   # dev86 A/B: Qwen4 prefill products of 32+ tokens on the batched row kernels (default float32 dequant + MPS GEMM) / prefill attention on the naive kernels (default attn_fa_b2 while every token attends every position) / chunk router on one thread (default GCD threads)
+RL_QWEN4_FFN_FUSE=0 ...   # dev86 A/B: Qwen4 decode FFN one dispatch per product (default: router + scalar gate, shared gate + up + SiLU, expert down + sum + hyper-connection write fused; redmetal_topk_down_hc)
+RL_QWEN4_GPU_SELECT=0 / RL_QWEN4_ATTN_GATHER=0 / RL_QWEN4_PREFILL_GATHER=0 ...   # dev86 stage 6 A/B: Qwen4 kept blocks past the indexer's top-k chosen on the CPU with a sync per attention layer (default q4_blk_select on the GPU, one command buffer per token, MTP verify past 2048) / decode attention over the kept cells on the naive kernels (default split-K q4_attn_gsplit[_g] + attn_gqa_merge) / prefill chunks past 2048 positions on the naive kernels (default q4_attn_gsplit_gb + q4_attn_gmerge)
+.deps/redmetal/redlite-qwen4 tokenize MODEL --text "..." | --file F [--no-special] [--chat]   # dev86: native Qwen4 tokenizer, ids as the oracle prints them
+.deps/redmetal/redlite-qwen4 generate MODEL --prompt "..." [--chat] [--metal [--batch N] [--mtp | --mtp-measure]] [--max-tokens N] [--cache-mib N]   # dev86: greedy text on the CPU reference (--metal: the Metal path; full residency of ISTA IQ3_S needs --cache-mib 17408; --mtp: depth-1 speculation, the same ids, 18432, RL_QWEN4_MTP_FILL=0 steps the block over the prompt one position at a time; --mtp-measure: MTP drafts at depth 1 and 2 counted, never used, 18432)
+scripts/dev/qwen4_tokenizer_check.sh MODEL   # dev86: native tokenizer vs llama.cpp at the Qwen4 pin, 71 lines in three modes (REDLITE_QWEN4_PLE=FILE for a build without its part 2)
+bash scripts/build_qwen4_server.sh   # dev86: redlite-qwen4-server, the OpenAI server core on the Qwen4 Metal runtime (in make native)
+.deps/redmetal/redlite-qwen4-server MODEL --ple TABLE [--port P] [--context N] [--cache-mib N] [--mtp]   # dev86: Qwen4 template, reasoning_content, tool calls, prefix reuse and a state mark (rewind to the last prompt)
+redlite serve --qwen4 NAME --native   # dev86: starts redlite-qwen4-server instead of llama-server (context 65536, 18432 MiB and --mtp on >= 40 GiB)
+.deps/redmetal/redlite-qwen4 tokenize MODEL --chat-json FILE   # dev86: one OpenAI request body per line -> the ids the server core renders
+python3 scripts/dev/qwen4_chat_check.py MODEL [--ple TABLE] [--port P]   # dev86: the server core's Qwen4 template vs llama.cpp's /apply-template + /tokenize, 10 conversations
+python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE [--mtp]   # dev86: server greedy == generate --chat --metal, reuse and rewind == cold, tool round trip, SIGINT
+redlite serve --qwen4 NAME [--idle-unload S]   # dev86: a Qwen4 build by path, alias or folder (ista-iq3s, swift-q4, ISTA-IQ3_S); a build without its n-gram table borrows one (--ple); --idle-unload: llama-server --sleep-idle-seconds S
+redlite download qwen4-ista-iq3s | qwen4-ista-iq3xxs | qwen4-swift-iq3s | qwen4-swift-q4 | qwen4-table   # dev86: part 1 of ISTA-DASLab's / Swift's builds, or the n-gram table alone (11.52 GB)
+redlite delegate --cwd DIR [--session NAME] [--review N] "TASK"   # dev86: one task for the local Qwen4 through pi; exit 0, 124 time limit, 125 loop, 126 hung tool call (docs/REDLITE_DEV86_SUBAGENT.md)
+redlite setup-claude-code [--project DIR]   # dev86: installs the redlite-worker skill (Claude Code plans and reviews, the local Qwen4 writes)
+python3 scripts/dev/agent_eval.py --qwen4 --port P --server-log LOG --suite hard|xhard --driver pi|delegate|review|claude [--thinking E] [--energy BIN] --json OUT   # dev86: agent suites against redlite serve --qwen4
+python3 scripts/dev/agent_tasks_xhard.py --selftest   # dev86: every xhard fixture fails its hidden check, every reference solution passes it
+python3 scripts/dev/xhard_report.py xhard_NAME_EFFORT_DRIVER_rRUN.json ...   # dev86: Markdown tables of xhard runs (summary and per task)
 make bootstrap                  # clone+build the pinned llama.cpp and oversized-moe-runtime into .deps/ (Apple Silicon only, slow)
 ```
 
@@ -91,7 +120,8 @@ bash scripts/dev/build_ref_sampler.sh && python3 scripts/dev/compare_sampler.py 
 .deps/redmetal/redlite-layer-audit     MODEL --tensors
 ```
 
-There is no hosted CI: the GitHub CI of dev28 was removed on 2026-10-03 (hosted runners are paid). Before every
+Hosted CI is `.github/workflows/ci.yml` (removed on 2026-10-03, restored when the repository went public): a Linux
+job (portable native subset, sanitizers, tests, ruff) and a macOS job that runs `scripts/dev/local_ci.sh`. Before every
 merge run `scripts/dev/local_ci.sh` (ruff, compileall, `make native` and `make sanitize` with warnings as
 failures, `make test`; macOS or Linux), plus the model checks below for native changes.
 `scripts/package_release.sh` builds the arm64 release tarball (`-mcpu=apple-m1`,
@@ -168,6 +198,19 @@ router near-tie at position 1035 is documented in `docs/REDLITE_DEV18_ENGINE.md`
    (`rl_stop_scan`), and state reuse across requests only when the new prompt ids extend the
    held ids exactly (`rl_prefix_reuse`; `server.reuse_greedy` checks warm == cold greedy).
 
+6. **Qwen4 (dev86).** `redlite/worker.py` is the sub-agent layer behind `redlite delegate`: it runs the pi coding
+   agent against `redlite serve --qwen4` (llama.cpp), watches pi's event stream (loop guard, tool-call timeout,
+   retries), keeps the event logs and writes the report a planner reads; it never talks to the model itself. Its
+   tests use fake pi scripts (`tests/test_worker.py`). The native files are `redlite_native_qwen4.[ch]` (CPU
+   reference of the whole graph, the oracle), `redmetal_qwen4.m` (Metal decode and prefill behind `rl_qwen4`,
+   its own queue: it must attach the expert pool's slab residency set, as `redmetal_engine.m` does; real-model parity
+   on two files, short prompts), `redlite_native_qwen4_private.h`, `redlite_native_qwen4_cli.c` (`redlite-qwen4`),
+   `redlite_native_qwen4_fixture.[ch]` (the synthetic `qwen4exp` GGUF shared by `redlite_native_qwen4_offline_test.c`
+   and `redlite_native_qwen4_metal_test.c`); `scripts/qwen4_metal_sources.sh` lists the Metal sources.
+   `redlite_native_qwen4_server_cli.c` (`redlite-qwen4-server`) binds the shared server core to it; the core renders
+   Qwen4's template itself (`RL_TOOLS_QWEN4`, picked from the GGUF template), so a change there must keep
+   `tests/test_native_server*.py` green and Qwen3's rendering unchanged.
+
 ### Native source conventions
 
 File prefixes tell you what a file is:
@@ -235,7 +278,8 @@ executables, so ABI-visible changes there affect both layers.
 
 - **The pinned llama.cpp is an oracle only.** `scripts/dev/ref_llama/` dumps
   activations/logits/greedy tokens for comparison; it must never be linked into a
-  runtime binary, and Python stays development-only.
+  runtime binary, and Python stays development-only. The parity oracle must run on Metal: llama.cpp's CPU backend
+  quantizes the activations and differs by the order of 1e-2 (dev86, `docs/WHAT_DID_NOT_WORK.md`).
 - **Honesty about validation is a project rule.** Docs and CHANGELOG distinguish
   "implemented", "synthetically tested", and "field-validated" **naming the machine**:
   the dev18 record and the 24 GiB memory policy come from an Apple M4 Pro / 24 GiB;

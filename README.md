@@ -150,6 +150,36 @@ redlite serve --native --coder --context 65536 --port 8080   # the best Coder fi
 pi --provider redlite --model qwen3-next-80b-a3b-redlite
 ```
 
+**Qwen4-35B-A3B (dev86, through llama.cpp).** Qwen's December 2026 model (35B, 3B active, thinking, a native
+1M context) is a stronger coding agent than Qwen3-Coder-Next. Red Lite's own Metal code matches its CPU reference
+on two Qwen4 files over short prompts and on ISTA-DASLab's IQ3_S over 2551 tokens. On that file, with every expert
+resident and no MTP, it decodes about 71 tok/s and reads a 1546-token prompt at about 850 tok/s (M4 Max); llama.cpp
+on the same file decodes 78 tok/s without the MTP draft and about 105 with it, and reads a 3440-token prompt at
+about 1190 tok/s. The native MTP block matches llama.cpp's; with its drafts (`redlite-qwen4 generate --metal --mtp`,
+the greedy text unchanged) the native decode reaches about 85 tok/s on code and 77 on prose (72 without them). So the launcher serves Qwen4 through
+a pinned llama.cpp with the settings measured on the M4 Max 48 GiB:
+
+- Unsloth's UD-Q4_K_XL with the MTP head: 106 tok/s decode, 880 to 915 tok/s prompt ingestion, a 262,144-token
+  context (three passphrases found in a 251K-token prompt, decode still 88 tok/s there).
+- The hard agent suite: 12 of 12 in about 290 s per run, where CG2 takes 710 to 984 s.
+- Not measured on 24 GiB. Plan of the native port and all numbers: `docs/REDLITE_DEV86_QWEN4_PLAN.md`.
+- `redlite serve --qwen4 NAME --native` serves it on Red Lite's own runtime instead (`redlite-qwen4-server`: the
+  same OpenAI API, reasoning and tool calls; its chat template gives llama.cpp's ids on 10 conversations). Past 2048
+  positions it now decodes about 67 tok/s at a 20K-token prompt, 78 with the MTP draft (was 30), and reads such a
+  prompt at about 730 tok/s; through pi the hard suite took 287 s for 5 of 6 tasks at 71 tok/s decode, where
+  llama.cpp takes about 290 s at 100 tok/s (one run each). llama.cpp stays the default.
+
+```bash
+scripts/bootstrap_qwen4.sh                 # once: the llama.cpp that knows Qwen4
+redlite download qwen4 && redlite download qwen4-mtp     # 36.2 GB + 2 GB
+redlite serve --qwen4 --port 8080          # thinking on, MTP, 262144 context on a 48 GiB Mac
+redlite serve --qwen4 ista-iq3s --native   # the same API on Red Lite's own Metal runtime (make native first)
+redlite setup-pi --qwen4 --port 8080 && pi --provider redlite-qwen4 --model qwen4-35b-a3b
+# the local model as a sub-agent that writes code (docs/REDLITE_DEV86_SUBAGENT.md):
+redlite delegate --cwd PROJECT --session NAME "the task, with how to verify it"
+redlite setup-claude-code                  # Claude Code plans and reviews, Qwen4 writes through redlite delegate
+```
+
 **Steering** (dev52). Turn the model's style or topic with a vector added to its residual stream:
 
 ```bash
@@ -308,6 +338,17 @@ In short:
   36–38.
 - **Long prompts** (M4 Max, Red Lite CF2): ingestion / decode 513 / 48 tok/s at 62K tokens, 318 / 33 at 127K,
   174 / 22 at 256K (dev66). On the 24 GiB M4 Pro with the 4 GiB cache: 168 / 15 at 62K, 96 / 10.5 at 127K (0.8.0).
+- **Qwen4-35B-A3B as a sub-agent** (dev86, M4 Max, llama.cpp behind `redlite serve --qwen4`, not Red Lite's Metal
+  code; one run per setting, nothing on 24 GiB): ISTA-DASLab's IQ3_S (16.61 GB) decodes 110.7 / 91.3 tok/s on code /
+  prose with 24.6 GiB resident, as fast as UD-Q4_K_XL (24.72 GB, 97.8 to 105.9 / 81.4 to 88.0), at a KL divergence
+  of 0.074 against 0.030. The MTP head at depth 2 adds 41 % on code and 17 % on prose. The six-task agent suite
+  passes at every effort and on almost every file, so it no longer ranks them. Two runs of the ten-task xhard suite
+  through `redlite delegate` (thinking high, 131072 context) did not rank five builds either: each passed 7 to 9
+  tasks per run, and the two runs used different loop guards. On one build, effort `xhigh` and one round of self
+  review wrote 1.4 to 1.7 times the tokens of `high` in more than twice the time and passed no more tasks. Over
+  seven runs on four builds `low` passed 59 of 70 tasks against `high`'s 67 of 80, with 0.83 times the tokens; two
+  runs of one build differed more than the efforts did, so `high` stays the default. `--idle-unload SECONDS` gives the memory back between uses
+  ([FINDINGS, section 11](docs/FINDINGS.md#11-qwen4-as-a-local-sub-agent)).
 - Why, and what did not work: [docs/FINDINGS.md](docs/FINDINGS.md). The charts are drawn from
   `benchmarks/charts.json` by `scripts/dev/make_charts.py`.
 

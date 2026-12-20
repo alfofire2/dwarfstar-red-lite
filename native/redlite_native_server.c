@@ -461,12 +461,55 @@ static const struct rl_json *jget(const struct rl_json *o, const char *key) {
     return NULL;
 }
 
+/* dev86: a JSON number as nlohmann::json writes it after parsing (llama.cpp re-serializes tools and tool-call arguments
+ * that way): an integer in its plain form, a float in its shortest round-trip digits, as d.ddd with ".0" when integral
+ * while -4 < digits before the point <= 15, else as d.ddde+XX. ponytail: integers past int64 are not handled as
+ * llama.cpp handles them (it wraps them). */
+static void put_number_nlohmann(sb *b, const char *text) {
+    if (!strpbrk(text, ".eE")) {
+        errno = 0;
+        char *end = NULL;
+        const long long v = strtoll(text, &end, 10);
+        if (!errno && end && !*end) { sb_printf(b, "%lld", v); return; }
+        sb_puts(b, text);
+        return;
+    }
+    const double v = strtod(text, NULL);
+    if (!isfinite(v)) { sb_puts(b, text); return; }
+    char e[40];
+    int p = 1;
+    for (; p < 17; ++p) { snprintf(e, sizeof(e), "%.*e", p - 1, v); if (strtod(e, NULL) == v) break; }
+    if (p == 17) snprintf(e, sizeof(e), "%.16e", v);
+    /* e: [-]d[.ddd]e[+-]XX -> sign, digits, exponent */
+    const char *q = e;
+    if (*q == '-') { sb_puts(b, "-"); q++; }
+    char digits[24];
+    size_t nd = 0;
+    for (; *q && *q != 'e'; ++q) if (*q != '.' && nd + 1u < sizeof(digits)) digits[nd++] = *q;
+    while (nd > 1u && digits[nd - 1u] == '0') nd--;
+    digits[nd] = 0;
+    const int x = *q == 'e' ? atoi(q + 1) : 0;
+    const int n = x + 1;   /* digits before the point */
+    if (-4 < n && n <= 15) {
+        if (n <= 0) { sb_puts(b, "0."); for (int i = n; i < 0; ++i) sb_puts(b, "0"); sb_puts(b, digits); }
+        else if ((size_t)n >= nd) { sb_puts(b, digits); for (size_t i = nd; i < (size_t)n; ++i) sb_puts(b, "0"); sb_puts(b, ".0"); }
+        else { sb_put(b, digits, (size_t)n); sb_puts(b, "."); sb_puts(b, digits + n); }
+    } else {
+        sb_put(b, digits, 1u);
+        if (nd > 1u) { sb_puts(b, "."); sb_puts(b, digits + 1); }
+        sb_printf(b, "e%c%02d", x < 0 ? '-' : '+', x < 0 ? -x : x);
+    }
+}
+
 /* Python's json.dumps(value, ensure_ascii=False) layout, as chat templates' tojson writes it. Numbers keep their
- * written form (ponytail: json.dumps would print 1E5 as 100000.0; clients send plain numbers). */
-static void jdump(sb *b, const struct rl_json *v) {
+ * written form (ponytail: json.dumps would print 1E5 as 100000.0; clients send plain numbers); dev86: nlohmann = 1
+ * writes them as put_number_nlohmann (Qwen4, llama.cpp's form). */
+static void jdump2(sb *b, const struct rl_json *v, int nlohmann);
+static void jdump(sb *b, const struct rl_json *v) { jdump2(b, v, 0); }
+static void jdump2(sb *b, const struct rl_json *v, int nlohmann) {
     switch (v->type) {
         case 's': json_str(b, v->str, strlen(v->str)); break;
-        case 'n': sb_puts(b, v->str); break;
+        case 'n': if (nlohmann) put_number_nlohmann(b, v->str); else sb_puts(b, v->str); break;
         case 't': sb_puts(b, "true"); break;
         case 'f': sb_puts(b, "false"); break;
         case 'z': sb_puts(b, "null"); break;
@@ -476,7 +519,7 @@ static void jdump(sb *b, const struct rl_json *v) {
             for (uint32_t i = 0; i < v->count; ++i) {
                 if (i) sb_puts(b, ", ");
                 if (obj) { json_str(b, v->keys[i], strlen(v->keys[i])); sb_puts(b, ": "); }
-                jdump(b, &v->items[i]);
+                jdump2(b, &v->items[i], nlohmann);
             }
             sb_puts(b, obj ? "}" : "]");
         }
@@ -490,6 +533,7 @@ typedef struct {
     int content_null;
     rl_tool_call calls[RL_SERVER_MAX_TOOL_CALLS];
     uint32_t call_count;
+    char *reasoning, *tool_call_id;   /* dev86 */
 } msg_state;
 
 static void tool_call_clear(rl_tool_call *c) {
@@ -589,11 +633,14 @@ static int message_member(jp *j, const char *key, void *user) {
         if (jis_null(j)) return jliteral(j, "null");
         return jfail(j, "\"function_call\" is not supported; use \"tool_calls\"");
     }
-    return jskip(j);   /* tool_call_id, name, ... */
+    /* dev86: kept for Qwen4's template (strings only; anything else is ignored as before) */
+    if (strcmp(key, "reasoning_content") == 0 && j->p < j->end && *j->p == '"') { free(m->reasoning); m->reasoning = NULL; return jstring(j, &m->reasoning); }
+    if (strcmp(key, "tool_call_id") == 0 && j->p < j->end && *j->p == '"') { free(m->tool_call_id); m->tool_call_id = NULL; return jstring(j, &m->tool_call_id); }
+    return jskip(j);   /* name, ... */
 }
 
 static void msg_state_free(msg_state *m) {
-    free(m->role); sb_free(&m->content);
+    free(m->role); sb_free(&m->content); free(m->reasoning); free(m->tool_call_id);
     for (uint32_t i = 0; i < m->call_count; ++i) tool_call_clear(&m->calls[i]);
 }
 
@@ -634,6 +681,8 @@ static int parse_messages(jp *j, rl_chat_request *req) {
         msg->content = m.content.data;
         memcpy(msg->tool_calls, m.calls, sizeof(m.calls));
         msg->tool_call_count = m.call_count;
+        msg->reasoning = m.reasoning;
+        msg->tool_call_id = m.tool_call_id;
         req->message_count++;
         jws(j);
         if (j->p < j->end && *j->p == ',') { j->p++; jws(j); continue; }
@@ -662,6 +711,15 @@ static int stop_string(jp *j, rl_chat_request *req) {
     if (!n || n > RL_SERVER_MAX_STOP_BYTES) { free(s); return jfail(j, "stop sequences must be 1 to 256 bytes long"); }
     req->stop[req->stop_count++] = s;
     return 1;
+}
+
+static int template_kwargs_member(jp *j, const char *key, void *user) {   /* dev86: enable_thinking (Qwen4) */
+    rl_chat_request *req = (rl_chat_request *)user;
+    if (strcmp(key, "enable_thinking") == 0 && j->p < j->end && (*j->p == 't' || *j->p == 'f')) {
+        req->enable_thinking = *j->p == 't';
+        return jliteral(j, req->enable_thinking ? "true" : "false");
+    }
+    return jskip(j);
 }
 
 static int request_member(jp *j, const char *key, void *user) {
@@ -775,6 +833,14 @@ static int request_member(jp *j, const char *key, void *user) {
         if (jis_null(j)) return jliteral(j, "null");
         return jfail(j, "\"functions\" is not supported; use \"tools\"");
     }
+    if (strcmp(key, "reasoning_effort") == 0 && j->p < j->end && *j->p == '"') {   /* dev86: read by Qwen4's template */
+        char *e = NULL;
+        if (!jstring(j, &e)) return 0;
+        snprintf(req->reasoning_effort, sizeof(req->reasoning_effort), "%s", strlen(e) < sizeof(req->reasoning_effort) ? e : "?");
+        free(e);
+        return 1;
+    }
+    if (strcmp(key, "chat_template_kwargs") == 0 && j->p < j->end && *j->p == '{') return jobject(j, template_kwargs_member, req);
     return jskip(j); /* model, user, stream_options, ... are accepted and ignored */
 }
 
@@ -783,6 +849,8 @@ void rl_chat_request_free(rl_chat_request *req) {
     for (uint32_t i = 0; i < req->message_count; ++i) {
         free(req->messages[i].role);
         free(req->messages[i].content);
+        free(req->messages[i].reasoning);
+        free(req->messages[i].tool_call_id);
         for (uint32_t k = 0; k < req->messages[i].tool_call_count; ++k) tool_call_clear(&req->messages[i].tool_calls[k]);
     }
     free(req->messages);
@@ -823,6 +891,7 @@ int rl_chat_request_parse(const char *body, size_t len, rl_chat_request *out, ch
     out->min_p = -1.0f;
     out->presence_penalty = NAN;
     out->frequency_penalty = NAN;
+    out->enable_thinking = -1;
     if (error && error_cap) error[0] = '\0';
     jp j = {body, body + len, 0, error, error_cap};
     int ok = jobject(&j, request_member, out);
@@ -1008,8 +1077,123 @@ static void render_xml(sb *b, const rl_chat_request *req) {
     }
 }
 
+const char *rl_server_qwen4_effort(const rl_chat_request *req, char *error, size_t cap) {
+    static const char *const known[] = {"off", "low", "high", "xhigh"};
+    const char *e = req->reasoning_effort;
+    const char *effort = !e[0] ? NULL : strcmp(e, "none") == 0 ? "off" : NULL;
+    for (size_t i = 0; e[0] && !effort && i < sizeof(known) / sizeof(known[0]); ++i) if (strcmp(e, known[i]) == 0) effort = known[i];
+    if (e[0] && !effort) {
+        set_error(error, cap, "reasoning_effort \"%s\" is not supported by the chat template, supported levels: low, high, xhigh", e);
+        return NULL;
+    }
+    if (req->enable_thinking == 0) {
+        if (effort && strcmp(effort, "off") != 0) {
+            set_error(error, cap, "Conflicting thinking settings: enable_thinking=false with reasoning_effort=%s.", effort);
+            return NULL;
+        }
+        return "off";
+    }
+    return effort ? effort : "high";
+}
+
+/* dev86: Qwen4-35B-A3B, as llama.cpp at the Qwen4 pin renders the GGUF's template (tests/fixtures/chat_template_qwen4.jinja;
+ * scripts/dev/qwen4_chat_check.py compares the ids with llama-server's): llama.cpp hands the template each tool as
+ * {"type", "function": {"name", "description", "parameters"}} and string arguments parsed to objects, numbers in
+ * nlohmann's form. Tool results that answer the previous assistant's calls by id are put in the calls' order. */
+static void render_qwen4(sb *b, const rl_chat_request *req) {
+    const char *effort = rl_server_qwen4_effort(req, NULL, 0);
+    if (!effort) effort = "high";   /* the backend refuses such a request before rendering it */
+    sb_puts(b, "<|im_start|>system\nReasoning effort is set to "); sb_puts(b, effort); sb_puts(b, ".");
+    if (req->tools) {
+        sb_puts(b, "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n"
+                   "You are provided with function signatures within <tools></tools> XML tags:\n<tools>\n");
+        for (uint32_t i = 0; i < req->tools->count; ++i) {
+            const struct rl_json *t = &req->tools->items[i];
+            if (jget(t, "function")) t = jget(t, "function");
+            const struct rl_json *name = jget(t, "name"), *desc = jget(t, "description"), *params = jget(t, "parameters");
+            sb_puts(b, "{\"type\": \"function\", \"function\": {\"name\": ");
+            jdump2(b, name, 1);
+            sb_puts(b, ", \"description\": ");
+            if (desc && desc->type == 's') jdump2(b, desc, 1); else sb_puts(b, "\"\"");
+            sb_puts(b, ", \"parameters\": ");
+            if (params && params->type == 'o') jdump2(b, params, 1); else sb_puts(b, "{}");
+            sb_puts(b, "}}\n");
+        }
+        sb_puts(b, "</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n"
+                   "<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>");
+    }
+    sb_puts(b, "<|im_end|>\n");
+    /* the template's tool-result ordering: a run of tool messages is sorted by the index of its tool_call_id among the
+     * last assistant message's call ids when every one of them is found, else kept in input order */
+    const uint32_t n = req->message_count;
+    uint32_t *order = (uint32_t *)malloc((size_t)n * sizeof(uint32_t) + 1u), *pos = (uint32_t *)malloc((size_t)n * sizeof(uint32_t) + 1u);
+    if (!order || !pos) { free(order); free(pos); b->oom = 1; return; }
+    const rl_chat_message *calls_of = NULL;   /* the last assistant message seen */
+    for (uint32_t i = 0; i < n;) {
+        if (!is_role(&req->messages[i], "tool")) {
+            if (is_role(&req->messages[i], "assistant")) calls_of = &req->messages[i];
+            order[i] = i; i++;
+            continue;
+        }
+        uint32_t end = i;
+        int resolved = 1;
+        for (; end < n && is_role(&req->messages[end], "tool"); ++end) {
+            const char *cid = req->messages[end].tool_call_id;
+            pos[end] = UINT32_MAX;
+            for (uint32_t k = 0; cid && calls_of && k < calls_of->tool_call_count && pos[end] == UINT32_MAX; ++k)
+                if (calls_of->tool_calls[k].id && strcmp(calls_of->tool_calls[k].id, cid) == 0) pos[end] = k;
+            if (pos[end] == UINT32_MAX) resolved = 0;
+        }
+        for (uint32_t k = i; k < end; ++k) order[k] = k;
+        if (resolved)   /* a stable insertion sort by position (a run is a handful of messages) */
+            for (uint32_t k = i + 1u; k < end; ++k) {
+                const uint32_t v = order[k];
+                uint32_t at = k;
+                while (at > i && pos[order[at - 1u]] > pos[v]) { order[at] = order[at - 1u]; at--; }
+                order[at] = v;
+            }
+        i = end;
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        const rl_chat_message *m = &req->messages[order[i]];
+        if (is_role(m, "assistant")) {
+            sb_puts(b, "<|im_start|>assistant\n<think>");
+            if (m->reasoning) put_trimmed(b, m->reasoning);
+            sb_puts(b, "</think>");
+            put_trimmed(b, m->content);
+            for (uint32_t k = 0; k < m->tool_call_count; ++k) {
+                const rl_tool_call *tc = &m->tool_calls[k];
+                sb_puts(b, "<tool_call>\n<function="); sb_puts(b, tc->name); sb_puts(b, ">\n");
+                struct rl_json *parsed = NULL;
+                const struct rl_json *args = tc->arguments;
+                if (args && args->type == 's') { parsed = jparse_text(args->str, strlen(args->str)); args = parsed; }
+                for (uint32_t a = 0; args && args->type == 'o' && a < args->count; ++a) {   /* ponytail: other arguments render none */
+                    sb_puts(b, "<parameter="); sb_puts(b, args->keys[a]); sb_puts(b, ">\n");
+                    if (args->items[a].type == 's') sb_puts(b, args->items[a].str); else jdump2(b, &args->items[a], 1);
+                    sb_puts(b, "\n</parameter>\n");
+                }
+                rl_json_free(parsed);
+                sb_puts(b, "</function>\n</tool_call>");
+            }
+            sb_puts(b, "<|im_end|>\n");
+        } else if (is_role(m, "tool")) {
+            sb_puts(b, "<|im_start|>tool\n"); sb_puts(b, m->content); sb_puts(b, "\n<|im_end|>\n");
+        } else {
+            put_msg(b, m);
+        }
+    }
+    free(order); free(pos);
+    sb_puts(b, "<|im_start|>assistant\n<think>");
+    if (strcmp(effort, "off") == 0) sb_puts(b, "</think>");
+}
+
 char *rl_server_prompt(const rl_chat_request *req, int tool_format) {
     sb b = {0};
+    if (tool_format == RL_TOOLS_QWEN4) {   /* dev86: its own generation prompt */
+        render_qwen4(&b, req);
+        if (b.oom) { sb_free(&b); return NULL; }
+        return b.data;
+    }
     if (req->message_count) {
         if (tool_format == RL_TOOLS_XML) render_xml(&b, req);
         else render_json(&b, req);
@@ -1022,6 +1206,7 @@ char *rl_server_prompt(const rl_chat_request *req, int tool_format) {
 char *rl_server_chatml(const rl_chat_request *req) { return rl_server_prompt(req, RL_TOOLS_JSON); }
 
 int rl_server_tool_format(const char *chat_template) {
+    if (chat_template && strstr(chat_template, "Reasoning effort is set to ")) return RL_TOOLS_QWEN4;
     return chat_template && strstr(chat_template, "<function=") ? RL_TOOLS_XML : RL_TOOLS_JSON;
 }
 
@@ -1183,9 +1368,16 @@ typedef struct {
     int tools_on;      /* dev59: the request has tools: <tool_call> switches the rest of the output to capture */
     int capturing;
     sb calls;          /* the output from the first <tool_call> on */
+    /* dev86 (Qwen4 with thinking on): the output starts inside the prompt's <think>; up to </think> it goes out as
+     * reasoning_content (whitespace around it dropped), then the content starts after the whitespace that follows */
+    int thinking;
+    int reasoning_started;
+    int skip_ws;
+    sb reasoning;      /* non-streaming: the whole reasoning */
 } sink_state;
 
 static const char RL_TOOL_OPEN[] = "<tool_call>";
+static const char RL_THINK_CLOSE[] = "</think>";
 static const char RL_TOOL_CLOSE[] = "</tool_call>";
 
 static int is_space(char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; }
@@ -1218,12 +1410,12 @@ static int sse_headers(sink_state *s) {
     return ok;
 }
 
-static int sse_content(sink_state *s, const char *bytes, size_t n) {
+static int sse_delta(sink_state *s, const char *field, const char *bytes, size_t n) {
     if (!n) return 1;
     if (!sse_headers(s)) return 0;
     sb b = {0};
     chunk_prefix(s, &b);
-    sb_puts(&b, "{\"content\":");
+    sb_printf(&b, "{\"%s\":", field);
     json_str(&b, bytes, n);
     sb_puts(&b, "},\"logprobs\":null,\"finish_reason\":null}]}\n\n");
     const int ok = sse_send(s, &b);
@@ -1233,15 +1425,62 @@ static int sse_content(sink_state *s, const char *bytes, size_t n) {
 
 static int sink_out(sink_state *s, const char *bytes, size_t n) {
     if (!n) return 1;
-    if (s->stream) return sse_content(s, bytes, n);
+    if (s->stream) return sse_delta(s, "content", bytes, n);
     sb_put(&s->text, bytes, n);
     return !s->text.oom;
+}
+
+static int reasoning_out(sink_state *s, const char *bytes, size_t n) {   /* dev86 */
+    if (!n) return 1;
+    s->reasoning_started = 1;
+    if (s->stream) return sse_delta(s, "reasoning_content", bytes, n);
+    sb_put(&s->reasoning, bytes, n);
+    return !s->reasoning.oom;
+}
+
+static int sink_emit(void *user, const char *bytes, size_t len);
+
+/* dev86: the thinking section. Leading whitespace is dropped, trailing whitespace and a partial </think> wait. */
+static int think_emit(sink_state *s, const char *bytes, size_t len) {
+    sb_put(&s->pending, bytes, len);
+    if (s->pending.oom) return 0;
+    char *marker[1] = {(char *)RL_THINK_CLOSE};
+    size_t k = 0;
+    const int found = rl_stop_scan(s->pending.data, s->pending.len, marker, 1u, &k);
+    size_t start = 0;
+    if (!s->reasoning_started) while (start < k && is_space(s->pending.data[start])) start++;
+    size_t end = k;
+    while (end > start && is_space(s->pending.data[end - 1u])) end--;
+    if (!found) {
+        const size_t u = start + rl_utf8_complete_prefix(s->pending.data + start, end - start);
+        if (!reasoning_out(s, s->pending.data + start, u - start)) return 0;
+        memmove(s->pending.data, s->pending.data + u, s->pending.len - u);
+        s->pending.len -= u;
+        return 1;
+    }
+    if (!reasoning_out(s, s->pending.data + start, end - start)) return 0;
+    s->thinking = 0;
+    s->skip_ws = 1;
+    const size_t after = k + sizeof(RL_THINK_CLOSE) - 1u, rest = s->pending.len - after;
+    char *tail = rest ? (char *)malloc(rest) : NULL;
+    if (rest && !tail) return 0;
+    if (rest) memcpy(tail, s->pending.data + after, rest);
+    s->pending.len = 0;
+    const int ok = !rest || sink_emit(s, tail, rest);
+    free(tail);
+    return ok;
 }
 
 static int sink_emit(void *user, const char *bytes, size_t len) {
     sink_state *s = (sink_state *)user;
     if (s->stop_matched) return 0;
     if (s->client_gone || (s->stop && *s->stop)) { s->stopped = 1; return 0; }
+    if (s->thinking) return think_emit(s, bytes, len);
+    if (s->skip_ws) {
+        while (len && is_space(*bytes)) { bytes++; len--; }
+        if (!len) return 1;
+        s->skip_ws = 0;
+    }
     if (s->capturing) { sb_put(&s->calls, bytes, len); return !s->calls.oom; }
     sb_put(&s->pending, bytes, len);
     if (s->pending.oom) return 0;
@@ -1440,7 +1679,7 @@ static int parse_tool_calls(const char *text, size_t len, int format, const stru
         const char *close = find(p, end, RL_TOOL_CLOSE);
         if (!close) return 0;
         out_call *c = &calls[(*count)++];
-        if (format == RL_TOOLS_XML) {
+        if (format == RL_TOOLS_XML || format == RL_TOOLS_QWEN4) {
             if (!parse_xml_call(p, close, tools, c)) return 0;
         } else if (!parse_json_call(p, close, c)) {
             free(c->name); free(c->arguments); c->name = c->arguments = NULL;
@@ -1488,14 +1727,26 @@ static void run_chat(int fd, const rl_server_backend *backend, rl_chat_request *
     s.stops = req.stop;
     s.stop_count = req.stop_count;
     s.tools_on = req.tools != NULL;
+    if (backend->tool_format == RL_TOOLS_QWEN4) {   /* dev86: an effort the template refuses is the backend's 400 */
+        const char *effort = rl_server_qwen4_effort(&req, NULL, 0);
+        s.thinking = effort && strcmp(effort, "off") != 0;
+    }
 
     rl_server_result result = {0};
     int status = 500;
     const int ok = backend->generate(backend->ctx, &req, sink_emit, &s, &result, &status, error, sizeof(error));
 
-    /* flush a held-back tail: a partial stop-sequence prefix, or incomplete UTF-8 (escaped as U+FFFD) */
+    /* flush a held-back tail: a partial stop-sequence prefix, or incomplete UTF-8 (escaped as U+FFFD); dev86: in a
+     * thinking section that never closed, the reasoning (trailing whitespace dropped) */
     if (ok && s.pending.len && !s.client_gone && !s.stop_matched) {
-        sink_out(&s, s.pending.data, s.pending.len);
+        if (s.thinking) {
+            size_t e = s.pending.len, b0 = 0;
+            while (e && is_space(s.pending.data[e - 1u])) e--;
+            if (!s.reasoning_started) while (b0 < e && is_space(s.pending.data[b0])) b0++;
+            reasoning_out(&s, s.pending.data + b0, e - b0);
+        } else {
+            sink_out(&s, s.pending.data, s.pending.len);
+        }
         s.pending.len = 0;
     }
     /* dev59: the captured calls; output that is not a well-formed call goes out as text, nothing is lost */
@@ -1559,6 +1810,7 @@ static void run_chat(int fd, const rl_server_backend *backend, rl_chat_request *
         sb_puts(&b, ",\"system_fingerprint\":null,\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":");
         if (call_count && !s.text.len) sb_puts(&b, "null");
         else json_str(&b, s.text.data ? s.text.data : "", s.text.len);
+        if (s.reasoning.len) { sb_puts(&b, ",\"reasoning_content\":"); json_str(&b, s.reasoning.data, s.reasoning.len); }
         if (call_count) { sb_puts(&b, ",\"tool_calls\":"); put_tool_calls(&b, calls, call_count, id, 0); }
         sb_printf(&b, "},\"logprobs\":null,\"finish_reason\":\"%s\"}],\"usage\":{\"prompt_tokens\":%u,\"completion_tokens\":%u,\"total_tokens\":%u,"
             "\"prompt_tokens_details\":{\"cached_tokens\":%u}}}",
@@ -1576,6 +1828,7 @@ static void run_chat(int fd, const rl_server_backend *backend, rl_chat_request *
     sb_free(&s.pending);
     sb_free(&s.text);
     sb_free(&s.calls);
+    sb_free(&s.reasoning);
 }
 
 /* ------------------------------------------------------------------ FIFO request queue (dev29) */

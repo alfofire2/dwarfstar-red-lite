@@ -74,6 +74,8 @@ struct rl_tokenizer {
     uint8_t byte_to_utf8_len[256];
     int32_t byte_token[256];   /* id of the token whose text is byte_to_utf8[b] */
     int32_t eos, bos, endoftext, im_end;
+    uint16_t letter_flags; /* what a letter run is made of: letters (qwen2), letters and combining marks (qwen4) */
+    int ignore_merges;     /* qwen4: a pre-tokenized word that is itself a token is not split */
 };
 
 static uint32_t utf8_encode(uint32_t cp, char *out) {
@@ -139,15 +141,19 @@ static void sort_special(const rl_tokenizer *t) {
 
 rl_tokenizer *rl_tokenizer_create(const rl_gguf_model *model, char *error, size_t cap) {
     if (!model || !model->tokens || !model->vocab_count) { if (error && cap) snprintf(error, cap, "GGUF has no tokenizer vocabulary"); return NULL; }
+    /* llama.cpp at the Qwen4 pin: "qwen4" = the Qwen3.5 split (combining marks belong to letter runs) + ignore_merges */
+    const int qwen4 = model->tokenizer_pre && strcmp(model->tokenizer_pre, "qwen4") == 0;
     if (!model->tokenizer_model || strcmp(model->tokenizer_model, "gpt2") != 0 ||
-        !model->tokenizer_pre || strcmp(model->tokenizer_pre, "qwen2") != 0) {
-        if (error && cap) snprintf(error, cap, "unsupported tokenizer %s/%s (expected gpt2/qwen2)",
+        !model->tokenizer_pre || (!qwen4 && strcmp(model->tokenizer_pre, "qwen2") != 0)) {
+        if (error && cap) snprintf(error, cap, "unsupported tokenizer %s/%s (expected gpt2 with qwen2 or qwen4)",
             model->tokenizer_model ? model->tokenizer_model : "?", model->tokenizer_pre ? model->tokenizer_pre : "?");
         return NULL;
     }
     rl_tokenizer *t = (rl_tokenizer *)calloc(1, sizeof(*t));
     if (!t) return NULL;
     t->model = model;
+    t->letter_flags = qwen4 ? (uint16_t)(FLAG_LETTER | FLAG_ACCENT) : (uint16_t)FLAG_LETTER;
+    t->ignore_merges = qwen4;
     t->vocab = model->vocab_count;
     t->eos = model->eos_id; t->bos = model->bos_id; t->endoftext = -1; t->im_end = -1;
     if (!strmap_init(&t->token_ids, t->vocab) || !strmap_init(&t->merge_ranks, model->merge_count ? model->merge_count : 1u)) {
@@ -203,7 +209,7 @@ int32_t rl_tokenizer_lookup(const rl_tokenizer *t, const char *piece) {
     return t && piece ? strmap_get(&t->token_ids, piece, strlen(piece)) : -1;
 }
 
-/* ---- pre-tokenizer: llama.cpp unicode_regex_split_custom_qwen2 ---- */
+/* ---- pre-tokenizer: llama.cpp unicode_regex_split_custom_qwen2, and _qwen35 (letter = FLAG_LETTER | FLAG_ACCENT) ---- */
 
 typedef struct { uint32_t *cpts; uint16_t *flags; size_t count; } cpt_text;
 
@@ -211,12 +217,12 @@ typedef struct { uint32_t *cpts; uint16_t *flags; size_t count; } cpt_text;
 
 static uint32_t get_cpt(const cpt_text *tx, size_t pos) { return pos < tx->count ? tx->cpts[pos] : OUT_OF_RANGE; }
 static uint16_t get_flags(const cpt_text *tx, size_t pos) { return pos < tx->count ? tx->flags[pos] : 0u; }
-#define IS_LETTER(f) (((f) & FLAG_LETTER) != 0)
+#define IS_LETTER(f) (((f) & letter) != 0)
 #define IS_NUMBER(f) (((f) & FLAG_NUMBER) != 0)
 #define IS_WS(f) (((f) & FLAG_WHITESPACE) != 0)
 
 /* Produces piece lengths (in code points) into out; returns piece count */
-static size_t qwen2_split(const cpt_text *tx, size_t *out) {
+static size_t qwen2_split(const cpt_text *tx, uint16_t letter, size_t *out) {
     size_t n = 0, prev_end = 0;
     const size_t end = tx->count;
 #define ADD_TOKEN(e) do { const size_t _e = (e); if (_e > prev_end) out[n++] = _e - prev_end; prev_end = _e; } while (0)
@@ -278,6 +284,10 @@ static int32_t merge_rank(const rl_tokenizer *t, const symbol *l, const symbol *
 
 static int32_t bpe_word(const rl_tokenizer *t, const char *word, size_t len, uint32_t *out, size_t out_cap, size_t *out_count) {
     if (!len) return 1;
+    if (t->ignore_merges) {
+        const int32_t whole = strmap_get(&t->token_ids, word, len);
+        if (whole >= 0) { if (out && *out_count < out_cap) out[*out_count] = (uint32_t)whole; (*out_count)++; return 1; }
+    }
     symbol *syms = (symbol *)malloc(len * sizeof(symbol));
     if (!syms) return 0;
     int count = 0;
@@ -342,7 +352,7 @@ static int tokenize_fragment(const rl_tokenizer *t, const char *text, size_t len
         tx.cpts[tx.count] = cp; tx.flags[tx.count] = cpt_flags(cp); tx.count++;
         off += consumed;
     }
-    const size_t piece_count = qwen2_split(&tx, pieces);
+    const size_t piece_count = qwen2_split(&tx, t->letter_flags, pieces);
     size_t cp_index = 0;
     int ok = 1;
     for (size_t p = 0; p < piece_count && ok; ++p) {
@@ -453,6 +463,13 @@ const char *rl_tokenizer_chat_template_source(const char *gguf_template, int *fr
     return chatml ? "ChatML (matches the GGUF tokenizer.chat_template)"
                   : gguf_template ? "built-in ChatML (the GGUF tokenizer.chat_template is not ChatML)"
                                   : "built-in ChatML (the GGUF has no tokenizer.chat_template)";
+}
+
+int rl_tokenizer_qwen4_chat_prompt(const char *user_prompt, char *out, size_t out_cap) {
+    if (!user_prompt || !out) return 0;
+    const int n = snprintf(out, out_cap,
+        "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\n%s<|im_end|>\n<|im_start|>assistant\n<think></think>", user_prompt);
+    return n > 0 && (size_t)n < out_cap;
 }
 
 int rl_tokenizer_chat_continuation(const char *user_prompt, char *out, size_t out_cap) {
