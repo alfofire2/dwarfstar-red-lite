@@ -33,6 +33,9 @@
  *          [--max-tokens N] [--cache-mib N]       Metal backend with --metal (--batch N: the prompt through the batched
  *          [--context N] [--threads N] [--ple F]  prefill in chunks of N). The text goes to stdout as it is produced;
  *          [--batch N]                            the ids and the tokens per second go to stderr at the end
+ *          [--mtp-measure]                        with --metal: the MTP block beside the trunk, drafting two tokens
+ *                                                 ahead at each new token and counting the drafts equal to the greedy
+ *                                                 tokens (never used: the output is the run's without it)
  *   selftest                                      model-free checks: the n-gram hash, and on a synthetic model written to
  *                                                 /tmp the tokenizer (qwen4 split, special tokens) and generate
  * The dump holds, per token: [hidden] embedding, [n_layer][hc * hidden] residual streams, [hidden] final read,
@@ -120,16 +123,26 @@ static void print_ids(FILE *out, const uint32_t *ids, uint32_t n) {
     fprintf(out, "\n");
 }
 
-typedef struct { uint32_t n_new, steps; double prompt_s, gen_s; int eos; } gen_result;
+typedef struct {
+    uint32_t n_new, steps; double prompt_s, gen_s; int eos;
+    /* --mtp-measure: rounds where the next two tokens are known, drafts of depth 1 equal to the greedy token, and of
+     * depth 1 and 2 both equal; the MTP block's wall time (prompt positions and the two draft steps of each round) */
+    uint32_t mtp_rounds, mtp_hit1, mtp_hit2, mtp_steps; double mtp_prompt_s, mtp_ms;
+} gen_result;
 
 /* Greedy generation: the prompt ids through the CPU reference or the Metal backend, then the argmax of each step until
  * an end-of-generation token or max_new tokens (out holds max_new ids). The text goes to `text` as it is produced
  * (NULL: nowhere). The first new token comes out of the prompt's last step, so n_new tokens cost n_new - 1 further
  * steps, or n_new when the last one found the end. */
+/* mtp != 0 (Metal only): the MTP block runs beside the trunk and only measures (the drafts are never used): it steps
+ * every prompt position (its own K/V), then at each generated token it drafts two tokens ahead (depth 1 from the
+ * trunk's residual, depth 2 from its own), as llama.cpp's draft-mtp driver would; the trunk and its output are those
+ * of a run without it. */
 static int generate(const char *path, const char *ple, uint32_t context, int threads, int metal, uint32_t cache_mib, uint32_t batch, const rl_tokenizer *tk,
-                    const uint32_t *prompt, uint32_t n_prompt, uint32_t max_new, FILE *text, uint32_t *out, gen_result *res, char *err, size_t cap) {
+                    const uint32_t *prompt, uint32_t n_prompt, uint32_t max_new, FILE *text, uint32_t *out, gen_result *res, char *err, size_t cap, int mtp) {
     memset(res, 0, sizeof(*res));
     if (!n_prompt) { snprintf(err, cap, "the prompt has no tokens"); return 0; }
+    if (mtp && !metal) { snprintf(err, cap, "--mtp-measure needs --metal"); return 0; }
     if (!context) context = n_prompt + max_new > 64u ? n_prompt + max_new : 64u;
     rl_qwen4 *m = NULL;
     if (!rl_qwen4_open(path, ple, context, threads, &m, err, cap)) return 0;
@@ -140,6 +153,22 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
 #ifdef RL_QWEN4_METAL
     if (ok && metal) ok = rl_qwen4_metal_open(m, cache_mib, err, cap);
     const int metal_open = ok && metal;
+    const size_t W = (size_t)rl_qwen4_get_info(m)->hc * rl_qwen4_get_info(m)->hidden;
+    const uint32_t B = batch ? batch : 1u;
+    float *hbuf = NULL, *h_prev = NULL, *h_mtp = NULL, *mlog = NULL;
+    uint32_t *d1 = NULL, *d2 = NULL;
+    rl_qwen4_trace *tr = NULL;
+    if (ok && mtp) {
+        rl_qwen4_metal_stats st;
+        rl_qwen4_metal_get_stats(m, &st);
+        hbuf = (float *)malloc((size_t)B * W * sizeof(float)); h_prev = (float *)calloc(W, sizeof(float)); h_mtp = (float *)malloc(W * sizeof(float));
+        mlog = (float *)malloc((size_t)vocab * sizeof(float)); tr = (rl_qwen4_trace *)calloc(B, sizeof(rl_qwen4_trace));
+        d1 = (uint32_t *)malloc(((size_t)max_new + 2u) * sizeof(uint32_t)); d2 = (uint32_t *)malloc(((size_t)max_new + 2u) * sizeof(uint32_t));
+        if (!st.mtp) { snprintf(err, cap, "the Metal backend runs no MTP block (no block in the file, or a GPU-routed cache without room for its experts)"); ok = 0; }
+        else if (!hbuf || !h_prev || !h_mtp || !mlog || !tr || !d1 || !d2) { snprintf(err, cap, "out of memory"); ok = 0; }
+    }
+    /* the MTP block at position pos: (h_prev, token); logits (or NULL) -> argmax into *draft; h_prev <- the trunk's residual at pos (next) */
+#define MTP(tok, pos, lg, hout) (res->mtp_steps++, rl_qwen4_metal_mtp_step(m, h_prev, (tok), (pos), (lg), (hout), NULL, err, cap))
 #define STEP(tok, lg) (metal ? rl_qwen4_metal_step(m, (tok), (lg), NULL, err, cap) : rl_qwen4_cpu_step(m, (tok), (lg), NULL, err, cap))
 #define PREFILL(ids, c, lg) rl_qwen4_metal_prefill(m, (ids), (c), (lg), NULL, err, cap)
 #else
@@ -152,6 +181,20 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
     for (uint32_t i = 0; ok && i < n_prompt;) {
         const uint32_t c = metal && batch ? (n_prompt - i < batch ? n_prompt - i : batch) : 1u;
         float *lg = i + c == n_prompt ? logits : NULL;
+#ifdef RL_QWEN4_METAL
+        if (mtp) {   /* the chunk with every token's residual, then the block over the chunk's positions */
+            for (uint32_t k = 0; k < c; ++k) { memset(&tr[k], 0, sizeof(tr[k])); tr[k].residual = hbuf + (size_t)k * W; }
+            ok = batch ? rl_qwen4_metal_prefill(m, prompt + i, c, lg, tr, err, cap) : rl_qwen4_metal_step(m, prompt[i], lg, tr, err, cap);
+            const double tm = now_ms();
+            for (uint32_t k = 0; ok && k < c; ++k) {
+                ok = MTP(prompt[i + k], i + k, NULL, NULL);
+                memcpy(h_prev, hbuf + (size_t)k * W, W * sizeof(float));
+            }
+            res->mtp_prompt_s += (now_ms() - tm) / 1000.0;
+            i += c;
+            continue;
+        }
+#endif
         ok = metal && batch ? PREFILL(prompt + i, c, lg) : STEP(prompt[i], lg);
         i += c;
     }
@@ -168,12 +211,40 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
             fflush(text);
         }
         if (res->n_new == max_new) break;
+#ifdef RL_QWEN4_METAL
+        if (mtp) {   /* a round at the position of `next`: depth 1 from the trunk's residual, depth 2 from the block's own */
+            const uint32_t j = res->n_new - 1u, pos = n_prompt + j;
+            const double tm = now_ms();
+            ok = MTP(next, pos, mlog, h_mtp);
+            d1[j + 1u] = ok ? argmax(mlog, vocab) : 0u;
+            if (ok) {
+                float *keep = h_prev;
+                h_prev = h_mtp;
+                ok = MTP(d1[j + 1u], pos + 1u, mlog, NULL);
+                h_prev = keep;
+                d2[j + 2u] = ok ? argmax(mlog, vocab) : 0u;
+            }
+            res->mtp_ms += now_ms() - tm;
+            if (j >= 2u) {   /* the round at j - 2 is complete: out[j - 1] and out[j] are known */
+                const int h1 = d1[j - 1u] == out[j - 1u];
+                res->mtp_rounds++; res->mtp_hit1 += h1; res->mtp_hit2 += h1 && d2[j] == out[j];
+            }
+            memset(&tr[0], 0, sizeof(tr[0])); tr[0].residual = h_prev;
+            ok = ok && rl_qwen4_metal_step(m, next, logits, tr, err, cap);
+            res->steps += ok ? 1u : 0u;
+            continue;
+        }
+#endif
         ok = STEP(next, logits);
         res->steps += ok ? 1u : 0u;
     }
 #undef STEP
 #undef PREFILL
     res->gen_s = (now_ms() - t0) / 1000.0;
+#ifdef RL_QWEN4_METAL
+#undef MTP
+    free(hbuf); free(h_prev); free(h_mtp); free(mlog); free(tr); free(d1); free(d2);
+#endif
     if (text) { fputc('\n', text); fflush(text); }
 #ifdef RL_QWEN4_METAL
     if (metal_open) {
@@ -243,17 +314,24 @@ static int text_command(int argc, char **argv) {
         const uint32_t max_new = (uint32_t)strtoul(arg_value(argc, argv, "--max-tokens", "64"), NULL, 10);
         const int metal = has_flag(argc, argv, "--metal");
         const uint32_t batch = (uint32_t)strtoul(arg_value(argc, argv, "--batch", "0"), NULL, 10);
+        const int mtp = has_flag(argc, argv, "--mtp-measure");
         uint32_t *out = (uint32_t *)malloc(((size_t)max_new + 1u) * sizeof(uint32_t));
         gen_result res;
         const int ok = out && generate(path, arg_value(argc, argv, "--ple", NULL), (uint32_t)strtoul(arg_value(argc, argv, "--context", "0"), NULL, 10),
                                        atoi(arg_value(argc, argv, "--threads", "0")), metal, (uint32_t)strtoul(arg_value(argc, argv, "--cache-mib", "4096"), NULL, 10),
-                                       batch, tk, ids, n, max_new, stdout, out, &res, err, sizeof(err));
+                                       batch, tk, ids, n, max_new, stdout, out, &res, err, sizeof(err), mtp);
         if (out) {
             fprintf(stderr, "prompt ids: "); print_ids(stderr, ids, n);
             fprintf(stderr, "generated ids: "); print_ids(stderr, out, res.n_new);
             fprintf(stderr, "%s%s: prompt %u tokens in %.2f s (%.2f tokens/s); generated %u tokens, %u steps in %.2f s (%.2f tokens/s); %s\n",
                     metal ? "Metal backend" : "CPU reference", metal && batch ? " (prompt in prefill chunks)" : "", n, res.prompt_s, res.prompt_s > 0.0 ? n / res.prompt_s : 0.0, res.n_new, res.steps, res.gen_s,
                     res.gen_s > 0.0 && res.steps ? res.steps / res.gen_s : 0.0, !ok ? "FAILED" : res.eos ? "stopped at the end-of-generation token" : "stopped at --max-tokens");
+            if (mtp && res.mtp_rounds)
+                fprintf(stderr, "MTP measure (drafts not used): %u rounds, depth 1 accepted %u (%.1f %%), depth 1 and 2 accepted %u (%.1f %%); tokens per round %.3f at depth 1, %.3f at depth 2; "
+                        "MTP block %.2f ms per step (%u steps; %.2f s over the prompt positions, in the prompt time)\n",
+                        res.mtp_rounds, res.mtp_hit1, 100.0 * res.mtp_hit1 / res.mtp_rounds, res.mtp_hit2, 100.0 * res.mtp_hit2 / res.mtp_rounds,
+                        1.0 + (double)res.mtp_hit1 / res.mtp_rounds, 1.0 + (double)(res.mtp_hit1 + res.mtp_hit2) / res.mtp_rounds,
+                        res.mtp_ms / (2.0 * (res.n_new > 1u ? res.n_new - 1u : 1u)), res.mtp_steps, res.mtp_prompt_s);
         }
         if (!ok) { fprintf(stderr, "generate failed: %s\n", out ? err : "out of memory"); rc = 1; }
         free(out); free(ids);
@@ -281,7 +359,7 @@ static int ids_are(const rl_tokenizer *tk, const char *text, int special, const 
  * unicode_regex_split_custom_qwen35 / _qwen2 and its ignore_merges rule; the real vocabulary is compared with llama.cpp
  * itself by scripts/dev/qwen4_tokenizer_check.sh. */
 static int text_selftest(char *summary, size_t cap) {
-    static const rl_qwen4_fixture fx = { 256u, 2u, 32u, 40u, 8u, 3u, 256u, 4u, 2u, 64u, 16u, 2u, 32u, 8u, 2u, 4u, 64u, 2u, 4u, 9u, 64u, 4u, 4u, 1u, 1, 0 };
+    static const rl_qwen4_fixture fx = { 256u, 2u, 32u, 40u, 8u, 3u, 256u, 4u, 2u, 64u, 16u, 2u, 32u, 8u, 2u, 4u, 64u, 2u, 4u, 9u, 64u, 4u, 4u, 1u, 1, 1 };
     char path[256] = "", err[512] = "", chat[256];
 #define FAIL(...) do { fprintf(stderr, "text selftest failed: " __VA_ARGS__); fprintf(stderr, "\n"); rl_qwen4_fixture_temp_remove(path); return 0; } while (0)
     if (!rl_qwen4_fixture_temp_path(path, sizeof(path))) { path[0] = '\0'; FAIL("cannot create a private temporary directory"); }
@@ -326,17 +404,23 @@ static int text_selftest(char *summary, size_t cap) {
     enum { NEW = 8 };
     uint32_t out_a[NEW], out_b[NEW];
     gen_result ra, rb;
-    int gen_ok = ok && generate(path, NULL, 0u, 2, 0, 0u, 0u, tk, prompt, n_prompt, NEW, NULL, out_a, &ra, err, sizeof(err)) &&
-                 generate(path, NULL, 0u, 2, 0, 0u, 0u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err));
+    int gen_ok = ok && generate(path, NULL, 0u, 2, 0, 0u, 0u, tk, prompt, n_prompt, NEW, NULL, out_a, &ra, err, sizeof(err), 0) &&
+                 generate(path, NULL, 0u, 2, 0, 0u, 0u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 0);
     gen_ok = gen_ok && ra.n_new == rb.n_new && ra.eos == rb.eos && (ra.eos || ra.n_new == NEW) && memcmp(out_a, out_b, ra.n_new * sizeof(uint32_t)) == 0;
     const char *metal_note = "";
 #ifdef RL_QWEN4_METAL
     if (gen_ok) {
-        gen_ok = generate(path, NULL, 0u, 2, 1, 64u, 0u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err));
+        gen_ok = generate(path, NULL, 0u, 2, 1, 64u, 0u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 0);
         if (gen_ok && (ra.n_new != rb.n_new || ra.eos != rb.eos || memcmp(out_a, out_b, ra.n_new * sizeof(uint32_t)) != 0)) {
             gen_ok = 0; snprintf(err, sizeof(err), "the Metal backend's greedy ids differ from the CPU reference's");
         }
-        metal_note = ", Metal backend: the same ids";
+        /* the MTP block measuring beside the trunk: the same ids again, and every round counted */
+        gen_ok = gen_ok && generate(path, NULL, 0u, 2, 1, 64u, 3u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 1);
+        if (gen_ok && (ra.n_new != rb.n_new || memcmp(out_a, out_b, ra.n_new * sizeof(uint32_t)) != 0 || rb.mtp_steps != n_prompt + 2u * (rb.n_new - 1u) ||
+                       (rb.n_new >= 3u && rb.mtp_rounds != rb.n_new - 3u))) {
+            gen_ok = 0; snprintf(err, sizeof(err), "--mtp-measure changed the greedy ids or miscounted (%u MTP steps, %u rounds)", rb.mtp_steps, rb.mtp_rounds);
+        }
+        metal_note = ", Metal backend: the same ids, also with the MTP block measuring beside it";
     }
 #endif
     free(prompt);
@@ -554,7 +638,7 @@ int main(int argc, char **argv) {
     if (argc < 3) {
         fprintf(stderr, "usage: redlite-qwen4 audit|parity|greedy MODEL [--tokens IDS] [--ref DUMP] [--ref-from N] [--router-ref FILE] [--sel-ref FILE] [--mtp-ref DUMP [--mtp-eh-ref]] [--max-tokens N] [--context N] [--threads N] [--ple FILE]\n"
                         "       redlite-qwen4 tokenize MODEL --text TEXT | --file FILE [--no-special] [--chat]\n"
-                        "       redlite-qwen4 generate MODEL --prompt TEXT [--chat] [--metal [--batch N]] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
+                        "       redlite-qwen4 generate MODEL --prompt TEXT [--chat] [--metal [--batch N] [--mtp-measure]] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
                         "       redlite-qwen4 metal-parity MODEL --tokens IDS [--batch N | --mtp] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
                         "       redlite-qwen4 selftest\n");
         return 2;

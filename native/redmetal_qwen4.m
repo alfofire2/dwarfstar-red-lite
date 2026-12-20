@@ -1661,7 +1661,8 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
                 for (uint32_t l = l0; traces && traces[0].router_ids && l < l1; ++l)
                     memcpy(traces[0].router_ids + (size_t)(l - l0) * K, (const uint32_t *)g->plan_ids.contents + (size_t)l * 64u, (size_t)K * sizeof(uint32_t));
             }
-            if (traces && traces[n - 1u].residual) memcpy(traces[n - 1u].residual, (const float *)g->res.contents + (size_t)(n - 1u) * W, (size_t)W * sizeof(float));
+            for (uint32_t i = 0; traces && i < n; ++i)
+                if (traces[i].residual) memcpy(traces[i].residual, (const float *)g->res.contents + (size_t)i * W, (size_t)W * sizeof(float));
             if (traces && traces[n - 1u].final_norm) memcpy(traces[n - 1u].final_norm, g->final.contents, (size_t)H * sizeof(float));
             if (logits) memcpy(logits, g->logits.contents, (size_t)in->vocab * sizeof(float));
             Q4M_CPU(Q4C_LOGITS);
