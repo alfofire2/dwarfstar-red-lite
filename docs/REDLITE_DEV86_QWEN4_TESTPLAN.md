@@ -12,7 +12,7 @@ no dependency on third-party engines.
 ## 1. State
 
 Branch `dev86/qwen4`, pushed, draft PR 87 to `main` (not merged). `make test` passes (156 tests);
-`scripts/dev/local_ci.sh` passed on ea4cc85; the Qwen3-Next regression (A1) passed on e96fad1 (M4 Max 48 GiB).
+`scripts/dev/local_ci.sh` passed on ea4cc85 and again on 3eed559 (2026-12-20, M4 Max; the commit after it changes only this line); the Qwen3-Next regression (A1) passed on e96fad1 (M4 Max 48 GiB).
 
 | Piece | State | Checked how |
 |---|---|---|
