@@ -1614,7 +1614,8 @@ static void q4m_rope_table(uint32_t n_rot, uint32_t position, float freq_base, f
 /* ---- n tokens through the whole stack, layer by layer: a decode step (decode != 0: one token, the decode expert
  * executor) or a prefill chunk (the (expert, token) pairs of the chunk in batched dispatches) ---- */
 
-/* the MTP block's step (rl_qwen4_metal_mtp_step): the trunk's residual h and the block's own position */
+/* the MTP block over n tokens (rl_qwen4_metal_mtp_step, rl_qwen4_metal_mtp_fill): token i's trunk residual at h + i * W,
+ * the block's own positions from position */
 typedef struct { const float *h; uint32_t position; } q4m_mtp;
 
 static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *logits, rl_qwen4_trace *traces, int decode, const q4m_mtp *mtp,
@@ -1638,6 +1639,10 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
     if (p0 >= in->context || n > in->context - p0) { snprintf(error, cap, "context of %u positions is full", in->context); return 0; }
     if ((uint64_t)n * K > 512u * 64u) { snprintf(error, cap, "a chunk of %u tokens is more than the batched expert executor takes (%u)", n, 512u * 64u / K); return 0; }
     if (!q4m_scratch(g, in, n, error, cap)) return 0;
+    if (mtp && g->mtp_in.length < (NSUInteger)n * W * 2u * sizeof(float)) {   /* eh_proj's input of every token */
+        g->mtp_in = q4m_buf(g, (size_t)n * W * 2u * sizeof(float));
+        if (!g->mtp_in) { snprintf(error, cap, "Qwen4 Metal allocation failed"); return 0; }
+    }
     const uint32_t n_top = in->idx_top_k / kp, nf0 = p0 / kp, nf1 = (p0 + n) / kp;
     const int sparse = nf1 > n_top;   /* the last token has more finished blocks than the indexer keeps: the CPU chooses them */
     const size_t pairs = (size_t)n * K;
@@ -1677,13 +1682,14 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
                 const uint32_t pos = p0 + i;
                 float *ri = res + (size_t)i * W;
                 if (mtp) {   /* eh_proj's input per stream: [RMSNorm(embed) * enorm ; (RMSNorm of h over every stream * hnorm)_s] */
-                    float *xin = (float *)g->mtp_in.contents;
+                    float *xin = (float *)g->mtp_in.contents + (size_t)i * W * 2u;
+                    const float *hi = mtp->h + (size_t)i * W;
                     if (!rl_quant_dequant_row(m->token_embd.type, m->token_embd.data + (size_t)tokens[i] * m->token_embd.row_bytes, H, NULL, xin)) {
                         snprintf(error, cap, "token embedding row unreadable"); goto out;
                     }
                     double se = 0.0, sh = 0.0;
                     for (uint32_t j = 0; j < H; ++j) se += (double)xin[j] * xin[j];
-                    for (uint32_t j = 0; j < W; ++j) sh += (double)mtp->h[j] * mtp->h[j];
+                    for (uint32_t j = 0; j < W; ++j) sh += (double)hi[j] * hi[j];
                     const double ie = 1.0 / sqrt(se / H + (double)in->rms_eps), ih = 1.0 / sqrt(sh / W + (double)in->rms_eps);
                     for (uint32_t j = 0; j < H; ++j) xin[j] = (float)((double)xin[j] * ie * (double)m->mtp_enorm[j]);
                     for (uint32_t s = 0; s < hc; ++s) {
@@ -1691,7 +1697,7 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
                         if (s) memcpy(xs, xin, (size_t)H * sizeof(float));
                         for (uint32_t j = 0; j < H; ++j) {
                             const size_t k = (size_t)s * H + j;
-                            xs[H + j] = (float)((double)mtp->h[k] * ih * (double)m->mtp_hnorm[k]);
+                            xs[H + j] = (float)((double)hi[k] * ih * (double)m->mtp_hnorm[k]);
                         }
                     }
                     Q4M_CPU(Q4C_EMBED);
@@ -1728,8 +1734,9 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
             const q4_layer *src = &m->layers[l];
             if (!g->enc) q4m_open(g, Q4P_PLE); else q4m_split(g, Q4P_PLE, -1);
             if (!mtp && l == in->ple_layer && in->ple_heads) q4m_ple(g, in, t, n);
-            for (uint32_t s = 0; mtp && s < hc; ++s)   /* the block's streams: eh_proj of each stream's input */
+            for (uint32_t s = 0; mtp && n == 1u && s < hc; ++s)   /* the block's streams: eh_proj of each stream's input */
                 q4m_rows(g, &g->mtp_eh, g->mtp_in, (NSUInteger)s * 2u * H * 4u, g->res, (NSUInteger)s * H * 4u);
+            if (mtp && n > 1u) q4m_mm(g, &g->mtp_eh, g->mtp_in, 0u, g->res, 0u, n * hc);   /* a chunk: every (token, stream) row at once */
             q4m_split(g, Q4P_HC_READ, -1);
             q4m_hc_read(g, in, t->hc_norm[0], &t->hc_di[0], &t->hc_up[0], g->mixed, 0, n);
             if (src->recurrent) {
@@ -1986,6 +1993,13 @@ int rl_qwen4_metal_mtp_step(rl_qwen4 *m, const float *h, uint32_t token, uint32_
     t.residual = h_out;
     const q4m_mtp in = { h, position };
     return q4m_forward(m, &token, 1u, logits, &t, 1, &in, error, cap);
+}
+
+int rl_qwen4_metal_mtp_fill(rl_qwen4 *m, const float *h, const uint32_t *tokens, uint32_t n, uint32_t position, char *error, size_t cap) {
+    if (!m || !m->metal || !((__bridge Q4Metal *)m->metal)->mtp) { snprintf(error, cap, "the Metal backend runs no MTP block"); return 0; }
+    if (!h) { snprintf(error, cap, "no trunk residuals for the MTP block"); return 0; }
+    const q4m_mtp in = { h, position };
+    return q4m_forward(m, tokens, n, NULL, NULL, n == 1u, &in, error, cap);
 }
 
 int rl_qwen4_metal_verify2(rl_qwen4 *m, const uint32_t *tokens, float *logits, float *h_out, char *error, size_t cap) {

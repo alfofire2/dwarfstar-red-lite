@@ -286,6 +286,29 @@ static int mtp_check(const char *path, const rl_qwen4_fixture *fx, uint32_t cach
             memcpy(hp_m, res_m, sizeof(hp_m));
         }
     }
+    {   /* the block over the first STEPS - 1 positions in one chunk (rl_qwen4_metal_mtp_fill), then the last position's
+         * draft against the one after a step per position (mfirst); the chunk sums in another order */
+        static float hs[STEPS][W];
+        uint32_t toks[STEPS];
+        rl_qwen4_metal_reset(m);
+        memset(hs[0], 0, sizeof(hs[0]));
+        for (uint32_t i = 0; i < STEPS; ++i) {
+            rl_qwen4_trace tm;
+            memset(&tm, 0, sizeof(tm));
+            tm.residual = res_m;
+            toks[i] = test_token(i);
+            if (!rl_qwen4_metal_step(m, toks[i], log_m, &tm, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: MTP fill, step %u: %s\n", i, err); goto out; }
+            if (i + 1u < STEPS) memcpy(hs[i + 1u], res_m, sizeof(res_m));
+        }
+        if (!rl_qwen4_metal_mtp_fill(m, &hs[0][0], toks, STEPS - 1u, 0u, err, sizeof(err)) ||
+            !rl_qwen4_metal_mtp_step(m, hs[STEPS - 1u], toks[STEPS - 1u], STEPS - 1u, mlog_m, NULL, NULL, err, sizeof(err))) {
+            fprintf(stderr, "qwen4 metal test failed: MTP fill: %s\n", err); goto out;
+        }
+        const double rf = rel_diff(mlog_m, mfirst[STEPS - 1u], VOCAB, NULL);
+        if (rf > TOL) { fprintf(stderr, "qwen4 metal test failed: the draft after a chunked MTP fill differs by %.3e\n", rf); goto out; }
+        printf("redlite-qwen4 Metal MTP fill (expert cache %u MiB): OK (the block over %d positions in one chunk, the next draft within %.2e)\n",
+               cache_mib, STEPS - 1, rf);
+    }
     rl_qwen4_metal_get_stats(m, &st);
     printf("redlite-qwen4 Metal MTP test (expert cache %u MiB): OK (%d positions, the block from each backend's own trunk residual: router ids equal,\n"
            "  logits %.2e, residual %.2e of the largest value (bound %.0e); an overwritten draft position and a reset bit-identical;\n"

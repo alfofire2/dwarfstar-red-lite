@@ -149,6 +149,10 @@ void rl_qwen4_metal_get_stats(const rl_qwen4 *m, rl_qwen4_metal_stats *out);
  * trace (or NULL): router_ids ([top_k]). Needs stats.mtp. */
 int rl_qwen4_metal_mtp_step(rl_qwen4 *m, const float *h, uint32_t token, uint32_t position, float *logits, float *h_out,
                             rl_qwen4_trace *trace, char *error, size_t cap);
+/* The MTP block over the n tokens of a prompt chunk at positions position.. (its K/V and indexer keys, for the drafts
+ * that follow), in one pass as the batched prefill runs a chunk; token i with the trunk's residual at h + i * hc *
+ * hidden (the trunk's residual at the position before it). No logits. n = 1 is rl_qwen4_metal_mtp_step without them. */
+int rl_qwen4_metal_mtp_fill(rl_qwen4 *m, const float *h, const uint32_t *tokens, uint32_t n, uint32_t position, char *error, size_t cap);
 /* The MTP verify (dev86, stage C): the two tokens at the next two positions in one pass, every row computed as a decode
  * step of its own would compute it (bit-identical logits and state). logits: 2 x vocab, h_out (or NULL): the two rows'
  * residuals (2 x hc x hidden). Leaves the state of two steps; rl_qwen4_metal_reject_last, right after, takes the second

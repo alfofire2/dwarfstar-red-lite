@@ -173,18 +173,20 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
     const int metal_open = ok && metal;
     const size_t W = (size_t)rl_qwen4_get_info(m)->hc * rl_qwen4_get_info(m)->hidden;
     const uint32_t B = batch ? batch : 1u;
-    float *hbuf = NULL, *h_prev = NULL, *h_mtp = NULL, *mlog = NULL;
+    float *hbuf = NULL, *h_prev = NULL, *h_mtp = NULL, *mlog = NULL, *hcat = NULL;
+    const char *fe = getenv("RL_QWEN4_MTP_FILL");   /* 0: the block over the prompt one position at a time */
+    const int fill = !fe || atoi(fe) != 0;
     uint32_t *d1 = NULL, *d2 = NULL;
     rl_qwen4_trace *tr = NULL;
     if (ok && mtp) {
         rl_qwen4_metal_stats st;
         rl_qwen4_metal_get_stats(m, &st);
-        hbuf = (float *)malloc((size_t)B * W * sizeof(float)); h_prev = (float *)calloc(W, sizeof(float)); h_mtp = (float *)malloc(W * sizeof(float));
+        hbuf = (float *)malloc((size_t)B * W * sizeof(float)); hcat = (float *)malloc((size_t)B * W * sizeof(float)); h_prev = (float *)calloc(W, sizeof(float)); h_mtp = (float *)malloc(W * sizeof(float));
         mlog = (float *)malloc((size_t)vocab * sizeof(float)); tr = (rl_qwen4_trace *)calloc(B, sizeof(rl_qwen4_trace));
         d1 = (uint32_t *)malloc(((size_t)max_new + 2u) * sizeof(uint32_t)); d2 = (uint32_t *)malloc(((size_t)max_new + 2u) * sizeof(uint32_t));
         if (!st.mtp) { snprintf(err, cap, "the Metal backend runs no MTP block (no block in the file, or a GPU-routed cache without room for its experts)"); ok = 0; }
         else if (mtp == 2 && !st.verify) { snprintf(err, cap, "the Metal backend runs no MTP verify (GPU-routed decode with every expert resident, block included)"); ok = 0; }
-        else if (!hbuf || !h_prev || !h_mtp || !mlog || !tr || !d1 || !d2) { snprintf(err, cap, "out of memory"); ok = 0; }
+        else if (!hbuf || !hcat || !h_prev || !h_mtp || !mlog || !tr || !d1 || !d2) { snprintf(err, cap, "out of memory"); ok = 0; }
     }
     /* the MTP block at position pos: (h_prev, token); logits (or NULL) -> argmax into *draft; h_prev <- the trunk's residual at pos (next) */
 #define MTP(tok, pos, lg, hout) (res->mtp_steps++, rl_qwen4_metal_mtp_step(m, h_prev, (tok), (pos), (lg), (hout), NULL, err, cap))
@@ -205,7 +207,13 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
             for (uint32_t k = 0; k < c; ++k) { memset(&tr[k], 0, sizeof(tr[k])); tr[k].residual = hbuf + (size_t)k * W; }
             ok = batch ? rl_qwen4_metal_prefill(m, prompt + i, c, lg, tr, err, cap) : rl_qwen4_metal_step(m, prompt[i], lg, tr, err, cap);
             const double tm = now_ms();
-            for (uint32_t k = 0; ok && k < c; ++k) {
+            if (ok && fill && c > 1u) {   /* the block over the chunk in one pass: token k with the trunk's residual at k - 1 */
+                memcpy(hcat, h_prev, W * sizeof(float));
+                memcpy(hcat + W, hbuf, (size_t)(c - 1u) * W * sizeof(float));
+                res->mtp_steps += c;   /* one per position, as the steps count */
+                ok = rl_qwen4_metal_mtp_fill(m, hcat, prompt + i, c, i, err, cap);
+                memcpy(h_prev, hbuf + (size_t)(c - 1u) * W, W * sizeof(float));
+            } else for (uint32_t k = 0; ok && k < c; ++k) {
                 ok = MTP(prompt[i + k], i + k, NULL, NULL);
                 memcpy(h_prev, hbuf + (size_t)k * W, W * sizeof(float));
             }
@@ -307,7 +315,7 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
     res->gen_s = (now_ms() - t0) / 1000.0;
 #ifdef RL_QWEN4_METAL
 #undef MTP
-    free(hbuf); free(h_prev); free(h_mtp); free(mlog); free(tr); free(d1); free(d2);
+    free(hbuf); free(hcat); free(h_prev); free(h_mtp); free(mlog); free(tr); free(d1); free(d2);
 #endif
     if (text) { fputc('\n', text); fflush(text); }
 #ifdef RL_QWEN4_METAL
