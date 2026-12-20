@@ -296,6 +296,16 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
      four runs OK (worst layer 4.86e-06, logits 4.435e-05, every mismatch count 0), chat answer identical. `make
      native` with zero warnings, `make test` (156 tests) and the ruff check pass. Not run: `make sanitize` (no GGUF
      reader or fixture changed), the Qwen3-Next regression (no Qwen3-Next binary links `redmetal_qwen4.m`).
+
+     **Independent rerun** from another checkout at 3e86de5 (the docs commit on top of 97671b2), 2026-12-20 02:23 to
+     02:49, same file (ISTA IQ3_S), 17408 MiB cache, battery 60 to 67 %, `pmset` reading a 70 W adapter.
+     `qwen4_metal_check.sh MODEL --long`: all seven checks OK; the 2551-token run `OK (argmax mismatches 0, worst
+     logit abs 1.173e-04, worst layer rel 1.15e-04, router near-ties 1, expert set mismatches 0, block near-ties 1,
+     block set mismatches 0)`, chat answer identical. Then the speed command three times: decode 60.12 (the first run
+     after the check, cold), 70.53 and 68.87 tok/s; prompt 101.75, 119.35 and 119.35 tok/s; the same 200 generated
+     ids in all three runs. The two warm runs agree with the 69.27 / 118.8 above. Current figure of the native
+     decode: about 69 tok/s on one file, every expert resident, no MTP; llama.cpp on the same file decodes about 110
+     tok/s with the MTP draft (110.7, depth 2).
    - Still planned: `rl_engine` learns the second architecture, so the server, the sampler, `redlite-generate` and
      the state checkpoints stay the ones Red Lite has; its CPU backend for Qwen4 is `redlite_native_qwen4.c`.
    - The dense GEMV kernels already read F32, Q8_0, Q4_K, Q5_K, Q6_K, IQ2_XXS and the IQ3 family with IQ4_XS. The

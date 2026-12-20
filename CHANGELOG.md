@@ -109,6 +109,16 @@
   with every hidden test, one run, the other seven not run with it. The speed bench repeated on the stronger
   charger agrees with the published one. `docs/REDLITE_DEV86_SUBAGENT.md` (section 9),
   `benchmarks/m4max-dev86-qwen4-xhard-settings.json` and the `qwen4_xhard_settings` chart.
+- **xhard at `low` on four builds** (dev86, M4 Max 48 GiB, llama.cpp 3a4d304 on Metal, 2026-12-19 21:49 to
+  2026-12-20 02:03). Six more runs at `low` on UD-Q4_K_XL, ISTA IQ3_S, Swift IQ3_S and Swift Q4_K_XL: with the
+  afternoon's run, 59 of 70 tasks (84.3 %) in seven runs against 67 of 80 (83.8 %) in the eight `high` runs of the
+  same builds, 0.83 times the tokens written. Two runs of UD-Q4_K_XL at `low` passed 6 and 10, a larger spread than
+  the gap between efforts, so nothing is ranked. Wall time and GPU energy are not compared across the two sets (the
+  `high` runs ran mostly at the lower power level; the charger's reading fell from 100 W to 70 W during the night);
+  at the same level on Swift IQ3_S, `low` wrote 0.74 times the tokens with 0.80 times the GPU energy in the same
+  wall time. `redlite delegate` keeps `--thinking high`; `low` is documented as the choice when energy or time
+  matters (the `redlite-worker` skill says so). `docs/REDLITE_DEV86_SUBAGENT.md` (section 10),
+  `benchmarks/m4max-dev86-qwen4-xhard-settings.json` (`low_four_builds`).
 - **The Qwen4 Metal decode and prefill on real models** (dev86, M4 Max 48 GiB, macOS 27.0.1, 2026-12-19).
   - Fix: the backend attaches the expert slabs' residency set to its queue, as the Qwen3-Next engine does. The batched
     expert encoder makes no slab resident when a plan spans more than three, so from the second prefill chunk on a
@@ -142,6 +152,11 @@
     69.49, `RL_QWEN4_ROWS_WIDE=0` for A/B. Kept code: decode median 69.27 tok/s over nine runs, prompt 118.8, 13.76
     ms per token. A fused hyper-connection read (five dispatches to three) gave +1.6 to +2.3 % within noise and the
     same profiled wall time, reverted.
+  - Independent rerun at 3e86de5, 2026-12-20 (ISTA IQ3_S, 17408 MiB, battery 60 to 67 %, 70 W adapter):
+    `qwen4_metal_check.sh --long` all seven checks OK (2551 tokens: argmax, expert and block set mismatches 0, worst
+    logit abs 1.173e-04, worst layer rel 1.15e-04); speed runs decode 60.12 (cold), 70.53, 68.87 tok/s, prompt
+    101.75, 119.35, 119.35, the same text in all three. README states the current figure (about 69 tok/s, every
+    expert resident, no MTP; llama.cpp about 110 with the MTP draft).
 - **Qwen3-Next regression on this branch** (M4 Max 48 GiB, 2026-12-19, at e96fad1): `scripts/regress_m4.sh` on the
   reference IQ2_XXS file, pass=60 fail=0 skip=0. The Qwen4 Metal decode changes that came after it touch only
   `native/redmetal_qwen4.m`, which no Qwen3-Next binary links.

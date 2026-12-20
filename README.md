@@ -152,9 +152,10 @@ pi --provider redlite --model qwen3-next-80b-a3b-redlite
 
 **Qwen4-35B-A3B (dev86, through llama.cpp).** Qwen's December 2026 model (35B, 3B active, thinking, a native
 1M context) is a stronger coding agent than Qwen3-Coder-Next. Red Lite's own Metal code matches its CPU reference
-on two Qwen4 files over prompts of up to 68 tokens, at 33 tok/s decode and 103 tok/s prompt on ISTA-DASLab's IQ3_S
-(M4 Max, a first measurement), far below llama.cpp; so the launcher serves Qwen4 through a pinned llama.cpp with
-the settings measured on the M4 Max 48 GiB:
+on two Qwen4 files over short prompts and on ISTA-DASLab's IQ3_S over 2551 tokens. On that file, with every expert
+resident and no MTP, it decodes about 69 tok/s and reads prompts at 119 tok/s (M4 Max); llama.cpp on the same file
+decodes about 110 tok/s with the MTP draft and reads a 3440-token prompt at about 1100 tok/s. So the launcher serves Qwen4 through
+a pinned llama.cpp with the settings measured on the M4 Max 48 GiB:
 
 - Unsloth's UD-Q4_K_XL with the MTP head: 106 tok/s decode, 880 to 915 tok/s prompt ingestion, a 262,144-token
   context (three passphrases found in a 251K-token prompt, decode still 88 tok/s there).
@@ -336,8 +337,9 @@ In short:
   passes at every effort and on almost every file, so it no longer ranks them. Two runs of the ten-task xhard suite
   through `redlite delegate` (thinking high, 131072 context) did not rank five builds either: each passed 7 to 9
   tasks per run, and the two runs used different loop guards. On one build, effort `xhigh` and one round of self
-  review wrote 1.4 to 1.7 times the tokens of `high` in more than twice the time and passed no more tasks; `low`
-  passed as many with 24 % fewer tokens (one run each). `--idle-unload SECONDS` gives the memory back between uses
+  review wrote 1.4 to 1.7 times the tokens of `high` in more than twice the time and passed no more tasks. Over
+  seven runs on four builds `low` passed 59 of 70 tasks against `high`'s 67 of 80, with 0.83 times the tokens; two
+  runs of one build differed more than the efforts did, so `high` stays the default. `--idle-unload SECONDS` gives the memory back between uses
   ([FINDINGS, section 11](docs/FINDINGS.md#11-qwen4-as-a-local-sub-agent)).
 - Why, and what did not work: [docs/FINDINGS.md](docs/FINDINGS.md). The charts are drawn from
   `benchmarks/charts.json` by `scripts/dev/make_charts.py`.

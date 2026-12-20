@@ -440,7 +440,7 @@ and energy. One weekend on the M4 Max 48 GiB compared:
 - **eight speculation settings** of the MTP head on UD-Q4_K_XL.
 
 Every number here is llama.cpp 3a4d304 on Metal behind `redlite serve --qwen4`, not Red Lite's own Metal code, and
-nothing was run on a 24 GiB Mac. Each setting ran once, the xhard suite twice per file. Decode is the median of three 400-token greedy runs; energy is
+nothing was run on a 24 GiB Mac. Each setting ran once, the xhard suite twice per file, plus seven runs at `low` on four of the files. Decode is the median of three 400-token greedy runs; energy is
 the GPU counter alone, because the CPU counters do not move without root on macOS 27.
 
 <p align="center"><img src="img/qwen4_files_decode.svg" alt="Decode speed on code and prose of the Qwen4 builds on the M4 Max"></p>
@@ -501,6 +501,21 @@ make `xhigh` or `--review` the default ([REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV8
 `benchmarks/m4max-dev86-qwen4-xhard-settings.json`). `redlite serve --qwen4 --idle-unload SECONDS` now unloads the
 model when idle. Measured with the same llama-server option on the M4 Max, the server's resident set went from 21.0
 and 23.8 GiB to 0.4 GiB and the next request took 1.5 and 1.9 s with the files still cached; the GPU drew nothing loaded or asleep, so this frees memory, not GPU energy.
+
+**`low` passed as many tasks as `high` on four builds.** Six more xhard runs at `low` the following night, on
+UD-Q4_K_XL, ISTA-DASLab's IQ3_S and Swift's IQ3_S and Q4_K_XL (two runs per build, one on Swift Q4_K_XL, counting
+the afternoon's `low` run), passed 59 of 70 tasks (84.3 %) against 67 of 80 (83.8 %) for the eight `high` runs of
+the same builds, and wrote 0.83 times the tokens.
+- Two runs of one setting on one build differed more than the two settings did: UD-Q4_K_XL at `low` passed 6, then
+  10. This ranks nothing.
+- Every task `low` failed lost only 1 to 3 hidden tests; none was stopped or reached the time limit.
+- Wall time and GPU energy are not compared across the two sets: the `high` runs ran mostly at the lower power
+  level, the `low` runs at the upper one, and the charger's reading fell from 100 W to 70 W during the night. At the
+  same power level, on Swift IQ3_S, `low` used 0.74 times the tokens and 0.80 times the GPU energy in the same wall
+  time.
+- `redlite delegate` keeps `high` as its default (every earlier measurement used it); `low` is the documented choice
+  when energy or time matters ([REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md), section 10; record
+  `benchmarks/m4max-dev86-qwen4-xhard-settings.json`).
 
 ## 12. What did not work
 

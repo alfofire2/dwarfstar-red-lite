@@ -5,9 +5,10 @@ llama.cpp 3a4d304 on Metal behind `redlite serve --qwen4`. The loop guard, the t
 synthetically tested (fake pi scripts in `tests/test_worker.py`); the retries have not acted in a real run yet
 (the one xhard run with `--retries 1` stopped no task), and no record shows the tool-call timeout acting in one.
 `redlite delegate` ran the xhard suite twice on five builds (section 8), then four more times on one build with
-other efforts, retries and a self review (section 9); the supervised run with Claude Code is not measured. Nothing
-here was measured on a 24 GiB Mac. None of it uses Red Lite's own Metal code: the native Metal decode of Qwen4
-(`native/redmetal_qwen4.m`) has passed only a model-free parity test.
+other efforts, retries and a self review (section 9), and six more times at effort `low` on four builds (section
+10); the supervised run with Claude Code is not measured. Nothing here was measured on a 24 GiB Mac. None of it uses
+Red Lite's own Metal code: the native Metal decode of Qwen4 (`native/redmetal_qwen4.m`) is checked against its CPU
+reference on real models but serves nothing yet ([REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md), stage 3).
 
 The aim: the local model as a worker that writes code for the owner's other tools (Claude Code, an agent on another
 machine, the pi coding agent, any OpenAI client), with the best ratio of quality, speed and energy that one Mac can
@@ -195,7 +196,7 @@ Every effort passes 6 of 6: this suite no longer separates anything for Qwen4. T
 took more turns and evaluated about twice the prompt tokens of `low`. `low` was the fastest, and `xhigh` took 2.6
 times the time of `high` for the same result. Because the pass rate does not move, this sweep does not settle the
 default effort (`high` in `redlite delegate`). The xhard suite at `low`, `high` and `xhigh` on one build (section 9)
-does not settle it either.
+does not settle it either, nor do seven runs at `low` on four builds against eight at `high` (section 10).
 
 ## 5. Speculation
 
@@ -238,7 +239,7 @@ reach 4 and 5 such repeats. The back-to-back rule fires on none of the 47 blocks
 (`config_parser` with UD-Q4_K_XL and with ISTA IQ3_S, 0 of 75 each) happened before the logs were kept, so nothing
 says what they were. No kept log holds a real loop: the rule in use is tested on written examples only
 (`tests/test_worker.py`). In the second xhard run (50 tasks, section 8) it stopped nothing, and no task of that
-run reached the time limit. In the 40 tasks of section 9 it stopped nothing either.
+run reached the time limit. In the 40 tasks of section 9 and the 60 of section 10 it stopped nothing either.
 
 The guard reads only the reasoning, so it does not catch an agent that wanders over
 many turns: the two `two_bugs` runs that reached the time limit in the speculation sweep (pi alone, no guard) had
@@ -283,8 +284,8 @@ python3 scripts/dev/qwen4_bench.py --port 8091 --json out.json --energy .deps/re
 - Smoke runs, one task each, M4 Max: `--driver delegate` on `rename` passed in 10.3 s; `--driver claude` (Sonnet 5.5
   as supervisor) on `two_bugs` passed in 36.1 s wall with 1 delegation, 8 supervisor turns, 22.5K new and 102K
   cached input tokens, 1775 output tokens and $0.118; the model alone took 91 s on that task. `--driver delegate`
-  then ran the xhard suite twice on five builds (section 8) and three more times on one build, `--driver review`
-  once (section 9). A run of the xhard suite with `--driver claude` is not valid: the supervisor's account had
+  then ran the xhard suite twice on five builds (section 8), three more times on one build (section 9) and six
+  more times at `low` on four builds (section 10), `--driver review` once (section 9). A run of the xhard suite with `--driver claude` is not valid: the supervisor's account had
   reached its usage limit and every task ended in under 2 s, so the supervised comparison is still not measured.
 - The xhard suite (`scripts/dev/agent_tasks_xhard.py`): ten self-contained tasks of several minutes each (an
   interpreter from a specification, a refactor that must keep behaviour, a stale report rebuilt from data, a C
@@ -441,9 +442,9 @@ Hidden tests passed per task:
   `xhigh`: on this build the miss is not systematic.
 
 **For a caller.** One run per setting does not justify changing `redlite delegate`'s defaults, so they stay: keep
-`--thinking high`; `low` is a fair choice when tokens or energy matter (here it passed as many tasks, and on the hard
-suite it was the fastest, section 4); `xhigh` and `--review 1` cost 1.4 to 1.7 times the tokens and more than twice
-the wall time for no gain measured here, so neither is a default. A caller who picks `xhigh` should allow a longer
+`--thinking high`; `low` is the documented choice when energy or time matters (it passed as many tasks here and in
+seven runs on four builds, with fewer tokens, section 10; on the hard suite it was the fastest, section 4); `xhigh`
+and `--review 1` cost 1.4 to 1.7 times the tokens and more than twice the wall time for no gain measured here, so neither is a default. A caller who picks `xhigh` should allow a longer
 `--timeout`; one who picks `--review 1` should expect a task to run up to three times `--timeout`. `--retries 1`
 costs nothing when nothing stops.
 
@@ -501,27 +502,116 @@ to 70 s after the last request; the same readings asleep; two more requests.
   source), so `redlite delegate` finds a sleeping server and does not start a second one; not exercised in a run.
   The server `redlite delegate` starts by itself does not pass the option.
 
+## 10. Effort `low` against `high` on four builds
+
+Apple M4 Max 48 GiB (macOS 27.0.1), llama.cpp 3a4d304 on Metal behind `redlite serve --qwen4`. Six more runs of the
+ten xhard tasks at thinking `low`, 2026-12-19 21:49 to 2026-12-20 02:03, one after another
+(`.deps/weekend/night5.sh`): UD-Q4_K_XL and ISTA-IQ3_S twice, SWIFT-Q4_K_XL once and SWIFT-ISTA-IQ3_S a second
+time, so with section 9's `low` run there are two runs per build and one on SWIFT-Q4_K_XL. The rest as in section 8's
+second run: driver `delegate`, retries 0, back-to-back loop rule, 600 s tool-call timeout, 1200 s per task, context
+131072, MTP depth 2, temperature 1.0. The `high` side is section 8's two runs of the same four builds. Record:
+`benchmarks/m4max-dev86-qwen4-xhard-settings.json`, `low_four_builds`; tables by `scripts/dev/xhard_report.py`.
+
+| Build | Effort | Tasks passed r1, r2 | Hidden tests r1, r2 (of 360) | Tokens written (K) | Wall min | GPU kJ | Decode tok/s |
+|---|---|---|---|---|---|---|---|
+| UD-Q4_K_XL | low | 6, 10 | 353, 360 | 212, 189 | 42, 38 | 84, 78 | 97.2, 95.5 |
+| UD-Q4_K_XL | high | 9, 9 | 285, 358 | 177, 244 | 36, 71 | 64, 53 | 93.6, 69.0 |
+| ISTA-IQ3_S | low | 8, 9 | 354, 359 | 185, 176 | 36, 47 | 75, 69 | 96.7, 99.6 |
+| ISTA-IQ3_S | high | 9, 8 | 285, 332 | 248, 221 | 72, 65 | 59, 56 | 72.1, 76.1 |
+| SWIFT-ISTA-IQ3_S | low | 9, 10 | 357, 360 | 137, 130 | 40, 32 | 54, 50 | 97.5, 97.4 |
+| SWIFT-ISTA-IQ3_S | high | 7, 9 | 352, 358 | 178, 172 | 52, 53 | 41, 39 | 71.9, 74.4 |
+| SWIFT-Q4_K_XL | low | 7 | 356 | 135 | 34 | 57 | 95.7 |
+| SWIFT-Q4_K_XL | high | 8, 8 | 356, 358 | 162, 192 | 55, 65 | 41, 58 | 73.3, 78.8 |
+
+| Effort | Runs | Tasks passed | Hidden tests | Tokens written per run | Wall per run | GPU kJ per run |
+|---|---:|---|---|---:|---:|---:|
+| low | 7 | 59 of 70 (84.3 %) | 2499 of 2520 (99.2 %) | 166K | 38.3 min | 66.8 |
+| high | 8 | 67 of 80 (83.8 %) | 2684 of 2880 (93.2 %) | 199K | 58.5 min | 51.5 |
+| high, r2 only (the loop rule of the `low` runs) | 4 | 34 of 40 (85.0 %) | 1406 of 1440 (97.6 %) | 207K | 63.2 min | 51.6 |
+| low / high | | | | 0.83 | 0.66 | 1.30 |
+
+Per build, `low` wrote 0.95 (UD-Q4_K_XL), 0.77 (ISTA-IQ3_S), 0.76 (SWIFT-ISTA-IQ3_S) and 0.76 (SWIFT-Q4_K_XL) times
+the tokens of `high`.
+
+Hidden tests passed per task at `low` (UD-Q4_K_XL and ISTA-IQ3_S r1, r2; SWIFT-ISTA-IQ3_S section 9's run, then
+this one; SWIFT-Q4_K_XL one run):
+
+| Task | UD-Q4_K_XL | ISTA-IQ3_S | SWIFT-ISTA-IQ3_S | SWIFT-Q4_K_XL |
+|---|---|---|---|---|
+| interp | 78/79, 79/79 | 76/79, 78/79 | 76/79, 79/79 | 78/79 |
+| refactor_split | 30/32, 32/32 | 32/32, 32/32 | 32/32, 32/32 | 32/32 |
+| db_migrate | 26/29, 29/29 | 26/29, 29/29 | 29/29, 29/29 | 27/29 |
+| worker_pool | 16/16, 16/16 | 16/16, 16/16 | 16/16, 16/16 | 15/16 |
+| config_parser | 74/75, 75/75 | 75/75, 75/75 | 75/75, 75/75 | 75/75 |
+| the other five | all passed | all passed | all passed | all passed |
+
+**How to read it.**
+
+- **The power level differs between the two sides.** All 60 tasks of the night (and section 9's `low` run) decoded
+  at 85.9 to 108.0 tok/s, the upper of section 8's two levels; six of the eight `high` runs ran mostly at the lower
+  one, on the 48 W charger (section 8). Tokens written do not depend on that. Wall time does (decode speed), and so
+  does GPU energy per token written: 0.39 to 0.42 J per run at the upper level against 0.22 to 0.25 J in those six
+  `high` runs.
+  So the 0.66 for wall time and the 1.30 for GPU energy mix effort and power level and do not measure `low`. The one
+  pair at the same level is SWIFT-ISTA-IQ3_S: its two `low` runs against section 9's `high` run with `--retries 1`
+  (no task stopped, so a plain `high` run, 100 W): 0.74 times the tokens, 0.80 times the GPU energy, 1.01 times the
+  wall time.
+- **Power during the night.** One charger the whole night, but `pmset -g ac` read 100 W at 21:49 (battery 75 %) and
+  70 W at 02:03 (battery 38 %). The battery was at 19 % at 00:53, and the last run (ISTA-IQ3_S r2) started after a
+  22 minute wait with the server stopped for it to reach 45 %. The charger delivered less than the load for part of
+  the night, so wall time and GPU energy of the later runs (SWIFT-Q4_K_XL r1 on, at least) may be power-limited; their
+  per-task decode rates stayed at the upper level. Pass counts are not affected.
+- **Wall time is not only writing.** Some tasks spent most of their time in commands: `fast_timeline` 710 s with 74 s
+  of decoding (ISTA-IQ3_S r2), `c_port` 468 s with 49 s (SWIFT-ISTA-IQ3_S r2), the `worker_pool` stress loops of
+  section 9.
+- **The `high` hidden-test share is lowered by r1's loop rule.** It stopped `config_parser` at 0 of 75 on UD-Q4_K_XL
+  and ISTA-IQ3_S (section 8); r2 used the rule of the `low` runs. Against r2 alone the two efforts are 84.3 % and
+  85.0 % of tasks, 99.2 % and 97.6 % of hidden tests.
+- **The failures at `low` were near misses.** Each of the 11 failed tasks lost 1 to 3 hidden tests (`interp` 5 times,
+  `db_migrate` 3, `refactor_split`, `worker_pool` and `config_parser` once); none was stopped by the loop guard or the
+  tool-call timeout, and none reached the 1200 s limit. At `high`, r2's misses include `db_migrate` at 4 of 29 on
+  ISTA-IQ3_S.
+
+**What the runs show.** In these runs `low` passed as many tasks as `high`: 59 of 70 (84.3 %) against 67 of 80
+(83.8 %), writing 0.83 times the tokens over all builds (0.76 to 0.95 per build). The spread between two runs of one
+setting on one build is larger than any difference between the settings: UD-Q4_K_XL at `low` passed 6 and then 10.
+So this does not rank the two efforts. The wall time and GPU energy across the two records are not a comparison of
+efforts (above); at the same power level, on one build, `low` used about a fifth less GPU energy in the same wall
+time.
+
+**Decision.** The default of `redlite delegate` stays `--thinking high`: every earlier measurement in these notes
+used it, and these runs do not show `low` better. `low` is the documented choice when energy or time matters: as
+many tasks passed in seven runs, fewer tokens written, less GPU energy at equal power. `xhigh` stays rarely worth it
+(section 9).
+
+The `qwen4_xhard_settings` chart shows section 9's runs on SWIFT-ISTA-IQ3_S only: the four-build `low` and `high`
+runs ran at different power levels, and a chart of their energy would compare that, not the efforts.
+
 ## Scope boundary
 
 - Every number is from one Apple M4 Max 48 GiB (macOS 27.0.1) through llama.cpp 3a4d304 on Metal. Nothing was run
   on a 24 GiB Mac (the M4 Pro is offline).
 - The sweeps (reasoning effort, speculation) ran once per setting, and the quick pass ran the hard suite once per
   file. That suite is saturated; none of these runs ranks efforts or files on quality. The xhard runs of efforts,
-  retries and self review (section 9) ran once per setting on one build and rank no setting either.
+  retries and self review (section 9) ran once per setting on one build and rank no setting either, and the seven
+  `low` runs on four builds (section 10) do not rank `low` against `high`: two runs of one setting on one build
+  differed by four tasks.
 - The loop guard, the tool-call timeout and the retries are tested with fake pi scripts only. The retries have not
   acted in a real run (the one xhard run with `--retries 1` stopped no task), and the loop guard's rule has not met
-  a real loop: in the second xhard run and in section 9 it stopped nothing in 90 tasks.
+  a real loop: in the second xhard run and in sections 9 and 10 it stopped nothing in 150 tasks.
 - The `claude` driver was smoke-tested on one task; its full xhard run is invalid (the supervisor's account had
   reached its usage limit), and a later run of three xhard tasks passed 3 of 3 (section 9). That is one run of three
   tasks, each of which plain `delegate` also passed in some run: the supervised comparison is not measured. The `delegate` driver ran the xhard suite
-  twice on five files and three more times on one; the `review` driver ran it once, with one round.
+  twice on five files, three more times on one and six more times at `low` on four; the `review` driver ran it once,
+  with one round.
 - GPU energy is the GPU counter only; the CPU and memory counters do not move without root on macOS 27.
 - The KL divergence of the Swift builds is a distance from the base model, mixing quantization and fine-tuning.
 - No caller other than pi and the evaluation's headless Claude Code ran against the server in these notes; Hermes'
   configuration was not changed, and no run over the network with an API key is recorded.
-- Red Lite's native Metal decode of Qwen4 matches its CPU reference on two files over at most 68 tokens (M4 Max,
-  [REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md), stage 3); its first speed figure is far below
-  llama.cpp's, and nothing in this file runs on it.
+- Red Lite's native Metal decode of Qwen4 matches its CPU reference on two files over short prompts and on ISTA
+  IQ3_S over 2551 tokens (M4 Max, [REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md), stage 3); it decodes
+  about 69 tok/s on ISTA IQ3_S with every expert resident and no MTP, against llama.cpp's 110.7 with the MTP draft,
+  and nothing in this file runs on it.
 - The speed bench repeated on the stronger charger (section 9) is one more median of three per build, on three of
   the five builds.
 - The xhard suite ran twice per file on five builds (section 8). The two runs used different loop rules, so they
@@ -531,6 +621,9 @@ to 70 s after the last request; the same readings asleep; two more requests.
   the 40 tasks of section 9, is not recorded in the result files.
 - Section 9's four runs were all on the 100 W charger and decoded at the upper level; their wall time and GPU energy
   compare with each other, not with section 8's runs.
+- Section 10's six night runs used one charger whose reading fell from 100 W to 70 W while the battery drained; their
+  wall time and GPU energy from SWIFT-Q4_K_XL r1 on may be power-limited, and against section 8's `high` runs they
+  mix effort and power level. Only their pass counts and tokens written compare with `high`.
 - `--idle-unload` is tested by its command line only (`tests/test_qwen4.py`). The measurement of section 9 used the
   same llama-server option through `--engine-args`, with the model files in the file cache; a reload from the SSD,
   the cost of a dropped KV cache and a sleeping server found by `redlite delegate` are not measured.

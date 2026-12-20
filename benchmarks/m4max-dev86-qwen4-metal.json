@@ -522,5 +522,34 @@
     "greedy_chat": "same text as the CPU reference"
    }
   }
+ },
+ "rerun_3e86de5": {
+  "label": "independent rerun from the main checkout at 3e86de5 (docs commit on top of 97671b2), 2026-12-20 02:23 to 02:49",
+  "power": "battery 60 to 67 %, pmset reading a 70 W adapter",
+  "file": "ISTA-IQ3_S, cache 17408 MiB (GPU-routed)",
+  "check": {
+   "command": "scripts/dev/qwen4_metal_check.sh MODEL --long",
+   "result": "all seven checks OK",
+   "metal_long_2545": "OK (2551 tokens, argmax mismatches 0, worst logit abs 1.173e-04, worst layer rel 1.15e-04, router near-ties 1, expert set mismatches 0, block near-ties 1, block set mismatches 0)",
+   "metal_long_600": [
+    0.000115,
+    4.053e-05
+   ],
+   "greedy_chat": "same text as the CPU reference"
+  },
+  "speed": {
+   "command": "the speed command above, three runs",
+   "decode_tok_s": [
+    60.12,
+    70.53,
+    68.87
+   ],
+   "prompt_tok_s": [
+    101.75,
+    119.35,
+    119.35
+   ],
+   "note": "run 1 was the first after the check (cold); the same 200 generated ids in all three runs"
+  }
  }
 }

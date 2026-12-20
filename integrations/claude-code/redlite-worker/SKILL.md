@@ -22,7 +22,8 @@ TASK
   background when you expect more than a couple of minutes, and do not start a second one meanwhile.
 - `--session NAME` keeps the worker's conversation: use the same name for every follow-up on the same piece of work
   (it remembers what it read and wrote, and a correction costs seconds). Use a new name for unrelated work.
-- `--thinking high` is the default. `low` for mechanical edits (renames, formatting, boilerplate). `xhigh` is rarely
+- `--thinking high` is the default. `low` when energy or time matters: on ten hard tasks it passed as many as `high`
+  over seven runs on four builds, writing about a sixth fewer tokens. `xhigh` is rarely
   worth it: on ten hard tasks (one run per setting) it passed no more than `high` and took about twice the time; if
   you pick it, pass a longer `--timeout`.
 - The command prints `DELEGATE DONE`, or `DELEGATE STOPPED` (time limit, or the model's reasoning was looping: its
