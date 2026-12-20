@@ -13,6 +13,10 @@
 //   redlite-ref-llama MODEL greedy --tokens a,b,c --max N [--ctx N]
 //   redlite-ref-llama MODEL dequant --tensor NAME [--row-first N] [--rows N] --out FILE
 //       rows of a tensor dequantized by ggml's own to_float (dev31: bitwise check of the native CPU reference)
+//   redlite-ref-llama MODEL mtp --tokens a,b,c --out FILE [--ctx N] [--dump-from N]   (dev86, Qwen4 pin only)
+//       the MTP block fed (h_{i-1}, x_i) at position i as the draft-mtp driver feeds it, h_{-1} = 0; per position
+//       from N: float32 [vocab] MTP logits, [hc * hidden] the block's residual, [hc * hidden] its eh_proj output, then
+//       int32 [n_expert_used] its expert ids
 //   redlite-ref-llama MODEL bench --tokens a,b,c [--max N] [--ctx N]
 //       throughput of the pinned llama.cpp on the same ids, with its default context parameters
 //       (n_batch 2048, n_ubatch 512, flash attention auto, f16 KV): one prefill of the ids, then N
@@ -214,7 +218,7 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    llama_log_set([](ggml_log_level level, const char *msg, void *) { if (level >= GGML_LOG_LEVEL_ERROR) fputs(msg, stderr); }, nullptr);
+    llama_log_set([](ggml_log_level level, const char *msg, void *) { if (level >= GGML_LOG_LEVEL_ERROR || getenv("REDLITE_REF_VERBOSE")) fputs(msg, stderr); }, nullptr);
     llama_backend_init();
     llama_model_params mp = llama_model_default_params();
     /* REDLITE_REF_NGL: layers offloaded to Metal (default all). On a 24 GiB Mac the whole 18 GiB model does not fit
@@ -224,6 +228,9 @@ int main(int argc, char **argv) {
     /* dev86: tokenize reads the vocabulary only: no tensor is loaded, so it costs neither GPU memory nor RAM
      * (REDLITE_REF_SHARDS is still needed where part 2 has another name: llama.cpp reads every shard's metadata) */
     if (cmd == "tokenize") { mp.vocab_only = true; mp.n_gpu_layers = 0; }
+#ifdef REDLITE_REF_MTP
+    if (cmd == "mtp") mp.load_mtp = true;
+#endif
     /* REDLITE_REF_SHARDS (dev86): further shards of the model, comma separated, in order (llama-server's --ple):
      * a Qwen4 build whose second part, the n-gram table, is another build's file. */
     llama_model *model = nullptr;
@@ -342,6 +349,76 @@ int main(int argc, char **argv) {
         llama_model_free(model);
         return 0;
     }
+
+#ifdef REDLITE_REF_MTP
+    if (cmd == "mtp") {   /* dev86: the MTP block of a Qwen4 file, fed as llama.cpp's draft-mtp driver feeds it */
+        if (!out_path) { fprintf(stderr, "--out required\n"); return 2; }
+        llama_context_params tp = llama_context_default_params();
+        tp.n_ctx = (uint32_t)n_ctx; tp.n_batch = tp.n_ubatch = 1u; tp.n_seq_max = 1;
+        tp.type_k = tp.type_v = GGML_TYPE_F32; tp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+        llama_context *tgt = llama_init_from_model(model, tp);
+        if (!tgt) { fprintf(stderr, "context init failed\n"); return 1; }
+        llama_context_params dp = tp;
+        dp.ctx_type = LLAMA_CONTEXT_TYPE_MTP; dp.ctx_other = tgt; dp.n_rs_seq = 0;
+        /* the block's eh_proj output and its expert choice, captured per step: llama.cpp computes eh_proj over hc columns
+         * at once (a 4-column K-quant product, Metal's mul_mv_ext), which is not float32-exact; the native parity can
+         * take this one as its input so that the rest of the block is compared on its own */
+        static std::vector<float> cap_eh;
+        static std::vector<int32_t> cap_topk;
+        dp.cb_eval = [](struct ggml_tensor *t, bool ask, void *) -> bool {
+            const char *name = ggml_get_name(t);
+            const bool want = strncmp(name, "mtp_eh_proj-", 12) == 0 || strncmp(name, "ffn_moe_topk-", 13) == 0;
+            if (ask) return want;
+            if (!want) return true;
+            if (t->type == GGML_TYPE_I32) { cap_topk.resize((size_t)ggml_nelements(t)); ggml_backend_tensor_get(t, cap_topk.data(), 0, ggml_nbytes(t)); }
+            else if (t->type == GGML_TYPE_F32) { cap_eh.resize((size_t)ggml_nelements(t)); ggml_backend_tensor_get(t, cap_eh.data(), 0, ggml_nbytes(t)); }
+            return true;
+        };
+        llama_context *dft = llama_init_from_model(model, dp);
+        if (!dft) { fprintf(stderr, "MTP context init failed (does the file carry the MTP block?)\n"); return 1; }
+        llama_set_embeddings_nextn(tgt, true, false);
+        llama_set_embeddings_nextn(dft, true, true);
+        const int width = llama_model_n_embd_out(model);
+        std::vector<float> h_prev((size_t)width, 0.0f);   /* the driver's pending_h starts at zero */
+        llama_batch_ext *b = llama_batch_ext_init(dft);
+        FILE *mo = fopen(out_path, "wb");
+        if (!mo) { fprintf(stderr, "cannot write %s\n", out_path); return 1; }
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            llama_token tok = tokens[i];
+            if (llama_decode(tgt, llama_batch_get_one(&tok, 1)) != 0) { fprintf(stderr, "target decode failed at %zu\n", i); return 1; }
+            const float *tl = llama_get_logits_ith(tgt, -1);
+            int targ = 0;
+            for (int v = 1; v < n_vocab; ++v) if (tl[v] > tl[targ]) targ = v;
+            /* the pair (h_{i-1}, x_i) at MTP position i: its logits draft x_{i+2}, its residual feeds the next draft step */
+            llama_batch_ext_clear(b);
+            const int32_t idx = llama_batch_ext_add_token(b, 0, tok);
+            const llama_pos pos = (llama_pos)i;
+            llama_batch_ext_set_pos(b, idx, &pos);
+            llama_batch_ext_set_embd_state(b, idx, { h_prev.data(), 1, (size_t)width });
+            llama_batch_ext_set_output_logits(b, idx, true);
+            if (llama_process(dft, LLAMA_PROCESS_TYPE_DECODE, b) != 0) { fprintf(stderr, "MTP decode failed at %zu\n", i); return 1; }
+            const float *ml = llama_get_logits_ith(dft, 0);
+            const float *mh = llama_get_embeddings_nextn_ith(dft, 0);
+            int marg = 0;
+            for (int v = 1; v < n_vocab; ++v) if (ml[v] > ml[marg]) marg = v;
+            printf("mtp[%zu] token=%d target_argmax=%d mtp_argmax=%d\n", i, tok, targ, marg);
+            if (cap_eh.size() != (size_t)width) { fprintf(stderr, "mtp_eh_proj not captured at %zu\n", i); return 1; }
+            if (i >= dump_from) {
+                fwrite(ml, sizeof(float), (size_t)n_vocab, mo); fwrite(mh, sizeof(float), (size_t)width, mo);
+                fwrite(cap_eh.data(), sizeof(float), (size_t)width, mo); fwrite(cap_topk.data(), sizeof(int32_t), cap_topk.size(), mo);
+            }
+            const float *th = llama_get_embeddings_nextn_ith(tgt, 0);
+            if (!th) { fprintf(stderr, "no target h_nextn at %zu\n", i); return 1; }
+            memcpy(h_prev.data(), th, (size_t)width * sizeof(float));
+        }
+        fclose(mo);
+        printf("mtp dump layout: per position from %zu, float32 [%d] logits, [%d] residual, [%d] eh_proj output, then int32 [%zu] expert ids\n",
+               dump_from, n_vocab, width, width, cap_topk.size());
+        llama_batch_ext_free(b);
+        llama_free(dft); llama_free(tgt); llama_model_free(model);
+        return 0;
+    }
+#endif
 
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx = (uint32_t)n_ctx;

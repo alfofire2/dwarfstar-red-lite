@@ -1,8 +1,9 @@
 /*
  * dev86: model-free test of the Qwen4 CPU reference. It writes a tiny synthetic "qwen4exp" GGUF (one Gated DeltaNet
- * layer carrying the n-gram embedding, one attention layer, one MTP block that must be ignored; F32 tensors) and
- * checks what can be checked without an oracle: the reader and its rejections, determinism across a reset, and the
- * number of tokens the attention selects once there are more finished blocks than the indexer keeps.
+ * layer carrying the n-gram embedding, one attention layer, one MTP block; F32 tensors) and checks what can be checked
+ * without an oracle: the reader and its rejections, determinism across a reset, the number of tokens the attention
+ * selects once there are more finished blocks than the indexer keeps, and the MTP block's step (determinism, a draft
+ * position overwritten as after a rejected draft, a file without the block).
  * The numbers themselves are checked against llama.cpp on the real model (redlite-qwen4 parity).
  */
 
@@ -20,7 +21,7 @@ enum { H = 16, HC = 2, W = HC * H, RANK = 4, VOCAB = 12, NE = 4, TOPK = 2, FF = 
        IDXH = 2, IDXD = 4, IDX_TOPK = 8, KPOOL = 2, DCONV = 4, DS = 4, NK = 2, NV = 4, PLE_ROWS = 20, PLE_DIM = 4, STEPS = 24 };
 
 static const rl_qwen4_fixture fixture = { H, HC, RANK, VOCAB, NE, TOPK, FF, NH, NKV, HD, ROPE, IDXH, IDXD, IDX_TOPK, KPOOL, DCONV, DS, NK, NV,
-                                          PLE_ROWS / 4, PLE_DIM, 2u, 2u, 0u, 0 };
+                                          PLE_ROWS / 4, PLE_DIM, 2u, 2u, 0u, 0, 1 };
 
 static int write_fixture(const char *path, const char *arch, size_t cut) { return rl_qwen4_fixture_write(path, arch, &fixture, cut); }
 
@@ -68,7 +69,40 @@ int main(void) {
     /* the sequence matters: the same last token after a different history gives different logits */
     for (uint32_t i = 0; i < 4u; ++i) CHECK(rl_qwen4_cpu_step(m, i == 3u ? tokens[3] : tokens[i] ^ 1u, logits, NULL, err, sizeof(err)), "step: %s", err);
     CHECK(memcmp(logits, first[3], sizeof(logits)) != 0, "the state does not reach the logits");
+
+    /* the MTP block: (h_{i-1}, x_i) at position i, twice across a reset, with one draft position overwritten */
+    CHECK(in->has_mtp == 1u, "the MTP block was not bound");
+    static float mtp_first[STEPS][VOCAB], mtp_logits[VOCAB], h_prev[W], h_cur[W], h_mtp[W];
+    for (int pass = 0; pass < 2; ++pass) {
+        rl_qwen4_reset(m);
+        memset(h_prev, 0, sizeof(h_prev));
+        for (uint32_t i = 0; i < STEPS; ++i) {
+            rl_qwen4_trace trace;
+            memset(&trace, 0, sizeof(trace));
+            trace.residual = h_cur;
+            CHECK(rl_qwen4_cpu_step(m, tokens[i], logits, &trace, err, sizeof(err)), "step %u: %s", i, err);
+            float *out = pass ? mtp_logits : mtp_first[i];
+            if (pass && i == STEPS / 2u) {   /* a rejected draft at this position first, then the accepted token */
+                CHECK(rl_qwen4_cpu_mtp_step(m, h_mtp, (tokens[i] + 1u) % VOCAB, i, out, NULL, NULL, err, sizeof(err)), "MTP draft step: %s", err);
+            }
+            CHECK(rl_qwen4_cpu_mtp_step(m, h_prev, tokens[i], i, out, h_mtp, NULL, err, sizeof(err)), "MTP step %u: %s", i, err);
+            for (uint32_t j = 0; j < VOCAB; ++j) CHECK(isfinite(out[j]), "MTP logit %u of step %u is not finite", j, i);
+            if (pass) CHECK(memcmp(out, mtp_first[i], sizeof(mtp_logits)) == 0, "MTP step %u differs after a reset or an overwritten draft", i);
+            memcpy(h_prev, h_cur, sizeof(h_prev));
+        }
+    }
+    CHECK(memcmp(mtp_first[1], mtp_first[2], sizeof(mtp_logits)) != 0, "the MTP logits do not depend on the input");
+    CHECK(!rl_qwen4_cpu_mtp_step(m, h_prev, 0u, STEPS, mtp_logits, NULL, NULL, err, sizeof(err)), "an MTP position past the context must be refused");
     rl_qwen4_close(m);
+    {   /* a file without the block's tensors: no MTP, and the step refused */
+        rl_qwen4_fixture plain = fixture;
+        plain.mtp = 0;
+        CHECK(rl_qwen4_fixture_write(path, "qwen4exp", &plain, 0u), "rewrite");
+        CHECK(rl_qwen4_open(path, NULL, STEPS, 2, &m, err, sizeof(err)), "open without MTP: %s", err);
+        CHECK(rl_qwen4_get_info(m)->has_mtp == 0u, "a file without nextn tensors must have no MTP block");
+        CHECK(!rl_qwen4_cpu_mtp_step(m, h_prev, 0u, 0u, mtp_logits, NULL, NULL, err, sizeof(err)), "an MTP step without the block must be refused");
+        rl_qwen4_close(m);
+    }
 
     /* rejections: another architecture, and truncations at every sixteenth of the file */
     FILE *f = fopen(path, "rb");
@@ -82,6 +116,6 @@ int main(void) {
         CHECK(!rl_qwen4_open(path, NULL, STEPS, 1, &m, err, sizeof(err)), "a file cut at %d/16 must be refused", i);
     }
     rl_qwen4_fixture_temp_remove(path);
-    printf("redlite-qwen4 offline test: OK (synthetic qwen4exp GGUF: reader, %d steps twice, selection counts, rejections)\n", STEPS);
+    printf("redlite-qwen4 offline test: OK (synthetic qwen4exp GGUF: reader, %d steps twice, selection counts, MTP block, rejections)\n", STEPS);
     return 0;
 }

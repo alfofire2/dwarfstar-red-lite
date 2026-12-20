@@ -610,6 +610,7 @@ int rl_qwen4_cpu_step(rl_qwen4 *m, uint32_t token, float *logits, rl_qwen4_trace
         if (trace) { trace->ms_ffn += q4_now_ms() - t3; trace->ms_hc += (t1 - t0) + (t3 - t2); }
         if (trace && trace->layers) memcpy(trace->layers + (size_t)l * hc * H, res, (size_t)hc * H * sizeof(float));
     }
+    if (trace && trace->residual) memcpy(trace->residual, res, (size_t)hc * H * sizeof(float));
     {   /* the final read stands in for the output norm */
         const double t0 = q4_now_ms();
         if (!q4_hc_read(m, res, m->out_hc_norm, &m->out_hc_di, &m->out_hc_up, mixed, NULL, error, cap)) goto done;
@@ -623,6 +624,57 @@ int rl_qwen4_cpu_step(rl_qwen4 *m, uint32_t token, float *logits, rl_qwen4_trace
     ok = 1;
 done:
     free(res); free(mixed); free(branch);
+    return ok;
+}
+
+/* ---- the MTP block ---- */
+
+int rl_qwen4_cpu_mtp_step(rl_qwen4 *m, const float *h, uint32_t token, uint32_t position, float *logits, float *h_out,
+        rl_qwen4_trace *trace, char *error, size_t cap) {
+    const rl_qwen4_info *in = &m->info;
+    const uint32_t H = in->hidden, hc = in->hc, W = hc * H;
+    if (!in->has_mtp) { snprintf(error, cap, "the model has no MTP block"); return 0; }
+    if (token >= in->vocab) { snprintf(error, cap, "token %u outside the vocabulary", token); return 0; }
+    if (position >= in->context) { snprintf(error, cap, "MTP position %u outside the context of %u", position, in->context); return 0; }
+    const q4_layer *t = &m->layers[in->n_layer];
+    float *res = (float *)malloc((size_t)W * sizeof(float));
+    float *hn = (float *)malloc((size_t)W * sizeof(float));
+    float *eh = (float *)malloc((size_t)2u * H * sizeof(float));
+    float *mixed = (float *)malloc((size_t)H * sizeof(float));
+    float *branch = (float *)malloc((size_t)H * sizeof(float));
+    float inject[RL_QWEN4_MAX_HC];
+    const uint32_t trunk_position = m->position;
+    int ok = 0;
+    if (!res || !hn || !eh || !mixed || !branch) { snprintf(error, cap, "MTP scratch allocation failed"); goto done; }
+    if (!rl_quant_dequant_row(m->token_embd.type, m->token_embd.data + (size_t)token * m->token_embd.row_bytes, H, NULL, eh)) {
+        snprintf(error, cap, "token embedding row unreadable"); goto done;
+    }
+    q4_rmsnorm(eh, m->mtp_enorm, H, in->rms_eps, eh);
+    q4_rmsnorm(h, m->mtp_hnorm, W, in->rms_eps, hn);   /* one norm over all streams */
+    for (uint32_t s = 0; s < hc; ++s) {
+        memcpy(eh + H, hn + (size_t)s * H, (size_t)H * sizeof(float));
+        if (!q4_matvec(m, &m->mtp_eh, eh, res + (size_t)s * H, error, cap)) goto done;
+    }
+    if (trace && trace->mtp_eh) memcpy(trace->mtp_eh, res, (size_t)W * sizeof(float));
+    if (trace && trace->mtp_eh_ref) memcpy(res, trace->mtp_eh_ref, (size_t)W * sizeof(float));
+    /* the attention reads its position from m->position: the block's own position for the length of the call */
+    m->position = position;
+    uint32_t attended = 0;
+    ok = q4_hc_read(m, res, t->hc_norm[0], &t->hc_di[0], &t->hc_up[0], mixed, inject, error, cap) &&
+         q4_attention(m, t, mixed, branch, &attended, NULL, error, cap);
+    m->position = trunk_position;
+    if (!ok) goto done;
+    ok = 0;
+    q4_hc_write(in, res, inject, branch);
+    if (!q4_hc_read(m, res, t->hc_norm[1], &t->hc_di[1], &t->hc_up[1], mixed, inject, error, cap) ||
+        !q4_ffn(m, t, mixed, branch, trace ? trace->router_ids : NULL, trace ? trace->router_ref : NULL, trace, error, cap)) goto done;
+    q4_hc_write(in, res, inject, branch);
+    if (h_out) memcpy(h_out, res, (size_t)W * sizeof(float));
+    if (logits && (!q4_hc_read(m, res, m->mtp_head_norm, &m->mtp_head_di, &m->mtp_head_up, mixed, NULL, error, cap) ||
+                   !q4_matvec(m, &m->output, mixed, logits, error, cap))) goto done;
+    ok = 1;
+done:
+    free(res); free(hn); free(eh); free(mixed); free(branch);
     return ok;
 }
 
@@ -643,9 +695,10 @@ static size_t q4_state_floats(const rl_qwen4_info *in, size_t *conv, size_t *rec
     const size_t channels = (size_t)2u * in->d_state * in->n_k_heads + (size_t)in->d_state * in->n_v_heads;
     *conv = (size_t)in->n_recurrent * channels * (in->d_conv - 1u);
     *rec = (size_t)in->n_recurrent * in->n_v_heads * in->d_state * in->d_state;
-    *kv = (size_t)in->n_attention * in->context * in->n_head_kv * in->head_dim;
-    *raw = (size_t)in->n_attention * in->context * in->idx_dim;
-    *pool = (size_t)in->n_attention * (in->context / in->kpool) * in->idx_dim;
+    const size_t n_att = (size_t)in->n_attention + (in->has_mtp ? 1u : 0u);   /* the MTP block's attention state last */
+    *kv = n_att * in->context * in->n_head_kv * in->head_dim;
+    *raw = n_att * in->context * in->idx_dim;
+    *pool = n_att * (in->context / in->kpool) * in->idx_dim;
     *hist = (size_t)(in->ple_conv_kernel - 1u) * in->ple_ngram * in->hc * in->hidden;
     return *conv + *rec + 2u * *kv + *raw + *pool + *hist;
 }
@@ -820,6 +873,21 @@ int rl_qwen4_open(const char *path, const char *ple_path, uint32_t context, int 
             !q4_bind(g, -1, "output_hc_down.weight", W, in->hc_rank, &m->out_hc_di, error, cap) ||
             !q4_bind(g, -1, "output_hc_up.weight", in->hc_rank, W, &m->out_hc_up, error, cap)) goto fail;
         for (uint32_t l = 0; l < in->n_layer; ++l) if (!q4_bind_layer(m, l, error, cap)) goto fail;
+        /* the MTP block, audited from its tensor names: an attention layer plus the nextn tensors */
+        const uint32_t L = in->n_layer;
+        if (nextn && rl_gguf_find_layer(g, L, "nextn.eh_proj.weight")) {
+            if (!rl_gguf_find_layer(g, L, "attn_q.weight")) { snprintf(error, cap, "the MTP block %u is not an attention layer", L); goto fail; }
+            m->layers[L].recurrent = 0;
+            m->layers[L].index = in->n_attention;
+            if (!q4_bind_layer(m, L, error, cap) ||
+                !q4_bind(g, (int)L, "nextn.eh_proj.weight", 2u * H, H, &m->mtp_eh, error, cap) ||
+                !q4_floats(m, (int)L, "nextn.enorm.weight", H, 1u, &m->mtp_enorm, error, cap) ||
+                !q4_floats(m, (int)L, "nextn.hnorm.weight", W, 1u, &m->mtp_hnorm, error, cap) ||
+                !q4_floats(m, (int)L, "nextn.hc_head_norm.weight", W, 1u, &m->mtp_head_norm, error, cap) ||
+                !q4_bind(g, (int)L, "nextn.hc_head_down.weight", W, in->hc_rank, &m->mtp_head_di, error, cap) ||
+                !q4_bind(g, (int)L, "nextn.hc_head_up.weight", in->hc_rank, W, &m->mtp_head_up, error, cap)) goto fail;
+            in->has_mtp = 1u;
+        }
     }
     /* the n-gram table: in the model file, in the given file, or in part 2 of a split GGUF */
     if (in->ple_heads) {

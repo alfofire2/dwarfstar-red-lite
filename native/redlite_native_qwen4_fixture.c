@@ -120,11 +120,70 @@ void rl_qwen4_fixture_expert_types(uint32_t layer, uint32_t *gate_up, uint32_t *
     *gate_up = pairs[layer % 15u][0]; *down = pairs[layer % 15u][1];
 }
 
+/* The tensors of block l: hyper-connections, the MoE FFN, and a Gated DeltaNet (with the n-gram embedding on its
+ * layer) or an attention layer with its indexer. */
+static void block_tensors(const rl_qwen4_fixture *f, uint32_t l, int attn) {
+    const uint32_t q = f->quant ? 1u : 0u;
+    const uint32_t T_DENSE = q ? 8u : 0u, T_BF16 = q ? 30u : 0u;
+    const uint64_t H = f->hidden, W = (uint64_t)f->hc * H, FF = f->ffn, S = f->d_state;
+    static const char *const hc[2] = {"attn", "ffn"};
+    uint32_t gt = 0u, dt = 0u;
+    if (q) rl_qwen4_fixture_expert_types(l, &gt, &dt);
+    /* the large matrices cycle through the types ISTA-DASLab's builds give them per layer (Unsloth: Q8_0, Q6_K);
+     * the small ones alternate between Unsloth's Q8_0 and ISTA-DASLab's BF16 */
+    static const uint32_t cycle[5] = {8u, 14u, 13u, 12u, 23u};
+    const uint32_t T_BIG = q ? cycle[l % 5u] : 0u, T_BIG2 = q ? cycle[(l + 2u) % 5u] : 0u, T_SMALL = q ? (l & 1u ? 30u : 8u) : 0u;
+    for (int i = 0; i < 2; ++i) {
+        char s[64];
+        snprintf(s, sizeof(s), "hc_%s_norm.weight", hc[i]); layer_tensor(l, s, 0u, W, 0, 0, 1.0f, 0.2f);
+        snprintf(s, sizeof(s), "hc_%s_down_inject.weight", hc[i]); layer_tensor(l, s, T_DENSE, W, (uint64_t)f->rank + f->hc, 0, 0.0f, 0.5f);
+        snprintf(s, sizeof(s), "hc_%s_up.weight", hc[i]); layer_tensor(l, s, T_DENSE, f->rank, W, 0, 0.0f, 0.5f);
+    }
+    layer_tensor(l, "ffn_gate_inp.weight", 0u, H, f->n_expert, 0, 0.0f, 1.0f);
+    layer_tensor(l, "ffn_gate_exps.weight", gt, H, FF, f->n_expert, 0.0f, 0.5f);
+    layer_tensor(l, "ffn_up_exps.weight", gt, H, FF, f->n_expert, 0.0f, 0.5f);
+    layer_tensor(l, "ffn_down_exps.weight", dt, FF, H, f->n_expert, 0.0f, 0.5f);
+    layer_tensor(l, "ffn_gate_shexp.weight", T_DENSE, H, FF, 0, 0.0f, 0.5f);
+    layer_tensor(l, "ffn_up_shexp.weight", T_DENSE, H, FF, 0, 0.0f, 0.5f);
+    layer_tensor(l, "ffn_down_shexp.weight", T_DENSE, FF, H, 0, 0.0f, 0.5f);
+    layer_tensor(l, "ffn_gate_inp_shexp.weight", 0u, H, 0, 0, 0.0f, 0.5f);
+    if (!attn) {   /* Gated DeltaNet */
+        const uint64_t channels = 2u * S * f->n_k + S * f->n_v;
+        layer_tensor(l, "attn_qkv_gate.weight", T_BIG, H, channels + S * f->n_v, 0, 0.0f, 0.5f);
+        layer_tensor(l, "ssm_beta_alpha.weight", T_SMALL, H, 2u * (uint64_t)f->n_v, 0, 0.0f, 0.5f);
+        layer_tensor(l, "ssm_out.weight", T_BIG2, S * f->n_v, H, 0, 0.0f, 0.5f);
+        layer_tensor(l, "ssm_conv1d.weight", 0u, f->d_conv, channels, 0, 0.0f, 1.0f);
+        layer_tensor(l, "ssm_dt.bias", 0u, f->n_v, 0, 0, 0.0f, 1.0f);
+        layer_tensor(l, "ssm_a", 0u, f->n_v, 0, 0, -0.5f, 0.5f);
+        layer_tensor(l, "ssm_norm.weight", 0u, S, 0, 0, 1.0f, 0.2f);
+        if (l == f->ple_layer) {
+            layer_tensor(l, "ple_key.weight", T_BF16, H, W, 0, 0.0f, 0.5f);
+            layer_tensor(l, "ple_value.weight", T_BF16, H, H, 0, 0.0f, 0.5f);
+            layer_tensor(l, "ple_norm_key.weight", 0u, W, 0, 0, 1.0f, 0.2f);
+            layer_tensor(l, "ple_norm_query.weight", 0u, W, 0, 0, 1.0f, 0.2f);
+            layer_tensor(l, "ple_norm_conv.weight", 0u, W, 0, 0, 1.0f, 0.2f);
+            layer_tensor(l, "ple_conv1d.weight", q ? 1u : 0u, 4u, W, 0, 0.0f, 1.0f);
+        }
+    } else {                                /* attention and its indexer */
+        const uint64_t D = f->head_dim;
+        layer_tensor(l, "attn_q.weight", T_BIG, H, 2u * D * f->n_head, 0, 0.0f, 0.5f);
+        layer_tensor(l, "attn_k.weight", T_SMALL, H, D * f->n_head_kv, 0, 0.0f, 0.5f);
+        layer_tensor(l, "attn_v.weight", T_SMALL, H, D * f->n_head_kv, 0, 0.0f, 0.5f);
+        layer_tensor(l, "attn_output.weight", T_BIG2, D * f->n_head, H, 0, 0.0f, 0.5f);
+        layer_tensor(l, "attn_q_norm.weight", 0u, D, 0, 0, 1.0f, 0.2f);
+        layer_tensor(l, "attn_k_norm.weight", 0u, D, 0, 0, 1.0f, 0.2f);
+        layer_tensor(l, "indexer.q_proj.weight", T_BF16, H, (uint64_t)f->idx_heads * f->idx_dim, 0, 0.0f, 0.5f);
+        layer_tensor(l, "indexer.k_proj.weight", T_BF16, H, f->idx_dim, 0, 0.0f, 0.5f);
+        layer_tensor(l, "indexer.q_norm.weight", 0u, f->idx_dim, 0, 0, 1.0f, 0.2f);
+        layer_tensor(l, "indexer.k_norm.weight", 0u, f->idx_dim, 0, 0, 1.0f, 0.2f);
+    }
+}
+
 int rl_qwen4_fixture_write(const char *path, const char *arch, const rl_qwen4_fixture *f, size_t cut) {
     meta.len = dir.len = data.len = 0; n_kv = n_tensors = 0; lcg = 12345u;
     const uint32_t q = f->quant ? 1u : 0u;
     const uint32_t T_DENSE = q ? 8u : 0u, T_BF16 = q ? 30u : 0u, T_EMB = q ? 20u : 0u;
-    const uint64_t H = f->hidden, W = (uint64_t)f->hc * H, FF = f->ffn, S = f->d_state;
+    const uint64_t H = f->hidden, W = (uint64_t)f->hc * H;
     const uint32_t n_block = f->n_layer + 1u;
     if (n_block > 64u || f->ple_layer >= f->n_layer || !f->attn_every) return 0;
     char key[96];
@@ -152,7 +211,7 @@ int rl_qwen4_fixture_write(const char *path, const char *arch, const rl_qwen4_fi
     {
         uint64_t rec[64], ratio[64];
         for (uint32_t l = 0; l < n_block; ++l) {
-            const int attn = l < f->n_layer && (l + 1u) % f->attn_every == 0u;
+            const int attn = l < f->n_layer ? (l + 1u) % f->attn_every == 0u : f->mtp != 0;
             rec[l] = attn ? 0u : 1u; ratio[l] = attn ? f->kpool : 0u;
         }
         kv_arr(K("attention.recurrent_layers"), 7u, rec, n_block);
@@ -189,58 +248,16 @@ int rl_qwen4_fixture_write(const char *path, const char *arch, const rl_qwen4_fi
     tensor("output_hc_down.weight", T_BF16, W, f->rank, 0, 0.0f, 0.5f);
     tensor("output_hc_up.weight", T_DENSE, f->rank, W, 0, 0.0f, 0.5f);
     tensor("per_layer_token_embd.weight", T_EMB, f->ple_dim, 4u * (uint64_t)f->ple_rows, 0, 0.0f, 1.0f);
-    for (uint32_t l = 0; l < f->n_layer; ++l) {
-        static const char *const hc[2] = {"attn", "ffn"};
-        uint32_t gt = 0u, dt = 0u;
-        if (q) rl_qwen4_fixture_expert_types(l, &gt, &dt);
-        /* the large matrices cycle through the types ISTA-DASLab's builds give them per layer (Unsloth: Q8_0, Q6_K);
-         * the small ones alternate between Unsloth's Q8_0 and ISTA-DASLab's BF16 */
-        static const uint32_t cycle[5] = {8u, 14u, 13u, 12u, 23u};
-        const uint32_t T_BIG = q ? cycle[l % 5u] : 0u, T_BIG2 = q ? cycle[(l + 2u) % 5u] : 0u, T_SMALL = q ? (l & 1u ? 30u : 8u) : 0u;
-        for (int i = 0; i < 2; ++i) {
-            char s[64];
-            snprintf(s, sizeof(s), "hc_%s_norm.weight", hc[i]); layer_tensor(l, s, 0u, W, 0, 0, 1.0f, 0.2f);
-            snprintf(s, sizeof(s), "hc_%s_down_inject.weight", hc[i]); layer_tensor(l, s, T_DENSE, W, (uint64_t)f->rank + f->hc, 0, 0.0f, 0.5f);
-            snprintf(s, sizeof(s), "hc_%s_up.weight", hc[i]); layer_tensor(l, s, T_DENSE, f->rank, W, 0, 0.0f, 0.5f);
-        }
-        layer_tensor(l, "ffn_gate_inp.weight", 0u, H, f->n_expert, 0, 0.0f, 1.0f);
-        layer_tensor(l, "ffn_gate_exps.weight", gt, H, FF, f->n_expert, 0.0f, 0.5f);
-        layer_tensor(l, "ffn_up_exps.weight", gt, H, FF, f->n_expert, 0.0f, 0.5f);
-        layer_tensor(l, "ffn_down_exps.weight", dt, FF, H, f->n_expert, 0.0f, 0.5f);
-        layer_tensor(l, "ffn_gate_shexp.weight", T_DENSE, H, FF, 0, 0.0f, 0.5f);
-        layer_tensor(l, "ffn_up_shexp.weight", T_DENSE, H, FF, 0, 0.0f, 0.5f);
-        layer_tensor(l, "ffn_down_shexp.weight", T_DENSE, FF, H, 0, 0.0f, 0.5f);
-        layer_tensor(l, "ffn_gate_inp_shexp.weight", 0u, H, 0, 0, 0.0f, 0.5f);
-        if ((l + 1u) % f->attn_every != 0u) {   /* Gated DeltaNet */
-            const uint64_t channels = 2u * S * f->n_k + S * f->n_v;
-            layer_tensor(l, "attn_qkv_gate.weight", T_BIG, H, channels + S * f->n_v, 0, 0.0f, 0.5f);
-            layer_tensor(l, "ssm_beta_alpha.weight", T_SMALL, H, 2u * (uint64_t)f->n_v, 0, 0.0f, 0.5f);
-            layer_tensor(l, "ssm_out.weight", T_BIG2, S * f->n_v, H, 0, 0.0f, 0.5f);
-            layer_tensor(l, "ssm_conv1d.weight", 0u, f->d_conv, channels, 0, 0.0f, 1.0f);
-            layer_tensor(l, "ssm_dt.bias", 0u, f->n_v, 0, 0, 0.0f, 1.0f);
-            layer_tensor(l, "ssm_a", 0u, f->n_v, 0, 0, -0.5f, 0.5f);
-            layer_tensor(l, "ssm_norm.weight", 0u, S, 0, 0, 1.0f, 0.2f);
-            if (l == f->ple_layer) {
-                layer_tensor(l, "ple_key.weight", T_BF16, H, W, 0, 0.0f, 0.5f);
-                layer_tensor(l, "ple_value.weight", T_BF16, H, H, 0, 0.0f, 0.5f);
-                layer_tensor(l, "ple_norm_key.weight", 0u, W, 0, 0, 1.0f, 0.2f);
-                layer_tensor(l, "ple_norm_query.weight", 0u, W, 0, 0, 1.0f, 0.2f);
-                layer_tensor(l, "ple_norm_conv.weight", 0u, W, 0, 0, 1.0f, 0.2f);
-                layer_tensor(l, "ple_conv1d.weight", q ? 1u : 0u, 4u, W, 0, 0.0f, 1.0f);
-            }
-        } else {                                /* attention and its indexer */
-            const uint64_t D = f->head_dim;
-            layer_tensor(l, "attn_q.weight", T_BIG, H, 2u * D * f->n_head, 0, 0.0f, 0.5f);
-            layer_tensor(l, "attn_k.weight", T_SMALL, H, D * f->n_head_kv, 0, 0.0f, 0.5f);
-            layer_tensor(l, "attn_v.weight", T_SMALL, H, D * f->n_head_kv, 0, 0.0f, 0.5f);
-            layer_tensor(l, "attn_output.weight", T_BIG2, D * f->n_head, H, 0, 0.0f, 0.5f);
-            layer_tensor(l, "attn_q_norm.weight", 0u, D, 0, 0, 1.0f, 0.2f);
-            layer_tensor(l, "attn_k_norm.weight", 0u, D, 0, 0, 1.0f, 0.2f);
-            layer_tensor(l, "indexer.q_proj.weight", T_BF16, H, (uint64_t)f->idx_heads * f->idx_dim, 0, 0.0f, 0.5f);
-            layer_tensor(l, "indexer.k_proj.weight", T_BF16, H, f->idx_dim, 0, 0.0f, 0.5f);
-            layer_tensor(l, "indexer.q_norm.weight", 0u, f->idx_dim, 0, 0, 1.0f, 0.2f);
-            layer_tensor(l, "indexer.k_norm.weight", 0u, f->idx_dim, 0, 0, 1.0f, 0.2f);
-        }
+    for (uint32_t l = 0; l < f->n_layer; ++l) block_tensors(f, l, (l + 1u) % f->attn_every == 0u);
+    if (f->mtp) {   /* the MTP block: an attention layer and its FFN, fed by eh_proj, read out by its own hc mixer */
+        const uint32_t l = f->n_layer;
+        block_tensors(f, l, 1);
+        layer_tensor(l, "nextn.eh_proj.weight", T_DENSE, 2u * H, H, 0, 0.0f, 0.5f);
+        layer_tensor(l, "nextn.enorm.weight", 0u, H, 0, 0, 1.0f, 0.2f);
+        layer_tensor(l, "nextn.hnorm.weight", 0u, W, 0, 0, 1.0f, 0.2f);
+        layer_tensor(l, "nextn.hc_head_norm.weight", 0u, W, 0, 0, 1.0f, 0.2f);
+        layer_tensor(l, "nextn.hc_head_down.weight", T_BF16, W, f->rank, 0, 0.0f, 0.5f);
+        layer_tensor(l, "nextn.hc_head_up.weight", T_DENSE, f->rank, W, 0, 0.0f, 0.5f);
     }
 
     buf out = {0};

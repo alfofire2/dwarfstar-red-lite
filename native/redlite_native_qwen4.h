@@ -42,6 +42,7 @@ typedef struct {
     uint32_t ple_layer, ple_ngram, ple_per_ngram, ple_heads, ple_head_dim, ple_conv_kernel;
     uint32_t n_recurrent, n_attention;
     uint32_t context;            /* positions the state was allocated for */
+    uint32_t has_mtp;            /* the file carries the MTP block (blk.n_layer, nextn.*): rl_qwen4_cpu_mtp_step works */
     float rms_eps, rope_freq_base;
     int32_t eos_id, ple_eos_id;
     uint8_t recurrent[RL_QWEN4_MAX_LAYERS];   /* audited from the tensor names: 1 = Gated DeltaNet, 0 = attention */
@@ -52,6 +53,12 @@ typedef struct {
     float *embed;           /* [hidden] */
     float *layers;          /* [n_layer][hc * hidden]: the residual streams after each layer */
     float *final_norm;      /* [hidden]: the final hyper-connection read */
+    float *residual;        /* [hc * hidden]: the streams after the last layer, before the final read (the MTP block's h) */
+    /* MTP step only (a parity aid): the eh_proj output another implementation computed, [hc * hidden], used in place of
+     * this one's when not NULL; mtp_eh (out): this step's own eh_proj output. router_ref / router_ids hold the block's
+     * [top_k] experts there. */
+    const float *mtp_eh_ref;
+    float *mtp_eh;
     uint32_t *router_ids;   /* [n_layer][top_k] */
     /* The top-k ids another implementation chose, [n_layer][top_k] (negative = unknown), or NULL. Where the sets
      * differ only by experts whose probability is within router_tie_rel of the k-th one (a near-tie that float32
@@ -87,6 +94,20 @@ void rl_qwen4_reset(rl_qwen4 *m);
 
 /* One token through the CPU reference. logits: [vocab] or NULL to skip the head. */
 int rl_qwen4_cpu_step(rl_qwen4 *m, uint32_t token, float *logits, rl_qwen4_trace *trace, char *error, size_t cap);
+
+/*
+ * The MTP block (dev86), as llama.cpp's draft-mtp driver runs it: the pair (h, token) at MTP position `position`, where
+ * h is the trunk's residual (trace->residual) at position - 1 (zeros at position 0) and token the token at `position`.
+ * Its logits draft the token at position + 1, the same one the trunk's logits at `position` predict. The block has its
+ * own attention state (KV, indexer keys) at its own positions: a call writes that position, so a later call at the same
+ * position overwrites it (a rejected draft). h_out (or NULL): its residual [hc * hidden], the h of the next draft step.
+ * logits: [vocab] or NULL. trace (or NULL): router_ids, router_ref, mtp_eh and mtp_eh_ref. Needs has_mtp.
+ *   e = RMSNorm(embed(token)) * enorm; hn = RMSNorm(h over all hc * hidden) * hnorm
+ *   res_s = eh_proj . [e ; hn_s]   per stream s
+ *   res = the attention layer and its FFN on res, as a trunk block; logits = output . hc_head_read(res)
+ */
+int rl_qwen4_cpu_mtp_step(rl_qwen4 *m, const float *h, uint32_t token, uint32_t position, float *logits, float *h_out,
+                          rl_qwen4_trace *trace, char *error, size_t cap);
 
 /*
  * Metal backend (macOS, redmetal_qwen4.m): the same graph on the GPU with its own state, independent of the CPU

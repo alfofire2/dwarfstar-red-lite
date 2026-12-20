@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # dev86: the Qwen4 CPU reference (redlite-qwen4) against llama.cpp at the Qwen4 pin, on a real model file.
 #   scripts/dev/qwen4_parity.sh MODEL [--long]      (REDLITE_QWEN4_PLE=FILE: the n-gram table, when part 2 is not on disk)
-# Default: 48 tokens of a document and 60 of a chat prompt with every activation, logits and router choice compared,
+# Default: 48 tokens of a document and 60 of a chat prompt with every activation, logits and router choice compared
+# (and the MTP block at every position when the file carries it),
 # and two 32-token greedy continuations.
 # --long adds 2200 tokens (about 15 minutes of CPU), compared from token 2040: past 2048 positions the attention
 # keeps the 512 best-scored blocks of 4 tokens instead of everything.
@@ -26,9 +27,15 @@ run() {   # name, token count, first compared token, [ids]
   local ids; ids="$(echo "${4:-$IDS}" | cut -d, -f1-"$2")"
   "$BIN/redlite-ref-llama-qwen4" "$MODEL" logits --tokens "$ids" --ctx $(( $2 + 64 )) --dump-from "$3" \
     --out "$OUT/$1.bin" --router-out "$OUT/$1.route" --sel-out "$OUT/$1.sel" >/dev/null 2>&1
+  # dev86: the MTP block too, when the file carries it (the oracle's mtp dump; --mtp-eh-ref: llama.cpp's 4-column
+  # eh_proj product is not float32-exact on Q4_K, docs/WHAT_DID_NOT_WORK.md, so the rest of the block starts from it)
+  local mtp=()
+  if "$BIN/redlite-ref-llama-qwen4" "$MODEL" mtp --tokens "$ids" --ctx $(( $2 + 64 )) --dump-from "$3" --out "$OUT/$1.mtp" >/dev/null 2>&1; then
+    mtp=(--mtp-ref "$OUT/$1.mtp" --mtp-eh-ref)
+  fi
   "$BIN/redlite-qwen4" parity "$MODEL" --tokens "$ids" --ref "$OUT/$1.bin" --ref-from "$3" --router-ref "$OUT/$1.route" --sel-ref "$OUT/$1.sel" \
-    --context $(( $2 + 64 )) --threads "$THREADS" ${PLE[@]+"${PLE[@]}"} | tail -1
-  rm -f "$OUT/$1.bin" "$OUT/$1.sel"
+    ${mtp[@]+"${mtp[@]}"} --context $(( $2 + 64 )) --threads "$THREADS" ${PLE[@]+"${PLE[@]}"} | tail -1
+  rm -f "$OUT/$1.bin" "$OUT/$1.sel" "$OUT/$1.mtp"
 }
 
 echo "qwen4.cpu_logits_48:   $(run short 48 0)"

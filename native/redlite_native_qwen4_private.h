@@ -33,6 +33,10 @@ struct rl_qwen4 {
     q4_layer layers[RL_QWEN4_MAX_LAYERS];
     q4_mat token_embd, output, out_hc_di, out_hc_up, ple_table;
     const float *out_hc_norm;
+    /* the MTP block: layers[info.n_layer] (an attention layer, attention state index info.n_attention) and its nextn
+     * tensors; bound when info.has_mtp */
+    q4_mat mtp_eh, mtp_head_di, mtp_head_up;
+    const float *mtp_enorm, *mtp_hnorm, *mtp_head_norm;
     uint64_t ple_mult[RL_QWEN4_MAX_NGRAM], ple_off[RL_QWEN4_MAX_PLE_HEADS], ple_vocab[RL_QWEN4_MAX_PLE_HEADS];
     void **owned;
     uint32_t n_owned, cap_owned;

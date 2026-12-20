@@ -27,7 +27,7 @@ enum { H = 256, HC = 4, W = HC * H, VOCAB = 40, NE = 8, TOPK = 3, LAYERS = 16, N
 #define TOL 1e-3
 
 static const rl_qwen4_fixture fixture = { H, HC, 32u, VOCAB, NE, TOPK, 256u, 4u, 2u, 64u, 16u, 2u, 32u, IDX_TOPK, KPOOL, 4u, 64u, 2u, 4u,
-                                          9u, 64u, LAYERS, 4u, 1u, 1 };
+                                          9u, 64u, LAYERS, 4u, 1u, 1, 0 };
 
 #define CHECK(cond, ...) do { if (!(cond)) { fprintf(stderr, "qwen4 metal test failed: " __VA_ARGS__); fprintf(stderr, "\n"); return 1; } } while (0)
 

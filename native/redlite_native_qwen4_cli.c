@@ -9,6 +9,14 @@
  *                                                 any other difference of the expert sets fails
  *          [--sel-ref FILE]                       the same for the blocks the attention keeps (the oracle's --sel-out);
  *                                                 there a near-tie is a swap within 5e-4 of the best block's score
+ *          [--mtp-ref DUMP]                       also the MTP block at every position against the oracle's mtp dump
+ *                                                 (redlite-ref-llama-qwen4 mtp --out, the same --dump-from): its
+ *                                                 logits, argmax, residual, eh_proj output and experts (a near-tie
+ *                                                 follows llama.cpp, as in the trunk)
+ *          [--mtp-eh-ref]                         the block continues from llama.cpp's eh_proj output: llama.cpp
+ *                                                 computes that product over the 4 streams at once with a kernel that
+ *                                                 is not float32-exact (docs/WHAT_DID_NOT_WORK.md), so this compares
+ *                                                 the rest of the block on its own
  *   greedy MODEL --tokens IDS --max-tokens N      greedy continuation as token ids
  *   metal-parity MODEL --tokens IDS               the Metal backend against the CPU reference on the same tokens (macOS):
  *          [--cache-mib N] [--max-tokens N]       per-layer error, router and block-choice equality, expert bytes read,
@@ -271,7 +279,7 @@ static int ids_are(const rl_tokenizer *tk, const char *text, int special, const 
  * unicode_regex_split_custom_qwen35 / _qwen2 and its ignore_merges rule; the real vocabulary is compared with llama.cpp
  * itself by scripts/dev/qwen4_tokenizer_check.sh. */
 static int text_selftest(char *summary, size_t cap) {
-    static const rl_qwen4_fixture fx = { 256u, 2u, 32u, 40u, 8u, 3u, 256u, 4u, 2u, 64u, 16u, 2u, 32u, 8u, 2u, 4u, 64u, 2u, 4u, 9u, 64u, 4u, 4u, 1u, 1 };
+    static const rl_qwen4_fixture fx = { 256u, 2u, 32u, 40u, 8u, 3u, 256u, 4u, 2u, 64u, 16u, 2u, 32u, 8u, 2u, 4u, 64u, 2u, 4u, 9u, 64u, 4u, 4u, 1u, 1, 0 };
     char path[256] = "", err[512] = "", chat[256];
 #define FAIL(...) do { fprintf(stderr, "text selftest failed: " __VA_ARGS__); fprintf(stderr, "\n"); rl_qwen4_fixture_temp_remove(path); return 0; } while (0)
     if (!rl_qwen4_fixture_temp_path(path, sizeof(path))) { path[0] = '\0'; FAIL("cannot create a private temporary directory"); }
@@ -503,7 +511,7 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "selftest") == 0) return selftest();
     if (argc < 3) {
-        fprintf(stderr, "usage: redlite-qwen4 audit|parity|greedy MODEL [--tokens IDS] [--ref DUMP] [--ref-from N] [--router-ref FILE] [--sel-ref FILE] [--max-tokens N] [--context N] [--threads N] [--ple FILE]\n"
+        fprintf(stderr, "usage: redlite-qwen4 audit|parity|greedy MODEL [--tokens IDS] [--ref DUMP] [--ref-from N] [--router-ref FILE] [--sel-ref FILE] [--mtp-ref DUMP [--mtp-eh-ref]] [--max-tokens N] [--context N] [--threads N] [--ple FILE]\n"
                         "       redlite-qwen4 tokenize MODEL --text TEXT | --file FILE [--no-special] [--chat]\n"
                         "       redlite-qwen4 generate MODEL --prompt TEXT [--chat] [--metal [--batch N]] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
                         "       redlite-qwen4 metal-parity MODEL --tokens IDS [--batch N] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
@@ -572,9 +580,22 @@ int main(int argc, char **argv) {
         double worst_logit = 0.0, worst_layer_rel = 0.0;
         uint32_t argmax_fail = 0, compared = 0;
         const uint32_t ref_from = (uint32_t)strtoul(arg_value(argc, argv, "--ref-from", "0"), NULL, 10);
+        /* dev86: the MTP block, fed (h_{i-1}, x_i) at position i as llama.cpp's draft-mtp driver feeds it */
+        const char *mtp_path = arg_value(argc, argv, "--mtp-ref", NULL);
+        FILE *mtp_ref = mtp_path ? fopen(mtp_path, "rb") : NULL;
+        const size_t mtp_per = (size_t)in->vocab + 2u * W + in->top_k;   /* logits, residual, eh_proj output, int32 expert ids */
+        const int mtp_eh_follow = has_flag(argc, argv, "--mtp-eh-ref");
+        int32_t mtp_route[RL_QWEN4_MAX_TOPK];
+        uint32_t mtp_ids[RL_QWEN4_MAX_TOPK];
+        float *h_prev = mtp_path ? (float *)calloc(W, sizeof(float)) : NULL, *h_cur = mtp_path ? (float *)malloc(W * sizeof(float)) : NULL;
+        float *mtp_mine = mtp_path ? (float *)malloc(mtp_per * sizeof(float)) : NULL, *mtp_theirs = mtp_path ? (float *)malloc(mtp_per * sizeof(float)) : NULL;
+        if (mtp_path && (!mtp_ref || !h_prev || !h_cur || !mtp_mine || !mtp_theirs || !in->has_mtp)) { fprintf(stderr, "--mtp-ref needs a readable dump and a model with the MTP block\n"); rc = 2; }
+        double mtp_worst_logit = 0.0, mtp_worst_res = 0.0, mtp_worst_eh = 0.0;
+        uint32_t mtp_argmax_fail = 0, mtp_agree_mine = 0, mtp_agree_theirs = 0, mtp_ties = 0, mtp_mismatches = 0;
         for (uint32_t i = 0; !rc && i < n_tokens; ++i) {
             memset(&trace, 0, sizeof(trace));
             trace.embed = mine; trace.layers = mine + in->hidden; trace.final_norm = trace.layers + (size_t)in->n_layer * W;
+            trace.residual = h_cur;
             float *logits = trace.final_norm + in->hidden;
             if (router_ref && route) {
                 if (fread(route, sizeof(int32_t), n_route, router_ref) != n_route) { fprintf(stderr, "the router file ends before token %u\n", i); rc = 1; break; }
@@ -596,6 +617,40 @@ int main(int argc, char **argv) {
             sel_ties += trace.sel_ties; sel_mismatches += trace.sel_mismatches;
             if (trace.sel_ties || trace.sel_mismatches) printf("token[%u]: selection near-ties following llama.cpp %u, block set mismatches %u (largest gap %.2e of the best score, %.2e of the boundary score)\n", i, trace.sel_ties, trace.sel_mismatches, (double)trace.sel_gap, (double)trace.sel_gap_boundary);
             if (trace.router_ties || trace.router_mismatches) printf("token[%u]: router near-ties following llama.cpp %u, expert set mismatches %u (largest gap %.2e)\n", i, trace.router_ties, trace.router_mismatches, (double)trace.router_gap);
+            if (mtp_ref) {   /* the dump starts at ref_from: earlier positions run without a reference */
+                const int have = i >= ref_from;
+                if (have && fread(mtp_theirs, sizeof(float), mtp_per, mtp_ref) != mtp_per) { fprintf(stderr, "the MTP dump ends before token %u\n", i); rc = 1; break; }
+                rl_qwen4_trace mt;
+                memset(&mt, 0, sizeof(mt));
+                mt.mtp_eh = mtp_mine + in->vocab + W;
+                mt.router_ids = mtp_ids;
+                if (have) {
+                    memcpy(mtp_route, mtp_theirs + in->vocab + 2u * W, in->top_k * sizeof(int32_t));
+                    mt.router_ref = mtp_route; mt.router_tie_rel = 1e-4f;
+                    if (mtp_eh_follow) mt.mtp_eh_ref = mtp_theirs + in->vocab + W;
+                }
+                if (!rl_qwen4_cpu_mtp_step(m, h_prev, tokens[i], i, mtp_mine, mtp_mine + in->vocab, &mt, err, sizeof(err))) { fprintf(stderr, "MTP step %u failed: %s\n", i, err); rc = 1; break; }
+                memcpy(h_prev, h_cur, W * sizeof(float));
+                mtp_ties += mt.router_ties; mtp_mismatches += mt.router_mismatches;
+                if (have) {
+                    double lrel = 0.0, rrel = 0.0, erel = 0.0;
+                    const double dl = max_diff(mtp_mine, mtp_theirs, in->vocab, &lrel);
+                    max_diff(mtp_mine + in->vocab, mtp_theirs + in->vocab, W, &rrel);
+                    max_diff(mtp_mine + in->vocab + W, mtp_theirs + in->vocab + W, W, &erel);
+                    if (erel > mtp_worst_eh) mtp_worst_eh = erel;
+                    const uint32_t a = argmax(mtp_mine, in->vocab), b = argmax(mtp_theirs, in->vocab);
+                    /* the draft for x_{i+1}, against the trunk's own prediction of it (the logits of step i) */
+                    const uint32_t trunk_a = argmax(trace.final_norm + in->hidden, in->vocab);
+                    mtp_agree_mine += a == trunk_a;
+                    mtp_agree_theirs += b == trunk_a;
+                    printf("mtp[%u] argmax %u (llama.cpp %u) %s | trunk argmax %u | logits max abs %.3e rel %.2e | residual rel %.2e | eh_proj rel %.2e%s\n",
+                           i, a, b, a == b ? "same" : "DIFFERENT", trunk_a, dl, lrel, rrel, erel,
+                           mt.router_mismatches ? " | EXPERT SET MISMATCH" : mt.router_ties ? " | expert near-tie (follows llama.cpp)" : "");
+                    if (dl > mtp_worst_logit) mtp_worst_logit = dl;
+                    if (rrel > mtp_worst_res) mtp_worst_res = rrel;
+                    mtp_argmax_fail += a != b;
+                }
+            }
             if (i < ref_from) continue;
             compared++;
             if (fread(theirs, sizeof(float), per_token, ref) != per_token) { fprintf(stderr, "the dump ends before token %u\n", i); rc = 1; break; }
@@ -622,17 +677,22 @@ int main(int argc, char **argv) {
         }
         if (!rc) {
             /* llama.cpp runs this graph in float32 on the GPU and the reference in double on the CPU: the bound is on the drift, not on bits */
-            const int ok = argmax_fail == 0 && mismatches == 0 && sel_mismatches == 0 && worst_logit < 0.05 && worst_layer_rel < 0.01;
+            const int ok = argmax_fail == 0 && mismatches == 0 && sel_mismatches == 0 && worst_logit < 0.05 && worst_layer_rel < 0.01 &&
+                           (!mtp_ref || (mtp_argmax_fail == 0 && mtp_mismatches == 0 && mtp_worst_logit < 0.05 && mtp_worst_res < 0.01));
             printf("parity: %s (%u tokens compared, argmax mismatches %u, worst logit abs %.3e, worst layer rel %.2e", ok ? "OK" : "FAILED",
                    compared, argmax_fail, worst_logit, worst_layer_rel);
             if (router_ref) printf(", router near-ties %u, expert set mismatches %u", ties, mismatches);
             if (sel_ref) printf(", sparse selections checked %u, near-ties %u, block set mismatches %u", sel_checked, sel_ties, sel_mismatches);
+            if (mtp_ref) printf(", MTP%s: argmax mismatches %u, worst logit abs %.3e, worst residual rel %.2e, eh_proj rel %.2e, expert near-ties %u, expert set mismatches %u, MTP argmax = trunk argmax %u (llama.cpp's %u) of %u",
+                                mtp_eh_follow ? " from llama.cpp's eh_proj" : "", mtp_argmax_fail, mtp_worst_logit, mtp_worst_res, mtp_worst_eh, mtp_ties, mtp_mismatches, mtp_agree_mine, mtp_agree_theirs, compared);
             printf(")\n");
             rc = ok ? 0 : 1;
         }
         if (ref) fclose(ref);
         if (router_ref) fclose(router_ref);
         if (sel_ref) fclose(sel_ref);
+        if (mtp_ref) fclose(mtp_ref);
+        free(h_prev); free(h_cur); free(mtp_mine); free(mtp_theirs);
         free(route); free(sel);
         free(mine); free(theirs);
     } else {
