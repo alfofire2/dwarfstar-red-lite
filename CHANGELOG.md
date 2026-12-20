@@ -174,6 +174,35 @@
   - Checks on f343f67: `qwen4_metal_check.sh --long` on ISTA IQ3_S with 17408 MiB, all seven OK (2551 tokens:
     argmax, expert and block set mismatches 0, worst layer 8.42e-04 at one token, 9.95e-05 with `RL_QWEN4_GEMM=0`);
     the short check on UD-Q4_K_XL with 4096 MiB and with 22528 MiB (GPU-routed), all OK, chat answer identical.
+- **The Qwen4 MTP block, natively** (dev86, M4 Max 48 GiB, 2026-12-20). Stages A and B of three; no speculation yet.
+  - Stage A, CPU reference (`rl_qwen4_cpu_mtp_step`): `blk.40` audited from its tensor names (`nextn.eh_proj`,
+    `enorm`, `hnorm`, `hc_head_*`, one attention layer and a 256-expert MoE). The oracle gained `redlite-ref-llama-qwen4
+    MODEL mtp` (the block fed as llama.cpp's `draft-mtp` feeds it) and `redlite-qwen4 parity` `--mtp-ref DUMP`
+    (`--mtp-eh-ref`: start from llama.cpp's `eh_proj` output); `qwen4_parity.sh` runs it when the file has the block.
+    UD-Q4_K_XL, 48 document and 60 chat ids: MTP argmax equal at every position, logits within 5.3e-05, every expert
+    set equal; ISTA IQ3_S the same from llama.cpp's `eh_proj` (1.6e-05), whose own 4-column Q4_K product is 0.3 to
+    1 % off float32-exact math (`docs/WHAT_DID_NOT_WORK.md`).
+  - Fix found in review: the block was stored one past a `layers[RL_QWEN4_MAX_LAYERS]` table, an out-of-bounds write
+    a file with 64 trunk layers could trigger. The table has one more entry; the offline test opens and steps such a
+    file (UBSan reported index 64 before the fix).
+  - Stage B, Metal (`rl_qwen4_metal_mtp_step`, `redlite-qwen4 metal-parity --mtp`): the block on the decode kernels,
+    its experts in the same pool (with GPU routing the cache must hold them too: 18432 MiB on ISTA IQ3_S, where
+    17408 MiB opens without the block). Against the CPU reference: ISTA IQ3_S, 56 positions at 18432 MiB (GPU-routed)
+    and 68 at 4096 MiB, UD-Q4_K_XL 56 at 4096 MiB, MTP argmax and expert sets equal, logits within 4.5e-05.
+    Model-free: within 1.5e-05 of the CPU, the trunk bit-identical with and without the block.
+  - `redlite-qwen4 generate --metal --mtp-measure`: drafts at depth 1 and 2 beside the trunk, counted and thrown away
+    (the output is the same with and without the flag). ISTA IQ3_S, 18432 MiB, greedy: depth 1 accepted 88.7 % on
+    the bench's code prompt, 71.5 % on prose, 87.8 % on the 1546-token speed prompt; 2.655 / 2.139 tokens per round at
+    depth 2 (llama.cpp's server, depth 2, same file: 77.3 % and 54.2 % of drafts). Stage C (verify the drafts with the
+    greedy output unchanged) is not done: it needs a 2-row decode computed in the 1-row order, which the Qwen4 backend
+    lacks; the list is in `docs/REDLITE_DEV86_QWEN4_PLAN.md`, section 7.
+- **Qwen4 Metal: bounded expert cache and a fourth round on the decode** (dev86, M4 Max 48 GiB, ISTA IQ3_S, 1546-token
+  prompt, 200 tokens, three alternated runs, battery 77 %, 100 W; the file in the page cache, not a 24 GiB figure).
+  4096 MiB: decode 45.07 tok/s, prompt 640.98, 38848 expert loads; 8192 MiB: 48.23 and 586.02, 29001 loads; every
+  expert resident (17408 MiB): 70.86 and 849.26. Two decode attempts below the 2 % bar, reverted: the
+  hyper-connection read fused (71.22 against 71.38) and the router in one SIMD group (72.06 against 70.89, +1.65 %).
+  `docs/REDLITE_DEV86_QWEN4_PLAN.md`, stage 3, `benchmarks/m4max-dev86-qwen4-metal.json` (`bounded_cache_speed`,
+  `mtp`, `fourth_round`).
 - **Qwen3-Next regression on this branch** (M4 Max 48 GiB, 2026-12-19, at e96fad1): `scripts/regress_m4.sh` on the
   reference IQ2_XXS file, pass=60 fail=0 skip=0. The Qwen4 Metal decode changes that came after it touch only
   `native/redmetal_qwen4.m`, which no Qwen3-Next binary links, except f343f67, which adds a kernel and an entry point

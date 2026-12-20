@@ -954,5 +954,230 @@
     "greedy_chat": "same text as the CPU reference"
    }
   }
+ },
+ "bounded_cache_speed": {
+  "label": "bounded expert cache on the 48 GiB M4 Max (the file sits in the page cache: not a 24 GiB measurement)",
+  "binary": "b020e24",
+  "file": "ISTA-IQ3_S",
+  "command": "redlite-qwen4 generate MODEL --ple TABLE --chat --metal --batch 512 --max-tokens 200 --cache-mib N --threads 12 --prompt TEXT",
+  "prompt_tokens": 1546,
+  "generated_tokens": 200,
+  "power": "battery 77 % and 100 W at the start and end of the set, 2026-12-20 05:10",
+  "runs": "alternated 4096 / 8192, three each; the 200 generated ids equal those of the 17408 MiB run in every run",
+  "cache_4096": {
+   "slots": "2427 of 2427",
+   "expert_loads": 38848,
+   "evictions_about": 36421,
+   "bytes_read": 49506762752,
+   "gpu_syncs": "8323 over 1745 tokens",
+   "prompt_tok_s": [
+    641.61,
+    640.98,
+    640.39
+   ],
+   "decode_tok_s": [
+    45.64,
+    45.07,
+    44.57
+   ]
+  },
+  "cache_8192": {
+   "slots": "4854 of 4854",
+   "expert_loads": 29001,
+   "evictions_about": 24147,
+   "bytes_read": 36956774400,
+   "gpu_syncs": "8323 over 1745 tokens",
+   "prompt_tok_s": [
+    591.24,
+    586.02,
+    582.37
+   ],
+   "decode_tok_s": [
+    48.59,
+    48.23,
+    47.9
+   ]
+  },
+  "full_residency_17408_for_comparison": {
+   "prompt_tok_s_median": 849.26,
+   "decode_tok_s_median": 70.86,
+   "source": "third_round.kept_code_f343f67"
+  }
+ },
+ "mtp": {
+  "label": "the MTP block (blk.40): CPU reference (stage A) and Metal (stage B) checked; speculation (stage C) not implemented, drafts measured only",
+  "stage_A_cpu_vs_llama_cpp": {
+   "command": "redlite-qwen4 parity MODEL --tokens IDS --ref DUMP --router-ref R --sel-ref S --mtp-ref MTPDUMP [--mtp-eh-ref]; oracle: redlite-ref-llama-qwen4 MODEL mtp (draft-mtp feeding)",
+   "UD-Q4_K_XL_doc48": {
+    "mtp_argmax_mismatches": 0,
+    "worst_logit_abs": 1.812e-05,
+    "residual_rel": 1.05e-06,
+    "eh_proj_rel": 1.01e-06,
+    "expert_set_mismatches": 0,
+    "mtp_argmax_eq_trunk": "28 of 48"
+   },
+   "UD-Q4_K_XL_chat60": {
+    "mtp_argmax_mismatches": 0,
+    "worst_logit_abs": 5.245e-05,
+    "residual_rel": 1.68e-06,
+    "eh_proj_rel": 3.54e-06,
+    "expert_set_mismatches": 0,
+    "mtp_argmax_eq_trunk": "22 of 60"
+   },
+   "ISTA-IQ3_S_doc48_following_llama_eh_proj": {
+    "mtp_argmax_mismatches": 0,
+    "worst_logit_abs": 1.621e-05,
+    "residual_rel": 1.45e-06,
+    "eh_proj_rel": 0.00342,
+    "expert_set_mismatches": 0
+   },
+   "ISTA-IQ3_S_chat60_following_llama_eh_proj": {
+    "mtp_argmax_mismatches": 0,
+    "worst_logit_abs": 1.526e-05,
+    "residual_rel": 1.35e-06,
+    "eh_proj_rel": 0.00308,
+    "expert_set_mismatches": 0
+   },
+   "note": "on ISTA IQ3_S (Q4_K eh_proj) llama.cpp's own eh_proj product over the 4 streams (mul_mv_ext) is 0.3 to 1 % off float32-exact math, enough for 2 to 3 expert-set mismatches downstream; the check follows its eh_proj output (--mtp-eh-ref)"
+  },
+  "stage_B_metal_vs_cpu": {
+   "command": "redlite-qwen4 metal-parity MODEL --tokens IDS --mtp --max-tokens 8 --cache-mib N",
+   "ISTA-IQ3_S_doc48_18432_gpu_routed": {
+    "positions": 56,
+    "mtp_argmax_mismatches": 0,
+    "worst_logit_abs": 3.815e-05,
+    "residual_rel": 2.23e-06,
+    "expert_set_mismatches": 0
+   },
+   "ISTA-IQ3_S_chat_4096": {
+    "positions": 68,
+    "mtp_argmax_mismatches": 0,
+    "worst_logit_abs": 4.482e-05,
+    "residual_rel": 4.24e-06,
+    "expert_set_mismatches": 0
+   },
+   "UD-Q4_K_XL_doc48_4096": {
+    "positions": 56,
+    "mtp_argmax_mismatches": 0,
+    "worst_logit_abs": 2.712e-05,
+    "residual_rel": 6.64e-06,
+    "expert_set_mismatches": 0
+   },
+   "cache_note": "with GPU routing the block's experts are preloaded too: ISTA IQ3_S needs 10496 slots (18432 MiB gives 10922); at 17408 MiB the backend runs no MTP block"
+  },
+  "draft_measure": {
+   "command": "redlite-qwen4 generate MODEL --ple TABLE --chat --metal --batch 512 --mtp-measure --cache-mib 18432 --max-tokens N --prompt TEXT",
+   "binary": "17d4350 + the measure mode (89aae56)",
+   "file": "ISTA-IQ3_S",
+   "power": "battery 77 %, 100 W, 2026-12-20 05:45 to 05:46",
+   "speed_prompt_200": {
+    "rounds": 197,
+    "depth1_accepted": 173,
+    "depth1_and_2_accepted": 146,
+    "tokens_per_round_depth1": 1.878,
+    "tokens_per_round_depth2": 2.619
+   },
+   "bench_code_400": {
+    "rounds": 397,
+    "depth1_accepted": 352,
+    "depth1_and_2_accepted": 305,
+    "drafted_tokens_accepted": "657 of 794",
+    "tokens_per_round_depth1": 1.887,
+    "tokens_per_round_depth2": 2.655
+   },
+   "bench_prose_400": {
+    "rounds": 397,
+    "depth1_accepted": 284,
+    "depth1_and_2_accepted": 168,
+    "drafted_tokens_accepted": "452 of 794",
+    "tokens_per_round_depth1": 1.715,
+    "tokens_per_round_depth2": 2.139
+   },
+   "mtp_step_ms": 2.1,
+   "identical_output": "generated ids with the flag equal those without it on the three prompts",
+   "no_flag_decode_tok_s_18432": {
+    "speed_prompt": 71.92,
+    "bench_code_400": 71.4,
+    "bench_prose_400": 71.05
+   },
+   "llama_cpp_same_file_mtp_depth2": {
+    "decode_code_tok_s": 105.2,
+    "code_drafts": "242 of 313",
+    "decode_prose_tok_s": 86.4,
+    "prose_drafts": "207 of 382",
+    "source": "third_round.llama_cpp_same_hour"
+   },
+   "decode_tok_s_with_the_flag": {
+    "speed_prompt": 54.95,
+    "bench_code_400": 47.88,
+    "bench_prose_400": 47.07,
+    "note": "two MTP steps per generated token run beside the trunk and their drafts are thrown away: this is the cost of measuring, not a speculation speed"
+   },
+   "runs": "one run per prompt with the flag and one without (single runs)"
+  }
+ },
+ "fourth_round": {
+  "label": "decode kernels after the MTP work, one change each, alternated single runs (three pairs), kept when the decode median gains more than 2 % and profile 1 shows less time per token",
+  "file": "ISTA-IQ3_S",
+  "command": "redlite-qwen4 generate MODEL --ple TABLE --chat --metal --batch 512 --max-tokens 200 --cache-mib 17408 --threads 12 --prompt TEXT",
+  "power": "battery 77 to 76 %, 100 W, 2026-12-20 05:51 to 05:58",
+  "attempts": {
+   "12_hc_read_tail_fused": {
+    "switch": "RL_QWEN4_HC_FUSE=0",
+    "what": "q4_hc_lo + the Q8_0 up product + q4_hc_mix in one dispatch (q4_hc_upmix), 160 dispatches fewer per token",
+    "on_decode_tok_s": [
+     71.59,
+     71.22,
+     71.19
+    ],
+    "off_decode_tok_s": [
+     71.38,
+     71.74,
+     71.29
+    ],
+    "profile_1_ms": {
+     "on": 13.567,
+     "off": 13.737
+    },
+    "profile_2_hc_reads_ms": {
+     "on": {
+      "products": 1.605,
+      "other": 0.61
+     },
+     "off": {
+      "products": 1.39,
+      "other": 1.132
+     }
+    },
+    "kept": false
+   },
+   "13_router_one_simd_group": {
+    "switch": "RL_QWEN4_ROUTE_SG=0",
+    "what": "rl_route as one SIMD group with the logits in registers (q4_route), same choice and weights",
+    "on_decode_tok_s": [
+     71.81,
+     72.32,
+     72.06
+    ],
+    "off_decode_tok_s": [
+     70.68,
+     70.89,
+     71.3
+    ],
+    "profile_1_ms": {
+     "on": [
+      13.477,
+      13.43
+     ],
+     "off": [
+      13.638,
+      13.585
+     ]
+    },
+    "kept": false,
+    "note": "+1.65 % on the decode median, 1.2 % in profile 1: below the bar"
+   }
+  },
+  "ids": "the 200 generated ids were the same in every run (153e4994...)"
  }
 }

@@ -43,6 +43,8 @@ them.
 | dev86 | Qwen4 Metal decode: the hyper-connection read fused (`q4_hc_upmix`: `hc_lo`, the Q8_0 `up` product and `hc_mix` in one dispatch, a SIMD group per hidden position for its 4 rows of `up`), on top of `q4_rows_wide` | same setup, battery 76 to 77 %, 100 W, alternated pairs: 70.75 / 71.31 / 69.81 vs 69.10 / 69.18 / 69.60 tok/s (+2.3 % on the medians), then 70.38 / 70.76 / 69.67 vs 69.27 / 69.10 / 70.63 (+1.6 %); six-pair medians 70.57 vs 69.22 (+1.9 %); profile 1 wall 13.754 vs 13.763 ms | the read's kernels went 1.11 -> 0.61 ms in profile 2, which counts a floor per command buffer; in one command buffer the saved dispatches were not on the critical path ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), stage 3) |
 | dev86 | Qwen4 Metal decode: the BF16 matrices (`attn_k`, `attn_v`, indexer projections, `ssm_beta_alpha`, n-gram key and value, `output_hc_*`) read in place by `q4_rows_wide` instead of their float32 copies, half the bytes, the same sums (bit-identical) | ISTA IQ3_S, 17408 MiB, 1546-token prompt, 200 tokens, battery 80 %, 100 W, six alternated pairs on f343f67: 70.83 / 71.00 / 72.05 / 70.89 / 70.84 / 70.90 vs 70.83 / 70.43 / 70.61 / 70.68 / 71.80 / 71.22 tok/s, medians 70.90 vs 70.76 (+0.2 %); profile 1 wall 13.48 vs 13.75 ms, GPU busy 12.91 vs 13.21 ms | profile 1 saw 0.3 ms less GPU time per token but the runs did not; below the 2 % bar ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), stage 3, attempt 11) |
 | dev86 | Qwen4 Metal decode: `q4_rows_wide` (a threadgroup per row) for every Q8_0 product, the 256- and 512-value rows of `hc_*_up` and `ffn_down_shexp` included | 65.99 vs 65.48 tok/s (alternated, medians of three); Q8_0 2.50 -> 3.03 ms in profile 2 | 8192 groups of 32 threads with one step each are slower than `rl_rows_q8`'s 4 rows per SIMD group; kept for Q8_0 rows of 1024 values or more only (+6.1 %) |
+| dev86 | Qwen4 Metal decode: the hyper-connection read fused again, after the third round (`q4_hc_upmix`: `hc_lo`, the Q8_0 `up` product and `hc_mix` in one dispatch for one token, 160 dispatches fewer per token; switch `RL_QWEN4_HC_FUSE`) | ISTA IQ3_S, 17408 MiB, 1546-token prompt, 200 tokens, battery 77 %, 100 W, three alternated pairs on 89aae56: 71.59 / 71.22 / 71.19 vs 71.38 / 71.74 / 71.29 tok/s, medians 71.22 vs 71.38; profile 1 wall 13.567 vs 13.737 ms (-1.2 %) | profile 2: the read's other kernels 1.13 -> 0.61 ms, but its Q8_0 products 1.39 -> 1.61 ms (the fused product read `up` at 210 GB/s against `rl_rows_q8`'s 231); below the 2 % bar, reverted ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), stage 3, attempt 12) |
+| dev86 | Qwen4 Metal decode: `rl_route` in one SIMD group (`q4_route`: each lane keeps 8 of the 256 router logits in registers, the 8 top-k rounds without threadgroup memory or barriers, the same choice and weights; switch `RL_QWEN4_ROUTE_SG`) | same setup, three alternated pairs: 71.81 / 72.32 / 72.06 vs 70.68 / 70.89 / 71.30 tok/s, medians 72.06 vs 70.89 (+1.65 %); profile 1 wall 13.477 / 13.430 vs 13.638 / 13.585 ms (-1.2 %) | the 40 router dispatches gave back about 0.16 ms per token, below the 2 % bar; reverted ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), stage 3, attempt 13) |
 
 - **Decode kernel attempts that did not pay (dev74, M4 Max, CF2, alternated pairs).** dev74 kept six decode
   changes (see [DEV74](REDLITE_DEV74_DECODE_KERNELS.md)); these were measured and reverted:
@@ -461,8 +463,8 @@ them.
 - **The routed-expert size as the Qwen4 Metal cache for full residency (dev86): too small.** ISTA-DASLab's IQ3_S
   has 12.22 GiB of routed experts, but a 13312 MiB cache held 7888 slots and evicted (12935 loads in a 1745-token
   run on the M4 Max). The file's layers have no slot class that holds 576 slots, so the pool falls back to uniform
-  slots of the largest triplet in the file, 1.69 MiB: that is the MTP block's (`blk.40`, which the Metal decode does
-  not run), not the trunk's 1.29 MiB.
+  slots of the largest triplet in the file, 1.69 MiB: that is the MTP block's (`blk.40`, which the Metal decode did
+  not run before stage B of the MTP work), not the trunk's 1.29 MiB.
   10240 trunk experts then need about 16.9 GiB: 17408 MiB gave 10315 slots and no eviction.
 
 - **The Qwen4 MTP block one past the layer table (dev86, found in review): an out-of-bounds write from a file.** Stage
@@ -470,7 +472,32 @@ them.
   trunk layers plus the block through; the table now has `RL_QWEN4_MAX_LAYERS + 1` entries, and the offline test's
   64-layer fixture with an MTP block (UBSan: index 64 out of bounds before the fix) opens and steps under `make sanitize`.
 
+- **llama.cpp's own MTP input product on ISTA-DASLab's IQ3_S (dev86): not an exact oracle.** The block's `eh_proj`
+  (Q4_K, 4096 values to 2048, one column per residual stream) runs through llama.cpp's Metal `mul_mv_ext` kernel for
+  4 columns, which is 0.3 to 1 % off float32-exact math (first output values, native against llama.cpp: 0.05282448
+  and -0.10908027 against 0.053316 and -0.110338; the native product matches ggml's own dequantization, and on
+  UD-Q4_K_XL, whose `eh_proj` is Q5_K, the two agree to 1.0e-6). Downstream that was enough for 3 (document) and 2
+  (chat) MTP expert-set mismatches and logits off by up to 0.19. `parity --mtp-eh-ref` starts the native block from
+  llama.cpp's `eh_proj` output: then logits 1.6e-05, every set equal. `qwen4_parity.sh` passes `--mtp-eh-ref` on
+  every file.
+- **The Qwen4 MTP block on the GPU-routed decode needs its experts resident too (dev86).** With GPU routing the
+  routed-expert table covers the MTP block as a 41st layer: 10496 slots on ISTA-DASLab's IQ3_S. 17408 MiB holds
+  10315, so at the cache the trunk needs the backend opens without the block (`metal-parity --mtp` and
+  `--mtp-measure` refuse); 18432 MiB holds 10922. Loading the block's experts on demand would evict trunk experts
+  that the routed decode reads without the LRU knowing.
+
 ## Not reached, blocked or not attempted
+
+- **Exact MTP speculation for Qwen4 on Metal (dev86, stage C): not reached in the session of 2026-12-20.** The MTP
+  block runs on Metal and drafts well (`generate --mtp-measure`: 88.7 % of depth-1 drafts would be accepted on the
+  code prompt, 71.5 % on prose; ISTA IQ3_S, M4 Max), but nothing verifies the drafts yet. Identical greedy output
+  needs a pass over the pending token and the draft whose every row is computed in the 1-row decode's order: the
+  Qwen3-Next engine has that (dev45's two-vector kernels, `rl_route2`, the DeltaNet snapshot kernels), the Qwen4
+  backend does not. Missing: two-vector versions of `q4_rows_wide` and `q4_sh_gu`; the Qwen4 DeltaNet kernels
+  writing the state after row 0 to a snapshot (and the swap on a rejected draft); the per-row attention, PLE ring and
+  indexer pool updates of the decode; the expert path once per row; logits for both rows; the MTP block's KV entry at
+  the accepted position. Running the 1-row decode twice per round instead costs two steps for at most two tokens:
+  no gain by construction.
 
 - **GitHub CI green (dev28): not reached, then removed (2026-10-03).** GitHub refused to start hosted jobs on
   this account ("recent account payments have failed or your spending limit needs to be increased"). The
