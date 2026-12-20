@@ -174,7 +174,7 @@
   - Checks on f343f67: `qwen4_metal_check.sh --long` on ISTA IQ3_S with 17408 MiB, all seven OK (2551 tokens:
     argmax, expert and block set mismatches 0, worst layer 8.42e-04 at one token, 9.95e-05 with `RL_QWEN4_GEMM=0`);
     the short check on UD-Q4_K_XL with 4096 MiB and with 22528 MiB (GPU-routed), all OK, chat answer identical.
-- **The Qwen4 MTP block, natively** (dev86, M4 Max 48 GiB, 2026-12-20). Stages A and B of three; no speculation yet.
+- **The Qwen4 MTP block and speculation, natively** (dev86, M4 Max 48 GiB, 2026-12-20). Stages A, B and C (depth 1).
   - Stage A, CPU reference (`rl_qwen4_cpu_mtp_step`): `blk.40` audited from its tensor names (`nextn.eh_proj`,
     `enorm`, `hnorm`, `hc_head_*`, one attention layer and a 256-expert MoE). The oracle gained `redlite-ref-llama-qwen4
     MODEL mtp` (the block fed as llama.cpp's `draft-mtp` feeds it) and `redlite-qwen4 parity` `--mtp-ref DUMP`
@@ -193,9 +193,19 @@
   - `redlite-qwen4 generate --metal --mtp-measure`: drafts at depth 1 and 2 beside the trunk, counted and thrown away
     (the output is the same with and without the flag). ISTA IQ3_S, 18432 MiB, greedy: depth 1 accepted 88.7 % on
     the bench's code prompt, 71.5 % on prose, 87.8 % on the 1546-token speed prompt; 2.655 / 2.139 tokens per round at
-    depth 2 (llama.cpp's server, depth 2, same file: 77.3 % and 54.2 % of drafts). Stage C (verify the drafts with the
-    greedy output unchanged) is not done: it needs a 2-row decode computed in the 1-row order, which the Qwen4 backend
-    lacks; the list is in `docs/REDLITE_DEV86_QWEN4_PLAN.md`, section 7.
+    depth 2 (llama.cpp's server, depth 2, same file: 77.3 % and 54.2 % of drafts).
+  - Stage C, speculation (`redlite-qwen4 generate --metal --mtp`, `rl_qwen4_metal_verify2`, `rl_qwen4_metal_reject_last`):
+    the block drafts one token, the trunk runs the pending token and the draft as two rows of one command buffer, each
+    row computed as its own decode step would (two-vector row kernels that call the 1-vector kernels' helpers once per
+    vector, the attention and a fused expert write per row, a DeltaNet snapshot after row 0), and a rejected draft is
+    taken back (snapshot swap, n-gram history, PLE ring slot). `metal-parity --verify` on ISTA IQ3_S: 60 and 2200 ids,
+    every row bit-identical to single steps; `qwen4_metal_check.sh` runs it and a `--mtp` chat answer with a cache of
+    17408 MiB or more. Speed at 18432 MiB, three alternated runs, battery 76 %, 100 W: 80.93 against 70.27 tok/s on the
+    speed prompt (90.5 % of drafts kept), 80.10 against 69.92 on code (88.7 %), 73.41 against 70.03 on prose (70.9 %);
+    the ids equal without the flag on all three. llama.cpp's depth 2 gives 105.2 and 86.4 from 77.8 and 77.9. Needs
+    every expert resident, the block's included (not on 24 GiB). Fix on the way: `q4_hc_lo` read the second token's
+    lanes wrong when the matrix has no write weights (the output head; one token was never affected). Reverted: both
+    rows' gate/up in one dispatch (+2.1 %, profile within noise).
 - **Qwen4 Metal: bounded expert cache and a fourth round on the decode** (dev86, M4 Max 48 GiB, ISTA IQ3_S, 1546-token
   prompt, 200 tokens, three alternated runs, battery 77 %, 100 W; the file in the page cache, not a 24 GiB figure).
   4096 MiB: decode 45.07 tok/s, prompt 640.98, 38848 expert loads; 8192 MiB: 48.23 and 586.02, 29001 loads; every

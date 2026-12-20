@@ -5,7 +5,8 @@ Status: baseline measured; the launcher serves Qwen4 through llama.cpp (section 
 checked against llama.cpp (stages 1 and 2); the Metal decode, the batched prefill and the tokenizer exist (stages 3
 and 4). The Metal path matches the CPU reference on two real files over short prompts (up to 68 tokens), at about a
 third of llama.cpp's decode speed with MTP drafts and a tenth of its prompt speed (ISTA IQ3_S); it is a tool, not
-served. Apple M4 Max 48 GiB (macOS 27.0.1), 2026-12-09/10 and 2026-12-18/19. The M4 Pro 24 GiB was offline: no number here is from a 24 GiB Mac.
+served. With the MTP block's drafts (section 7, `generate --metal --mtp`, the greedy ids unchanged) the decode gains
+15 % on code and 5 % on prose. Apple M4 Max 48 GiB (macOS 27.0.1), 2026-12-09/10 and 2026-12-18/20. The M4 Pro 24 GiB was offline: no number here is from a 24 GiB Mac.
 
 Goal: replace Qwen3-Coder-Next by Qwen4-35B-A3B (Qwen, 2026-12-04, Apache 2.0) for long autonomous coding tasks:
 reasoning on, a context of at least 262K, and at equal memory a better file than a generic runner allows (24 GiB
@@ -504,8 +505,9 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
      itself unchanged bit for bit (M4 Max). Since the residency fix also a fresh backend on a fixture of 64 experts
      per layer: 16 one-token chunks, then one chunk of 24 whose expert plans span more than three slabs, one of them
      new (before the fix: streams after layer 5 off by 2.5e-01).
-5. MTP: the block on the CPU and on Metal, drafts measured (section 7); speculation not yet. The server (template,
-   reasoning, tool calls), state checkpoints.
+5. MTP: the block on the CPU and on Metal, depth-1 speculation in `generate --metal --mtp` with the greedy ids
+   unchanged (section 7; 80.9 against 70.3 tok/s on the speed prompt, ISTA IQ3_S, every expert resident). Not yet:
+   depth 2, the server (template, reasoning, tool calls), state checkpoints.
 6. Long context: 8-bit or half KV, selection cost at 262K and beyond.
 7. 24 GiB: bounded cache with 4 to 5 bit experts against the 3-bit file, on the M4 Pro; Red Lite mixes.
 
@@ -589,7 +591,7 @@ the first choice, called 6 of the 13 mismatches). In every case the step continu
 difference cannot cause the next: with that, the worst logit difference over the 160 compared tokens fell from
 2.6e-3 to 6.2e-4.
 
-## 7. The MTP block (stage 5, first part)
+## 7. The MTP block and speculation (stage 5, first part)
 
 Every Qwen4 build carries the multi-token-prediction block as `blk.40` (Q4_K on ISTA-DASLab's IQ3_S, Q5_K
 `eh_proj` on UD-Q4_K_XL). It is audited from its tensor names (`nextn.eh_proj`, `nextn.enorm`, `nextn.hnorm`,
@@ -608,7 +610,7 @@ A depth-2 draft runs the block again from its own output streams and the depth-1
 |---|---|---|---|
 | A | CPU reference: `rl_qwen4_cpu_mtp_step` (`redlite_native_qwen4.c`) | done (5eb6e1d, an out-of-bounds fix in 1cedd76) | against llama.cpp at the Qwen4 pin on Metal (`redlite-ref-llama-qwen4 MODEL mtp`, which feeds the block as llama.cpp's `draft-mtp` does) with `redlite-qwen4 parity --mtp-ref`; model-free in the offline test |
 | B | Metal: `rl_qwen4_metal_mtp_step` (`redmetal_qwen4.m`), the block's experts in the same pool | done (17d4350) | against the CPU reference with `redlite-qwen4 metal-parity --mtp`; model-free in `redlite-qwen4-metal-test` |
-| C | Speculation in `generate --metal`: verify the drafts, keep the greedy output identical | not done | the drafts are measured (`generate --mtp-measure`, 89aae56), never used |
+| C | Speculation in `generate --metal --mtp`: a two-token verify pass (`rl_qwen4_metal_verify2`), the second token taken back on a rejected draft (`rl_qwen4_metal_reject_last`) | done (67ff04a), depth 1 | every row of every pass bit-identical to single Metal steps (`metal-parity --verify`, `redlite-qwen4-metal-test`); the greedy ids equal those without the flag |
 
 **Stage A on real files** (M4 Max 48 GiB, llama.cpp 3a4d304 on Metal; every position of the prompt, the block fed
 the trunk's residual and the next token):
@@ -659,42 +661,79 @@ the flag equal those without it on all three prompts (the block only reads the t
 71.92, 71.40 and 71.05 without it at 18432 MiB: that is the cost of drafting twice per token and discarding, not a
 speculation speed.
 
-**Why stage C is not done.** Greedy output identical to the plain decode needs a verify pass over the pending token
-and the draft in which each row is computed in exactly the 1-row decode's order, plus a rollback when the draft is
-rejected. The Qwen3-Next engine has this (dev45: two-vector GEMV kernels, `rl_route2`, DeltaNet kernels that write a
-snapshot after row 0); the Qwen4 backend has not:
+**Stage C: speculation.** `generate --metal --mtp` runs, per pass: the block drafts the token after the pending one
+(one block step with the head, from the trunk's residual), then the trunk runs the pending token and the draft as two
+rows of one command buffer (`rl_qwen4_metal_verify2`). The draft is kept when it is the first row's argmax; then the
+second row's argmax is the next pending token, and one more block step without the head writes the block's K/V at the
+draft's position from the first row's residual. Otherwise `rl_qwen4_metal_reject_last` takes the second token back.
+Every row is computed as a decode step of its own computes it, so the ids are those of a run without the flag:
 
-- two-vector versions of `q4_rows_wide` (Q8_0 and F32 products, the router with the scalar gate) and `q4_sh_gu`, and a
-  check that the engine's two-vector kernels give the same sums as the 1-row pipelines `q4m_rows` picks for IQ3_S,
-  IQ4_XS, Q4_K, Q5_K and Q6_K;
-- the Qwen4 DeltaNet kernels (`q4_dn_conv`, `q4_dn_state_sg`) writing the state after row 0 to a snapshot, and the
-  swap on rejection;
-- the decode's per-row attention (row 1 after row 0's K/V), the PLE ring and n-gram history, the indexer's block pool;
-- the expert path once per row (a second plan and `down_hc` call);
-- logits for both rows (hyper-connection head and output head per row);
-- the block's K/V entry at the accepted position, so the next draft sees it (one more block step without the head).
+- row products: two-vector kernels compiled after the engine's source that call the 1-vector kernels' helpers once per
+  vector (`q4v_q4k`, `q4v_q5k`, `q4v_q6k`, `q4v_iq2xxs`, `q4v_iq3`, `q4v_q8`), `q4_rows_wide2` for the wide Q8_0 and
+  F32 products, `q4_rows_wide2` and `q4_sh_gu2` for the fused router, scalar gate and shared gate/up. The engine's
+  dev45 two-vector kernels were tried first: on Q4_K, Q5_K and Q6_K they share the dequantization between the two dots
+  and the compiler then sums row 0 in another order (logits 1e-6 apart on the fixture; `docs/WHAT_DID_NOT_WORK.md`);
+- the engine's decode attention once per row (row 1 over one more position), a second expert plan and fused
+  `down_hc` call per row (`redmetal_topk_pool_encode_device_hc` now takes row offsets), the DeltaNet state after row 0
+  written to a snapshot by `q4_dn_conv` and `q4_dn_state_sg`;
+- the take-back swaps the snapshots in, restores the n-gram history and the PLE ring slot the second token overwrote,
+  and steps the position back; the second token's K/V, indexer key and pooled block are rewritten by the next step;
+- `q4_hc_lo` now indexes by the matrix's row count: the output head's matrix has no write weights, and with two rows
+  the second read the first's lanes (the first real-model run gave row 1 logits 0.13 off).
 
-The batched prefill path is not a substitute: its products (row kernels for chunks, the MPS GEMM from 32 tokens) and
-its expert executor sum in another order, so a near-tie could change the greedy text. Running the 1-row decode twice
-per round costs two steps for at most two tokens, so it cannot gain. Nor do the weights come back from a cache when a
-product is dispatched twice in a row: with every decode product dispatched a second time (same kernel, same input,
-right after the first; a 64-token run of the speed command, profile 1, ISTA IQ3_S, 2026-12-20 06:07) the step went
-from 13.58 to 18.25 ms wall (GPU busy 13.03 to 17.66 ms), 17.33 ms when the output head was left single. A verify pass
-needs the two-vector kernels. An estimate, not a measurement: with dev45's
-ratio (a 2-row verify at 1.35 times a step, 18.8 ms), one block step with the head per round (2.1 ms) and one without
-it after an accepted draft (about 1 ms), depth 1 would give about 87 tok/s on code and 79 on prose, against 71.
+Past the indexer's top-k (position 2046 on, where the CPU chooses the blocks) and at the context's end the pass does
+not apply and the generate loop steps one token, block step included. Checks:
+
+- `redlite-qwen4-metal-test`: 40 positions on the synthetic model, expert widths 256 (per-row expert path) and 512
+  (fused), 21 passes of which 10 taken back, 8 single steps past the top-k: every row and every later step
+  bit-identical to single steps; `redlite-qwen4 selftest`: `generate --mtp` gives the plain ids; both under
+  `make sanitize`.
+- `metal-parity MODEL --tokens IDS --verify --cache-mib 18432` on ISTA IQ3_S (M4 Max, 2026-12-20): the 60 chat ids
+  (35 passes, 11 taken back) and the 2200 document ids (1230 passes, 410 taken back, 150 single steps past position
+  2046): 0 rows or steps not bit-identical. `qwen4_metal_check.sh` runs the chat ids and a `--mtp` chat answer when its
+  cache is 17408 MiB or more.
+
+**Speed** (`generate MODEL --ple TABLE --chat --metal --batch 512 --cache-mib 18432 [--mtp]`, ISTA IQ3_S, M4 Max
+48 GiB, 2026-12-20 06:38 to 06:40, battery 76 %, 100 W, runs alternated, three each; decode tok/s = tokens after the
+first over the generation time):
+
+| Prompt | Without drafts | `--mtp` | Gain | Drafts kept | Tokens per pass | Ids |
+|---|---|---|---|---|---|---|
+| the 1546-token speed prompt, 200 tokens | 70.87, 70.27, 70.04 (70.27) | 82.41, 80.41, 80.93 (80.93) | +15.2 % | 95 of 105 (90.5 %) | 1.905 | equal |
+| `qwen4_bench.py` code prompt, 400 tokens | 58.98, 69.92, 70.67 (69.92) | 79.81, 80.10, 80.33 (80.10) | +14.6 % | 188 of 212 (88.7 %) | 1.887 | equal |
+| `qwen4_bench.py` prose prompt, 400 tokens | 55.87, 70.61, 70.03 (70.03) | 70.00, 74.49, 73.41 (73.41) | +4.8 % | 166 of 234 (70.9 %) | 1.709 | equal |
+
+The first run without drafts on each new prompt was slow (58.98 and 55.87); the medians leave it out. llama.cpp's
+depth-2 MTP on UD-Q4_K_XL decodes 105.2 (code) and 86.4 (prose) tok/s against 77.8 and 77.9 without drafts (third
+round): Red Lite gains less and starts lower. Profile 1 (`RL_QWEN4_PROFILE=1`, the passes stand for the steps): a pass
+takes 19.85 ms wall (GPU 19.25) against 13.74 (GPU 13.20) for a step, 1.46 times; a block step 1.2 ms; a pass with its
+block steps and the host's argmaxes about 23 ms. Profile 2 puts the second row's 6.1 ms in the routed experts (+2.69,
+eight other experts per layer), the Gated DeltaNet (+1.33), the attention (+0.73), the router and shared expert
+(+0.33), the output head (+0.29) and the indexer (+0.16). The block over the prompt runs one position at a time
+(1.05 s on the 1546-token prompt, added to the prompt time: 2.87 s against 1.80 s).
+
+Reverted: both rows' expert gate/up in one two-input dispatch (`redmetal_topk_pool_encode_device_hc2`, the pool's
+two-input gate/up pipeline, then each row's `down_hc`; bit-identical): 82.51 against 80.78 tok/s with `--mtp` (three
+alternated runs each, +2.1 %), profile 1 19.49 against 19.69 ms per pass, within the noise of the runs
+(`docs/WHAT_DID_NOT_WORK.md`).
 
 ### Scope boundary (MTP)
 
-- Implemented: the block on the CPU (stage A) and on Metal (stage B), `metal-parity --mtp`, `generate --mtp-measure`.
-- Synthetically tested: both backends on the fixture's MTP block, with and without GPU routing, also under
-  `make sanitize` (host code of the Metal test included).
+- Implemented: the block on the CPU (stage A) and on Metal (stage B), `metal-parity --mtp`, `generate --mtp-measure`;
+  depth-1 speculation (stage C): `rl_qwen4_metal_verify2`, `rl_qwen4_metal_reject_last`, `generate --metal --mtp`,
+  `metal-parity --verify`.
+- Synthetically tested: both backends on the fixture's MTP block, with and without GPU routing; the verify pass and
+  the take-back bit for bit against single steps on two expert widths; all of it also under `make sanitize` (host code
+  of the Metal test included).
 - Validated on a real model, M4 Max 48 GiB only: stage A against llama.cpp on UD-Q4_K_XL (48 and 60 ids) and on ISTA
   IQ3_S from llama.cpp's `eh_proj` output; stage B against the CPU reference on ISTA IQ3_S (56 and 68 positions) and
   UD-Q4_K_XL (56 positions). Short prompts only: the block was not checked past 2048 positions, where the
-  attention becomes sparse.
-- Not done: speculation (stage C, above), the block with a bounded cache under GPU routing (the cache must hold the
-  block's experts too), depth 2 against llama.cpp, anything on 24 GiB.
+  attention becomes sparse. Stage C on ISTA IQ3_S with every expert resident (18432 MiB): passes bit-identical to
+  single steps over 60 and 2200 ids, the greedy ids with `--mtp` equal to those without on three prompts.
+- Not done: speculation with a bounded cache (the pass needs GPU-routed decode with every expert resident, block
+  included: 18432 MiB for ISTA IQ3_S, so not on 24 GiB) or on UD-Q4_K_XL (its full residency does not fit with the
+  block); depth 2 (a three-row pass; the measured drafts above put it at about 2.65 tokens per pass on code); the
+  block over the prompt in batches; speculation in a server (`redlite serve --qwen4` is llama.cpp); anything on 24 GiB.
 
 ## Scope boundary
 

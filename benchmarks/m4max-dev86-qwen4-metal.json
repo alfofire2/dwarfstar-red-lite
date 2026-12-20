@@ -1130,6 +1130,152 @@
     "twice_except_output_head": 16.731
    },
    "note": "temporary code, not committed"
+  },
+  "stage_C_speculation": {
+   "commit": "67ff04a",
+   "what": "generate --metal --mtp: the block drafts one token, the trunk runs the pending token and the draft as two rows of one command buffer (rl_qwen4_metal_verify2), a rejected draft taken back (rl_qwen4_metal_reject_last); depth 1",
+   "bit_identity": {
+    "tool": "redlite-qwen4 metal-parity MODEL --tokens IDS --verify --cache-mib 18432",
+    "file": "ISTA-DASLab IQ3_S, n-gram table of UD-Q4_K_XL part 2",
+    "runs": [
+     {
+      "ids": "tests/fixtures/qwen4_parity_chat_ids.txt (60)",
+      "passes": 35,
+      "taken_back": 11,
+      "single_steps": 1,
+      "not_bit_identical": 0
+     },
+     {
+      "ids": "tests/fixtures/qwen4_parity_ids.txt (2200)",
+      "passes": 1230,
+      "taken_back": 410,
+      "single_steps": 150,
+      "not_bit_identical": 0,
+      "note": "single steps from position 2046, past the indexer's top-k"
+     }
+    ],
+    "model_free": "redlite-qwen4-metal-test: expert widths 256 and 512, 21 passes of which 10 taken back, 8 single steps, every row and later step bit-identical; also under make sanitize"
+   },
+   "speed": {
+    "command": "redlite-qwen4 generate MODEL --ple TABLE --chat --metal --batch 512 --cache-mib 18432 --threads 12 [--mtp]",
+    "when": "2026-12-20 06:38 to 06:40",
+    "battery_percent": 76,
+    "charger_w": 100,
+    "decode_tok_s": "tokens after the first over the generation time; runs alternated without / with",
+    "prompts": [
+     {
+      "prompt": "1546-token speed prompt, 200 tokens",
+      "without": [
+       70.87,
+       70.27,
+       70.04
+      ],
+      "with_mtp": [
+       82.41,
+       80.41,
+       80.93
+      ],
+      "median_without": 70.27,
+      "median_with": 80.93,
+      "drafts_kept": "95 of 105 (90.5 %)",
+      "tokens_per_pass": 1.905,
+      "ids_equal": true
+     },
+     {
+      "prompt": "qwen4_bench.py code prompt, 400 tokens",
+      "without": [
+       58.98,
+       69.92,
+       70.67
+      ],
+      "with_mtp": [
+       79.81,
+       80.1,
+       80.33
+      ],
+      "median_without": 69.92,
+      "median_with": 80.1,
+      "drafts_kept": "188 of 212 (88.7 %)",
+      "tokens_per_pass": 1.887,
+      "ids_equal": true
+     },
+     {
+      "prompt": "qwen4_bench.py prose prompt, 400 tokens",
+      "without": [
+       55.87,
+       70.61,
+       70.03
+      ],
+      "with_mtp": [
+       70.0,
+       74.49,
+       73.41
+      ],
+      "median_without": 70.03,
+      "median_with": 73.41,
+      "drafts_kept": "166 of 234 (70.9 %)",
+      "tokens_per_pass": 1.709,
+      "ids_equal": true
+     }
+    ],
+    "llama_cpp_depth2_same_machine": {
+     "code": 105.2,
+     "prose": 86.4,
+     "without_drafts": [
+      77.8,
+      77.9
+     ]
+    },
+    "profile_1_ms": {
+     "pass_wall": 19.85,
+     "pass_gpu": 19.25,
+     "step_wall": 13.74,
+     "step_gpu": 13.2,
+     "block_step": 1.2
+    },
+    "profile_2_second_row_ms": {
+     "routed_experts": 2.69,
+     "gated_deltanet": 1.33,
+     "attention": 0.73,
+     "router_shared": 0.33,
+     "output_head": 0.29,
+     "indexer": 0.16,
+     "hc_reads": 0.13
+    },
+    "block_over_prompt_s": 1.05
+   },
+   "reverted": [
+    {
+     "what": "engine dev45 two-vector K-quant kernels in the verify pass",
+     "result": "row 0 against a single step: logits 1.49e-05 apart on the fixture (Q4_K 3.5e-06, Q5_K 3.7e-06, Q6_K 5.9e-06 alone)"
+    },
+    {
+     "what": "both rows' expert gate/up in one two-input dispatch (RL_QWEN4_EX_ROWS2)",
+     "on": [
+      82.51,
+      84.09,
+      81.94
+     ],
+     "off": [
+      82.96,
+      80.78,
+      80.76
+     ],
+     "median_on": 82.51,
+     "median_off": 80.78,
+     "profile_1_on_ms": [
+      19.386,
+      19.585
+     ],
+     "profile_1_off_ms": [
+      19.911,
+      19.463
+     ],
+     "battery_percent": "78 to 79",
+     "charger_w": 100,
+     "result": "+2.1 %, profile within noise; reverted"
+    }
+   ]
   }
  },
  "fourth_round": {

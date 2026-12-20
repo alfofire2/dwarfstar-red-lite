@@ -45,6 +45,8 @@ them.
 | dev86 | Qwen4 Metal decode: `q4_rows_wide` (a threadgroup per row) for every Q8_0 product, the 256- and 512-value rows of `hc_*_up` and `ffn_down_shexp` included | 65.99 vs 65.48 tok/s (alternated, medians of three); Q8_0 2.50 -> 3.03 ms in profile 2 | 8192 groups of 32 threads with one step each are slower than `rl_rows_q8`'s 4 rows per SIMD group; kept for Q8_0 rows of 1024 values or more only (+6.1 %) |
 | dev86 | Qwen4 Metal decode: the hyper-connection read fused again, after the third round (`q4_hc_upmix`: `hc_lo`, the Q8_0 `up` product and `hc_mix` in one dispatch for one token, 160 dispatches fewer per token; switch `RL_QWEN4_HC_FUSE`) | ISTA IQ3_S, 17408 MiB, 1546-token prompt, 200 tokens, battery 77 %, 100 W, three alternated pairs on 89aae56: 71.59 / 71.22 / 71.19 vs 71.38 / 71.74 / 71.29 tok/s, medians 71.22 vs 71.38; profile 1 wall 13.567 vs 13.737 ms (-1.2 %) | profile 2: the read's other kernels 1.13 -> 0.61 ms, but its Q8_0 products 1.39 -> 1.61 ms (the fused product read `up` at 210 GB/s against `rl_rows_q8`'s 231); below the 2 % bar, reverted ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), stage 3, attempt 12) |
 | dev86 | Qwen4 Metal decode: `rl_route` in one SIMD group (`q4_route`: each lane keeps 8 of the 256 router logits in registers, the 8 top-k rounds without threadgroup memory or barriers, the same choice and weights; switch `RL_QWEN4_ROUTE_SG`) | same setup, three alternated pairs: 71.81 / 72.32 / 72.06 vs 70.68 / 70.89 / 71.30 tok/s, medians 72.06 vs 70.89 (+1.65 %); profile 1 wall 13.477 / 13.430 vs 13.638 / 13.585 ms (-1.2 %) | the 40 router dispatches gave back about 0.16 ms per token, below the 2 % bar; reverted ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), stage 3, attempt 13) |
+| dev86 | Qwen4 MTP verify pass with the engine's dev45 two-vector row kernels (`rl_rows2r2_q4k`, `rl_rows2r2_q5k`, `rl_rows2r2_q6k`) for the K-quant products | synthetic `qwen4exp` GGUF, `redlite-qwen4-metal-test`: row 0 of the first pass against a single step, logits 1.49e-05 and residual 1.23e-05 apart; with only one of the three kernels in use 3.5e-06 (Q4_K), 3.7e-06 (Q5_K), 5.9e-06 (Q6_K) | the kernels share the dequantization between the two dots and the compiler sums each dot in another order than in the 1-row kernels `q4m_rows` uses, so a near-tie could change the greedy text; replaced by `q4v_*` kernels that call the 1-row helpers once per vector, bit-identical ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), section 7) |
+| dev86 | Qwen4 MTP verify pass: both rows' expert gate/up in one two-input dispatch (`redmetal_topk_pool_encode_device_hc2`: the pool's two-input gate/up pipeline over 16 experts, then each row's fused `down_hc`; switch `RL_QWEN4_EX_ROWS2`) | ISTA IQ3_S, 18432 MiB, speed prompt, 200 tokens, `--mtp`, battery 78 to 79 %, 100 W, three alternated pairs: 82.51 / 84.09 / 81.94 (median 82.51) vs 82.96 / 80.78 / 80.76 (80.78) tok/s, +2.1 %; profile 1 per pass 19.386 / 19.585 vs 19.911 / 19.463 ms; bit-identical | at the 2 % bar on the medians and within the run-to-run spread in the profile (the first run off was the fastest of all six): the second row's experts are other weights, so one dispatch saves only launch overhead; reverted, patch not kept in the tree ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), section 7) |
 
 - **Decode kernel attempts that did not pay (dev74, M4 Max, CF2, alternated pairs).** dev74 kept six decode
   changes (see [DEV74](REDLITE_DEV74_DECODE_KERNELS.md)); these were measured and reverted:
@@ -485,20 +487,21 @@ them.
   10315, so at the cache the trunk needs the backend opens without the block (`metal-parity --mtp` and
   `--mtp-measure` refuse); 18432 MiB holds 10922. Loading the block's experts on demand would evict trunk experts
   that the routed decode reads without the LRU knowing.
+- **`q4_hc_lo` and a hyper-connection matrix without write weights (dev86).** The kernel split each token's `lo` row
+  at `rank + hc` entries, but the output head's `down` matrix has `rank` rows only (no write weights). With one token
+  the index never passes `rank`, so every check before the MTP verify pass was blind to it; with two rows the second
+  read the first's tail (row 1 logits 0.13 off on the fixture, residual exact). It now takes the matrix's row count.
 
 ## Not reached, blocked or not attempted
 
-- **Exact MTP speculation for Qwen4 on Metal (dev86, stage C): not reached in the session of 2026-12-20.** The MTP
-  block runs on Metal and drafts well (`generate --mtp-measure`: 88.7 % of depth-1 drafts would be accepted on the
-  code prompt, 71.5 % on prose; ISTA IQ3_S, M4 Max), but nothing verifies the drafts yet. Identical greedy output
-  needs a pass over the pending token and the draft whose every row is computed in the 1-row decode's order: the
-  Qwen3-Next engine has that (dev45's two-vector kernels, `rl_route2`, the DeltaNet snapshot kernels), the Qwen4
-  backend does not. Missing: two-vector versions of `q4_rows_wide` and `q4_sh_gu`; the Qwen4 DeltaNet kernels
-  writing the state after row 0 to a snapshot (and the swap on a rejected draft); the per-row attention, PLE ring and
-  indexer pool updates of the decode; the expert path once per row; logits for both rows; the MTP block's KV entry at
-  the accepted position. Running the 1-row decode twice per round instead costs two steps for at most two tokens:
-  no gain by construction. The weights are not reused from a cache either: dispatching every decode product a second
-  time right after the first took the step from 13.58 to 18.25 ms (profile 1, 64 tokens, ISTA IQ3_S).
+- **Exact MTP speculation for Qwen4 on Metal (dev86, stage C): reached later the same day, short of llama.cpp.**
+  The first plan was to run the pending token and the draft through the 1-row decode twice per round: two steps for
+  at most two tokens, no gain by construction; and dispatching every decode product a second time right after the
+  first took the step from 13.58 to 18.25 ms (profile 1, 64 tokens, ISTA IQ3_S): the weights do not come back from a
+  cache. The two-row verify pass (67ff04a) gives 80.93 tok/s against 70.27 on the speed prompt and 73.41 against 70.03
+  on prose (ISTA IQ3_S, M4 Max), where llama.cpp's depth 2 reaches 105.2 and 86.4: a pass costs 1.46 decode steps,
+  6.1 ms more for the second row (eight other experts per layer 2.7 ms, the DeltaNet recurrence 1.3, the attention
+  0.7), and there is no depth 2 yet ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), section 7).
 
 - **GitHub CI green (dev28): not reached, then removed (2026-10-03).** GitHub refused to start hosted jobs on
   this account ("recent account payments have failed or your spending limit needs to be increased"). The
