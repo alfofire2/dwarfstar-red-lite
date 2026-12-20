@@ -298,6 +298,70 @@ out:
     return rc;
 }
 
+/*
+ * The MTP verify (dev86, stage C): every token stepped alone gives the reference logits and residuals; then the same
+ * tokens go through rl_qwen4_metal_verify2 two at a time, the second either the true next token (kept) or a wrong one
+ * (taken back with rl_qwen4_metal_reject_last). Fails unless every row of every pass, and every step after a take-back,
+ * is bit-identical to the reference, and both kept and taken-back passes happened. Past the indexer's top-k the pass
+ * does not apply (-1) and a single step stands in. GPU-routed decode only (the pass needs it).
+ */
+static int verify_check(const char *path, const rl_qwen4_fixture *fx, uint32_t cache_mib) {
+    static float ref[STEPS][VOCAB], ref_h[STEPS][W], lg[2 * VOCAB], hh[2 * W], res[W];
+    char err[512] = "";
+    rl_qwen4 *m = NULL;
+    uint32_t passes = 0, rejects = 0, singles = 0;
+    int rc = 1;
+    CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
+    CHECK(rl_qwen4_open(path, NULL, STEPS, 4, &m, err, sizeof(err)), "open: %s", err);
+    if (!rl_qwen4_metal_open(m, cache_mib, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: Metal open: %s\n", err); rl_qwen4_close(m); return 1; }
+    rl_qwen4_metal_stats st;
+    rl_qwen4_metal_get_stats(m, &st);
+    if (!st.verify) { fprintf(stderr, "qwen4 metal test failed: the MTP verify is off on this backend\n"); goto out; }
+#define VFAIL(...) do { fprintf(stderr, "qwen4 metal test failed: MTP verify: " __VA_ARGS__); fprintf(stderr, "\n"); goto out; } while (0)
+    for (uint32_t i = 0; i < STEPS; ++i) {
+        rl_qwen4_trace t;
+        memset(&t, 0, sizeof(t)); t.residual = ref_h[i];
+        if (!rl_qwen4_metal_step(m, test_token(i), ref[i], &t, err, sizeof(err))) VFAIL("step %u: %s", i, err);
+    }
+    {
+        char e2[512] = "";
+        if (rl_qwen4_metal_reject_last(m, e2, sizeof(e2))) VFAIL("a take-back with no pass before it was accepted");
+    }
+    rl_qwen4_metal_reset(m);
+    for (uint32_t i = 0; i < STEPS;) {
+        const uint32_t toks[2] = { test_token(i), i + 1u < STEPS && i % 3u != 1u ? test_token(i + 1u) : (test_token(i + 1u) + 1u) % VOCAB };
+        const int v = i + 1u < STEPS ? rl_qwen4_metal_verify2(m, toks, lg, hh, err, sizeof(err)) : -1;
+        if (v == 0) VFAIL("pass at %u: %s", i, err);
+        if (v < 0) {
+            rl_qwen4_trace t;
+            memset(&t, 0, sizeof(t)); t.residual = res;
+            if (!rl_qwen4_metal_step(m, toks[0], lg, &t, err, sizeof(err))) VFAIL("step %u: %s", i, err);
+            if (memcmp(lg, ref[i], sizeof(ref[i])) != 0 || memcmp(res, ref_h[i], sizeof(res)) != 0) VFAIL("step %u after the passes differs", i);
+            singles++; i++;
+            continue;
+        }
+        if (memcmp(lg, ref[i], sizeof(ref[i])) != 0 || memcmp(hh, ref_h[i], sizeof(ref_h[i])) != 0) VFAIL("row 0 at %u differs from a step (logits %.3e, residual %.3e)", i, rel_diff(lg, ref[i], VOCAB, NULL), rel_diff(hh, ref_h[i], W, NULL));
+        passes++;
+        if (toks[1] == test_token(i + 1u)) {
+            if (memcmp(lg + VOCAB, ref[i + 1u], sizeof(ref[i])) != 0 || memcmp(hh + W, ref_h[i + 1u], sizeof(ref_h[i])) != 0) VFAIL("row 1 at %u differs from a step (logits %.3e, residual %.3e)", i + 1u, rel_diff(lg + VOCAB, ref[i + 1u], VOCAB, NULL), rel_diff(hh + W, ref_h[i + 1u], W, NULL));
+            i += 2u;
+        } else {
+            if (!rl_qwen4_metal_reject_last(m, err, sizeof(err))) VFAIL("take-back at %u: %s", i, err);
+            rejects++; i++;
+        }
+    }
+    rl_qwen4_metal_get_stats(m, &st);
+    if (passes < 4u || rejects < 2u || singles < 2u || st.verify_passes != passes || st.verify_rejects != rejects) VFAIL("%u passes, %u taken back, %u single steps", passes, rejects, singles);
+#undef VFAIL
+    printf("redlite-qwen4 Metal MTP verify test (expert cache %u MiB, experts of width %u): OK (%d positions: %u two-token passes, %u of them taken back,\n"
+           "  %u single steps past the indexer's top-k; every row and every later step bit-identical to steps of one token)\n", cache_mib, fx->ffn, STEPS, passes, rejects, singles);
+    rc = 0;
+out:
+    rl_qwen4_metal_close(m);
+    rl_qwen4_close(m);
+    return rc;
+}
+
 int main(int argc, char **argv) {
     char path[256], err[512] = "";
     if (argc == 3 && strcmp(argv[1], "--write") == 0) {   /* keep the synthetic model, e.g. for `redlite-qwen4 metal-parity` */
@@ -403,6 +467,11 @@ int main(int argc, char **argv) {
     with_mtp.mtp = 1;
     const int rc = prefill_check(path, &fixture, 64u) || prefill_check(path, &kpool4, 2u) || fresh_slab_check(path, &wide) ||
                    mtp_check(path, &with_mtp, 64u) || mtp_check(path, &with_mtp, 2u);
+    rl_qwen4_fixture with_verify = with_mtp;   /* positions 0..30 within the indexer's top-k, the rest past it */
+    with_verify.idx_top_k = 32u;
+    rl_qwen4_fixture verify_fused = with_verify;   /* 512-column down rows: the fused expert write, as the real files */
+    verify_fused.ffn = 512u;
+    const int rc2 = rc || verify_check(path, &with_verify, 64u) || verify_check(path, &verify_fused, 64u);
     rl_qwen4_fixture_temp_remove(path);
-    return rc;
+    return rc2;
 }

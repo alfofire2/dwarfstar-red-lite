@@ -50,6 +50,58 @@
 #include <string.h>
 #include <unistd.h>
 
+/* dev86, the MTP verify: the decode row kernels over two activation vectors, compiled after the engine's source (they
+ * call its helpers). Each vector's sum is the helper call of the 1-vector kernel (rl_rows2_*, rl_rows_iq3, rl_rows_q8),
+ * so each row comes out as a decode step computes it; the engine's dev45 two-vector kernels share the arithmetic of the
+ * two dots and do not (1e-6 apart on the K-quants). */
+#define Q4V_SUB(NAME, BLOCK, BYTES, SUB, SUBVALS, DOT, DOT1, EXTRA) \
+"kernel void " NAME "(device uint *rl_abort [[buffer(30)]], device const uchar *weights [[buffer(0)]], constant uint &ncols [[buffer(1)]], device const float *x [[buffer(2)]],\n" \
+"    device float *out [[buffer(3)]], constant uint &nrows [[buffer(4)]], constant uint &lanes [[buffer(5)]], device const float *x1 [[buffer(8)]], device float *out1 [[buffer(9)]]" EXTRA ",\n" \
+"    uint tid [[thread_position_in_grid]], ushort simd_lane [[thread_index_in_simdgroup]]) {\n" \
+"    if (rl_abort[0] != 0u) return;\n" \
+"    const uint row = tid / lanes; const uint lane = uint(simd_lane) % lanes; const bool active = row < nrows;\n" \
+"    const uint blocks = ncols / " BLOCK "u; const uint items = blocks * " SUB "u; const ulong row_bytes = ulong(blocks) * " BYTES "ul; float acc = 0.0f, acc1 = 0.0f;\n" \
+"    if (active) { device const uchar *rp = weights + ulong(row) * row_bytes;\n" \
+"        for (uint i = lane; i < items; i += lanes) { const uint b = i / " SUB "u; const uint s = i % " SUB "u;\n" \
+"            device const uchar *bp = rp + ulong(b) * " BYTES "ul; device const float *xc = x + b * " BLOCK "u + s * " SUBVALS "u; acc += " DOT ";\n" \
+"            device const float *xd = x1 + b * " BLOCK "u + s * " SUBVALS "u; acc1 += " DOT1 "; } }\n" \
+"    for (uint off = lanes >> 1; off > 0u; off >>= 1) acc += simd_shuffle_xor(acc, ushort(off));\n" \
+"    for (uint off = lanes >> 1; off > 0u; off >>= 1) acc1 += simd_shuffle_xor(acc1, ushort(off));\n" \
+"    if (active && lane == 0u) { out[row] = acc; out1[row] = acc1; }\n" \
+"}\n"
+static const char kQ4VerifySource[] =
+Q4V_SUB("q4v_q4k", "256", "144", "4", "64", "rl_q4k_pair(bp, s, xc)", "rl_q4k_pair(bp, s, xd)", "")
+Q4V_SUB("q4v_q5k", "256", "176", "4", "64", "rl_q5k_pair_xy(bp, s, xc, xc, false).x", "rl_q5k_pair_xy(bp, s, xd, xd, false).x", "")
+Q4V_SUB("q4v_q6k", "256", "210", "16", "16", "rl_q6k_sub(bp, s, xc)", "rl_q6k_sub(bp, s, xd)", "")
+Q4V_SUB("q4v_iq2xxs", "256", "66", "8", "32", "rl_iq2xxs_sub(bp, s, xc, grid)", "rl_iq2xxs_sub(bp, s, xd, grid)", ", device const uchar *grid [[buffer(6)]]")
+"kernel void q4v_iq3(device uint *rl_abort [[buffer(30)]], device const uchar *weights [[buffer(0)]], constant uint &ncols [[buffer(1)]], device const float *x [[buffer(2)]],\n"
+"    device float *out [[buffer(3)]], constant uint &nrows [[buffer(4)]], constant uint &lanes [[buffer(5)]], constant uint &type [[buffer(7)]],\n"
+"    device const float *x1 [[buffer(8)]], device float *out1 [[buffer(9)]], uint tid [[thread_position_in_grid]], ushort simd_lane [[thread_index_in_simdgroup]]) {\n"
+"    if (rl_abort[0] != 0u) return;\n"
+"    const uint row = tid / lanes; const uint lane = uint(simd_lane) % lanes; const bool active = row < nrows;\n"
+"    const uint bb = rl_iq3_block_bytes(type); const uint blocks = ncols / 256u; const uint items = blocks * 8u; const ulong row_bytes = ulong(blocks) * bb; float acc = 0.0f, acc1 = 0.0f;\n"
+"    if (active) { device const uchar *rp = weights + ulong(row) * row_bytes;\n"
+"        for (uint i = lane; i < items; i += lanes) { const uint b = i >> 3; const uint s = i & 7u; device const uchar *bp = rp + ulong(b) * bb;\n"
+"            acc += rl_iq3_dot32(type, bp, s, x + b * 256u + s * 32u);\n"
+"            acc1 += rl_iq3_dot32(type, bp, s, x1 + b * 256u + s * 32u); } }\n"
+"    for (uint off = lanes >> 1; off > 0u; off >>= 1) acc += simd_shuffle_xor(acc, ushort(off));\n"
+"    for (uint off = lanes >> 1; off > 0u; off >>= 1) acc1 += simd_shuffle_xor(acc1, ushort(off));\n"
+"    if (active && lane == 0u) { out[row] = acc; out1[row] = acc1; }\n"
+"}\n"
+"kernel void q4v_q8(device uint *rl_abort [[buffer(30)]], device const uchar *weights [[buffer(0)]], constant uint &ncols [[buffer(1)]], device const float *x [[buffer(2)]],\n"
+"    device float *out [[buffer(3)]], constant uint &nrows [[buffer(4)]], constant uint &lanes [[buffer(5)]], device const float *x1 [[buffer(8)]], device float *out1 [[buffer(9)]],\n"
+"    uint tid [[thread_position_in_grid]], ushort simd_lane [[thread_index_in_simdgroup]]) {\n"
+"    if (rl_abort[0] != 0u) return;\n"
+"    const uint row = tid / lanes; const uint lane = uint(simd_lane) % lanes; const bool active = row < nrows;\n"
+"    const uint blocks = ncols / 32u; const ulong row_bytes = ulong(blocks) * 34ul; float acc = 0.0f, acc1 = 0.0f;\n"
+"    if (active) { device const uchar *rp = weights + ulong(row) * row_bytes;\n"
+"        for (uint b = lane; b < blocks; b += lanes) { device const uchar *bp = rp + ulong(b) * 34ul;\n"
+"            acc += rl_q8_block(bp, x + b * 32u); acc1 += rl_q8_block(bp, x1 + b * 32u); } }\n"
+"    for (uint off = lanes >> 1; off > 0u; off >>= 1) acc += simd_shuffle_xor(acc, ushort(off));\n"
+"    for (uint off = lanes >> 1; off > 0u; off >>= 1) acc1 += simd_shuffle_xor(acc1, ushort(off));\n"
+"    if (active && lane == 0u) { out[row] = acc; out1[row] = acc1; }\n"
+"}\n";
+
 static NSString * const kQwen4Source = @
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
@@ -75,8 +127,8 @@ static NSString * const kQwen4Source = @
 /* ---- hyper-connections (every kernel over the tokens of a chunk: one token is the decode step) ---- */
 /* per token, rows [0, rank) of down_inject: silu(v / hc) into act (the input of `up`); rows [rank, rank + hc): the write weights */
 "kernel void q4_hc_lo(device const float *lo [[buffer(0)]], device float *inject [[buffer(1)]], constant uint &rank [[buffer(2)]], constant uint &hc [[buffer(3)]],\n"
-"    device float *act [[buffer(4)]], uint gid [[thread_position_in_grid]]) {\n"
-"    const uint t = gid / (rank + hc); const uint i = gid - t * (rank + hc);\n"
+"    device float *act [[buffer(4)]], constant uint &rows [[buffer(5)]], uint gid [[thread_position_in_grid]]) {\n"
+"    const uint t = gid / rows; const uint i = gid - t * rows;   /* rows: rank, or rank + hc with the write weights */\n"
 "    const float v = lo[gid] / float(hc);\n"
 "    if (i < rank) act[t * rank + i] = q4_silu(v); else inject[t * hc + i - rank] = v;\n"
 "}\n"
@@ -97,10 +149,11 @@ static NSString * const kQwen4Source = @
 "    res[gid] += 2.0f * q4_sigmoid(inject[gid / H]) * o;\n"
 "}\n"
 /* ---- Gated DeltaNet: the convolution and the recurrence step through the ntok tokens of a chunk in order ---- */
-"struct q4_dn_p { uint S, nk, nv, d_conv; float eps, scale; uint ntok; };\n"
+/* snap (dev86, the MTP verify of two tokens): the state after the first token is also written to the snapshot buffers */
+"struct q4_dn_p { uint S, nk, nv, d_conv; float eps, scale; uint ntok, snap; };\n"
 /* causal convolution over [state, new] of one channel, SiLU; the state keeps the last d_conv - 1 inputs */
 "kernel void q4_dn_conv(device const float *qkvz [[buffer(0)]], device const float *kw [[buffer(1)]], device float *state [[buffer(2)]], device float *cs [[buffer(3)]],\n"
-"    constant q4_dn_p &p [[buffer(4)]], uint c [[thread_position_in_grid]]) {\n"
+"    constant q4_dn_p &p [[buffer(4)]], device float *snap [[buffer(5)]], uint c [[thread_position_in_grid]]) {\n"
 "    const uint ns = p.d_conv - 1u; device float *st = state + c * ns; device const float *k = kw + c * p.d_conv;\n"
 "    const uint channels = 2u * p.S * p.nk + p.S * p.nv; const uint xs = channels + p.S * p.nv;\n"
 "    for (uint t = 0; t < p.ntok; ++t) {\n"
@@ -110,6 +163,7 @@ static NSString * const kQwen4Source = @
 "        cs[t * channels + c] = q4_silu(acc);\n"
 "        for (uint j = 0; j + 1u < ns; ++j) st[j] = st[j + 1u];\n"
 "        st[ns - 1u] = xin;\n"
+"        if (p.snap != 0u && t == 0u) for (uint j = 0; j < ns; ++j) snap[c * ns + j] = st[j];\n"
 "    }\n"
 "}\n"
 /* one thread per state row j of value head h (key head h % nk): M_j *= decay; delta = (v_j - M_j . k) * beta;
@@ -140,7 +194,7 @@ static NSString * const kQwen4Source = @
  * model's gate arithmetic and h % nk pairing): lane l holds values l, l + 32, ... of the row (S a multiple of 32, at
  * most 128) in registers through the chunk; 4 rows per threadgroup of 128 threads */
 "kernel void q4_dn_state_sg(device const float *cs [[buffer(0)]], device const float *ba [[buffer(1)]], device const float *dt [[buffer(2)]], device const float *a [[buffer(3)]],\n"
-"    device float *rec [[buffer(4)]], device float *core [[buffer(5)]], constant q4_dn_p &p [[buffer(6)]],\n"
+"    device float *rec [[buffer(4)]], device float *core [[buffer(5)]], constant q4_dn_p &p [[buffer(6)]], device float *snap [[buffer(7)]],\n"
 "    uint tg [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {\n"
 "    const uint S = p.S; const uint row = tg * 4u + uint(sg); const uint h = row / S; const uint j = row - h * S; if (h >= p.nv) return;\n"
 "    const uint kh = h % p.nk; const uint key_dim = S * p.nk; const uint channels = 2u * key_dim + S * p.nv; const uint nm = S / 32u;\n"
@@ -163,6 +217,7 @@ static NSString * const kQwen4Source = @
 "        for (uint m = 0; m < 4u; ++m) { s[m] += kv[m] * delta; if (m < nm) o += s[m] * q[m * 32u]; }\n"
 "        o = simd_sum(o);\n"
 "        if (lane == 0) core[t * S * p.nv + h * S + j] = o * p.scale;\n"
+"        if (p.snap != 0u && t == 0u) for (uint m = 0; m < nm; ++m) snap[(ulong(h) * S + j) * S + lane + m * 32u] = s[m];\n"
 "    }\n"
 "    for (uint m = 0; m < nm; ++m) rp[m * 32u] = s[m];\n"
 "}\n"
@@ -298,6 +353,56 @@ static NSString * const kQwen4Source = @
 "    const float u = q4_wide_sum(q4_wide_part(wu, row, ncols, x, type, tid, ntg), pu, tid, ntg, lane, sg);\n"
 "    if (tid == 0) act[row] = q4_silu(g) * u;\n"
 "}\n"
+/* dev86, the MTP verify: q4_rows_wide and q4_sh_gu over two activation vectors, each sum in the 1-vector kernels' order */
+"static inline void q4_wide_part2(device const uchar *w, uint row, uint ncols, device const float *x, device const float *x1, uint type, uint tid, uint ntg,\n"
+"    thread float &a0, thread float &a1) {\n"
+"    const uint chunks = ncols / 8u; float acc = 0.0f, acc1 = 0.0f;\n"
+"    if (type == 8u) {\n"
+"        device const uchar *rp = w + ulong(row) * (ncols / 32u) * 34u;\n"
+"        for (uint c = tid; c < chunks; c += ntg) {\n"
+"            device const uchar *bp = rp + (c >> 2) * 34u; const float d = float(as_type<half>(*(device const ushort *)bp));\n"
+"            device const ushort *q = (device const ushort *)(bp + 2u + (c & 3u) * 8u);\n"
+"            const char2 a = as_type<char2>(q[0]), b = as_type<char2>(q[1]), e = as_type<char2>(q[2]), f = as_type<char2>(q[3]);\n"
+"            const float4 w0 = float4(a.x, a.y, b.x, b.y), w1 = float4(e.x, e.y, f.x, f.y);\n"
+"            const float4 x0 = *(device const float4 *)(x + c * 8u), x1v = *(device const float4 *)(x + c * 8u + 4u);\n"
+"            const float4 y0 = *(device const float4 *)(x1 + c * 8u), y1 = *(device const float4 *)(x1 + c * 8u + 4u);\n"
+"            acc += d * (dot(x0, w0) + dot(x1v, w1));\n"
+"            acc1 += d * (dot(y0, w0) + dot(y1, w1));\n"
+"        }\n"
+"    } else {\n"
+"        device const float4 *rp = (device const float4 *)(w + ulong(row) * ncols * 4u);\n"
+"        for (uint c = tid; c < chunks; c += ntg) {\n"
+"            const float4 w0 = rp[2u * c], w1 = rp[2u * c + 1u];\n"
+"            acc += dot(w0, *(device const float4 *)(x + c * 8u)) + dot(w1, *(device const float4 *)(x + c * 8u + 4u));\n"
+"            acc1 += dot(w0, *(device const float4 *)(x1 + c * 8u)) + dot(w1, *(device const float4 *)(x1 + c * 8u + 4u));\n"
+"        }\n"
+"    }\n"
+"    a0 = acc; a1 = acc1;\n"
+"}\n"
+"kernel void q4_rows_wide2(device const uchar *w [[buffer(0)]], constant uint &ncols [[buffer(1)]], device const float *x [[buffer(2)]], device float *out [[buffer(3)]],\n"
+"    constant uint &type [[buffer(4)]], device const uchar *w2 [[buffer(5)]], device float *out2 [[buffer(6)]], constant uint &nmain [[buffer(7)]],\n"
+"    device const float *x1 [[buffer(8)]], device float *out1 [[buffer(9)]], device float *out21 [[buffer(10)]],\n"
+"    uint row [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]], uint ntg [[threads_per_threadgroup]],\n"
+"    ushort lane [[thread_index_in_simdgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {\n"
+"    threadgroup float part[8]; threadgroup float part1[8];\n"
+"    const bool extra = row >= nmain; float a0, a1;\n"
+"    q4_wide_part2(extra ? w2 : w, extra ? 0u : row, ncols, x, x1, type, tid, ntg, a0, a1);\n"
+"    const float r = q4_wide_sum(a0, part, tid, ntg, lane, sg);\n"
+"    const float r1 = q4_wide_sum(a1, part1, tid, ntg, lane, sg);\n"
+"    if (tid == 0) { if (extra) { out2[0] = r; out21[0] = r1; } else { out[row] = r; out1[row] = r1; } }\n"
+"}\n"
+"kernel void q4_sh_gu2(device const uchar *wg [[buffer(0)]], constant uint &ncols [[buffer(1)]], device const float *x [[buffer(2)]], device float *act [[buffer(3)]],\n"
+"    constant uint &type [[buffer(4)]], device const uchar *wu [[buffer(5)]], device const float *x1 [[buffer(6)]], device float *act1 [[buffer(7)]],\n"
+"    uint row [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]], uint ntg [[threads_per_threadgroup]],\n"
+"    ushort lane [[thread_index_in_simdgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {\n"
+"    threadgroup float pg[8]; threadgroup float pu[8]; threadgroup float pg1[8]; threadgroup float pu1[8];\n"
+"    float g0, g1, u0, u1;\n"
+"    q4_wide_part2(wg, row, ncols, x, x1, type, tid, ntg, g0, g1);\n"
+"    q4_wide_part2(wu, row, ncols, x, x1, type, tid, ntg, u0, u1);\n"
+"    const float g = q4_wide_sum(g0, pg, tid, ntg, lane, sg); const float u = q4_wide_sum(u0, pu, tid, ntg, lane, sg);\n"
+"    const float gb = q4_wide_sum(g1, pg1, tid, ntg, lane, sg); const float ub = q4_wide_sum(u1, pu1, tid, ntg, lane, sg);\n"
+"    if (tid == 0) { act[row] = q4_silu(g) * u; act1[row] = q4_silu(gb) * ub; }\n"
+"}\n"
 /* ---- shared expert ---- */
 "kernel void q4_sh_act(device const float *g [[buffer(0)]], device const float *u [[buffer(1)]], device float *act [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
 "    act[i] = q4_silu(g[i]) * u[i];\n"
@@ -353,7 +458,7 @@ static NSString * const kQwen4Source = @
 "}\n";
 
 typedef struct { uint32_t n, groups, xs, ys, ws, mode; float eps; uint32_t per, rs; } q4_rms_p;
-typedef struct { uint32_t S, nk, nv, d_conv; float eps, scale; uint32_t ntok; } q4_dn_p;
+typedef struct { uint32_t S, nk, nv, d_conv; float eps, scale; uint32_t ntok, snap; } q4_dn_p;
 typedef struct { uint32_t D, nq, nkv, n_rot, kvw, n_cells, max_cells, idx_heads, idx_dim, kpool, n_vis; float eps, scale, idx_scale; uint32_t pos0; } q4_at_p;
 typedef struct { uint32_t H, hc, K, pos, dil, hist, ntok; float eps; } q4_ple_p;
 
@@ -386,6 +491,7 @@ typedef struct {
     __unsafe_unretained id<MTLBuffer> hc_norm[2], conv, dt, a, ssm_norm, q_norm, k_norm, idx_q_norm, idx_k_norm;
     __unsafe_unretained id<MTLBuffer> ple_norm_key, ple_norm_query, ple_norm_conv, ple_conv;
     __unsafe_unretained id<MTLBuffer> conv_state, rec_state, kcache, vcache, idx_raw, idx_pool;
+    __unsafe_unretained id<MTLBuffer> conv_snap, rec_snap;   /* the MTP verify: DeltaNet state after its first token */
     uint32_t ex_word;                   /* routed experts: type word and bytes of gate / up (GPU-routed decode) */
     uint64_t ex_gate, ex_up;
 } q4m_layer;
@@ -443,6 +549,15 @@ typedef struct {
     int gpu_route;
     id<MTLBuffer> flag;                 /* early-out flag at buffer index 30; rl_route sets it on a miss */
     id<MTLBuffer> plan_slots, plan_weights, plan_ids, plan_miss;
+    /* the MTP verify (dev86): two tokens in one pass, each row in the 1-token decode's order (two-vector products, the
+     * second token's experts, attention and plan after the first's); verify: the pass runs; v2: rows of a verify pass */
+    int verify, v2;
+    id<MTLComputePipelineState> p_rows_wide2, p_sh_gu2, p_v_q4k, p_v_q5k, p_v_q6k, p_v_iq2xxs, p_v_iq3, p_v_q8;
+    id<MTLBuffer> plan2_slots, plan2_weights, plan2_ids, plan2_miss;
+    int32_t prev_v2[RL_QWEN4_MAX_NGRAM];   /* rl_qwen4_metal_reject_last: the n-gram history, ring position and ring slot */
+    uint32_t ple_pos_v2, ring_slot_v2;      /* after the first token of the last verify */
+    float *ring_v2;
+    int reject_ok;
 }
 @end
 @implementation Q4Metal
@@ -549,7 +664,7 @@ static int q4m_scratch(Q4Metal *g, const rl_qwen4_info *in, uint32_t B, char *er
     const size_t nb = B / in->kpool + 1u;   /* blocks a chunk of B tokens can finish */
     struct { __strong id<MTLBuffer> *slot; size_t floats; } bufs[] = {
         {&g->res, B * W}, {&g->xn, B * W}, {&g->lo, B * ((size_t)in->hc_rank + in->hc)}, {&g->act, B * (size_t)in->hc_rank}, {&g->inject, B * (size_t)in->hc},
-        {&g->gate, B * W}, {&g->mixed, B * H}, {&g->branch, B * H}, {&g->final, H}, {&g->logits, in->vocab},
+        {&g->gate, B * W}, {&g->mixed, B * H}, {&g->branch, B * H}, {&g->final, (B < 2u ? 1u : 2u) * H}, {&g->logits, (B < 2u ? 1u : 2u) * (size_t)in->vocab},
         {&g->qkvz, B * (channels + value_dim)}, {&g->ba, B * 2u * in->n_v_heads}, {&g->cs, B * channels}, {&g->core, B * value_dim},
         {&g->qfull, B * in->n_head * 2u * D}, {&g->kraw, B * kvw}, {&g->query, B * in->n_head * D}, {&g->gated, B * in->n_head * D}, {&g->agate, B * in->n_head * D},
         {&g->qi, B * in->idx_heads * in->idx_dim}, {&g->idx_mean, nb * in->idx_dim}, {&g->blk_score, B * ((size_t)in->context / in->kpool + 1u)},
@@ -621,6 +736,7 @@ void rl_qwen4_metal_close(rl_qwen4 *m) {
         if (g->experts) rl_native_metal_destroy(g->experts);
         if (g->have_map) rl_native_free_expert_map(&g->map);
         free(g->layers);
+        free(g->ring_v2);
         g->keep = nil;
         q4m_free_engine(g->eng);
         g->eng = NULL;
@@ -639,7 +755,7 @@ void rl_qwen4_metal_reset(rl_qwen4 *m) {
     }
     memset(g->ple_ring.contents, 0, g->ple_ring.length);
     for (uint32_t i = 0; i < RL_QWEN4_MAX_NGRAM; ++i) g->prev[i] = -1;
-    g->position = 0; g->ple_pos = 0;
+    g->position = 0; g->ple_pos = 0; g->reject_ok = 0;
 }
 
 void rl_qwen4_metal_get_stats(const rl_qwen4 *m, rl_qwen4_metal_stats *out) {
@@ -685,6 +801,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                 {&g->p_attn_out, lib, @"q4_attn_out"}, {&g->p_sh_act, lib, @"q4_sh_act"}, {&g->p_rows_wide, lib, @"q4_rows_wide"}, {&g->p_sh_gu, lib, @"q4_sh_gu"}, {&g->p_ple_gate, lib, @"q4_ple_gate"}, {&g->p_ple_conv, lib, @"q4_ple_conv"},
                 {&g->p_ple_ring, lib, @"q4_ple_ring"}, {&g->p_attn_gqa, e->lib, @"attn_gqa"}, {&g->p_attn_split, e->lib, @"attn_gqa_split"}, {&g->p_attn_split_g, e->lib, @"attn_gqa_split_g"},
                 {&g->p_attn_merge, e->lib, @"attn_gqa_merge"}, {&g->p_route, e->lib, @"rl_route"},
+                {&g->p_rows_wide2, lib, @"q4_rows_wide2"}, {&g->p_sh_gu2, lib, @"q4_sh_gu2"},
                 {&g->p_rowsb[0], pf_lib, @"rl_rowsb_f32"}, {&g->p_rowsb[1], pf_lib, @"rl_rowsb_q8"}, {&g->p_rowsb[2], pf_lib, @"rl_rowsb_q4k"},
                 {&g->p_rowsb[3], pf_lib, @"rl_rowsb_q5k"}, {&g->p_rowsb[4], pf_lib, @"rl_rowsb_q6k"}, {&g->p_rowsb[5], pf_lib, @"rl_rowsb_iq2xxs"},
                 {&g->p_rowsb[6], pf_lib, @"rl_rowsb_iq3"}, {&g->p_attn_fa2, pf_lib, @"attn_fa_b2"},
@@ -827,6 +944,37 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                 g->plan_miss = q4m_buf(g, (size_t)routed * sizeof(uint32_t));
                 g->gpu_route = g->plan_slots && g->plan_weights && g->plan_ids && g->plan_miss;
             }
+            /* the MTP verify: GPU-routed decode with the fused FFN, the wide rows, the SIMD-group recurrence and the
+             * engine's attention (the decode it must reproduce), a second plan and the DeltaNet snapshots */
+            const char *ve = getenv("RL_QWEN4_VERIFY");
+            g->verify = (!ve || atoi(ve) != 0) && g->mtp && g->gpu_route && g->ffn_fuse && g->rows_wide && g->state_sg && g->attn_engine
+                        && (!in->ple_heads || g->ple_hist >= 2u);
+            if (g->verify) {   /* its row kernels: the engine's library again with them after it */
+                NSError *ve_err = nil;
+                id<MTLLibrary> vlib = rl_metal_engine_library_extra(g->eng->dev, kQ4VerifySource, &ve_err);
+                struct { __strong id<MTLComputePipelineState> *p; NSString *name; } vp[] = {
+                    {&g->p_v_q4k, @"q4v_q4k"}, {&g->p_v_q5k, @"q4v_q5k"}, {&g->p_v_q6k, @"q4v_q6k"}, {&g->p_v_iq2xxs, @"q4v_iq2xxs"},
+                    {&g->p_v_iq3, @"q4v_iq3"}, {&g->p_v_q8, @"q4v_q8"}};
+                for (size_t i = 0; i < sizeof(vp) / sizeof(vp[0]); ++i) {
+                    id<MTLFunction> f = vlib ? [vlib newFunctionWithName:vp[i].name] : nil;
+                    *vp[i].p = f ? [g->eng->dev newComputePipelineStateWithFunction:f error:&ve_err] : nil;
+                    if (!*vp[i].p) g->verify = 0;
+                }
+            }
+            if (g->verify) {
+                g->plan2_slots = q4m_buf(g, (size_t)routed * 512u * sizeof(uint64_t));
+                g->plan2_weights = q4m_buf(g, (size_t)routed * 512u * sizeof(float));
+                g->plan2_ids = q4m_buf(g, (size_t)routed * 64u * sizeof(uint32_t));
+                g->plan2_miss = q4m_buf(g, (size_t)routed * sizeof(uint32_t));
+                g->verify = g->plan2_slots && g->plan2_weights && g->plan2_ids && g->plan2_miss;
+                for (uint32_t l = 0; g->verify && l < in->n_layer; ++l) {
+                    if (!m->layers[l].recurrent) continue;
+                    g->layers[l].conv_snap = q4m_buf(g, g->layers[l].conv_state.length);
+                    g->layers[l].rec_snap = q4m_buf(g, g->layers[l].rec_state.length);
+                    g->verify = g->layers[l].conv_snap && g->layers[l].rec_snap;
+                }
+            }
+            g->stats.verify = g->verify ? 1u : 0u;
         }
         /* the batched expert encoder makes no slab resident when a plan spans more than three: on macOS 15+ it counts
          * on the pool's residency set being attached to the queue (as redmetal_engine.m does). Without it the second
@@ -1013,6 +1161,52 @@ static void q4m_rows(Q4Metal *g, const mweight *w, id<MTLBuffer> x, NSUInteger x
  * decode kernels above. */
 /* out (ntok x rows) = x (ntok x cols) W^T for a chunk of 32 tokens or more, as the Qwen3-Next prefill's enc_gemm does it:
  * the matrix dequantized to float32 (rl_dq_*; an F32 matrix as it is), then Apple's f32 GEMM. 0: not done (shape, memory) */
+/* the MTP verify: out rows of two activation vectors (x at xoff0 / xoff1 into out at ooff0 / ooff1) in one dispatch, each
+ * row's sum in the order q4m_rows computes it for one vector (q4_rows_wide2, the engine's dev45 two-vector kernels for the
+ * pipeline q4m_rows picks); any other type: q4m_rows twice */
+static void q4m_rows2(Q4Metal *g, const mweight *w, id<MTLBuffer> x, NSUInteger xoff0, NSUInteger xoff1, id<MTLBuffer> out, NSUInteger ooff0, NSUInteger ooff1) {
+    rl_metal_engine *e = g->eng;
+    id<MTLComputeCommandEncoder> enc = g->enc;
+    if (g->rows_wide && ((w->type == 8u && w->cols >= 1024u) || (w->type == 0u && w->cols % 8u == 0u))) {
+        [enc setComputePipelineState:g->p_rows_wide2];
+        [enc setBuffer:w->buf offset:w->off atIndex:0];
+        [enc setBytes:&w->cols length:sizeof(w->cols) atIndex:1];
+        [enc setBuffer:x offset:xoff0 atIndex:2]; [enc setBuffer:out offset:ooff0 atIndex:3];
+        [enc setBytes:&w->type length:sizeof(w->type) atIndex:4];
+        [enc setBuffer:w->buf offset:w->off atIndex:5]; [enc setBuffer:out offset:ooff0 atIndex:6]; [enc setBytes:&w->rows length:4 atIndex:7];
+        [enc setBuffer:x offset:xoff1 atIndex:8]; [enc setBuffer:out offset:ooff1 atIndex:9]; [enc setBuffer:out offset:ooff1 atIndex:10];
+        [enc dispatchThreadgroups:MTLSizeMake(w->rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(q4m_wide_tg(w->cols), 1, 1)];
+        g->n_disp++;
+        return;
+    }
+    id<MTLComputePipelineState> p = nil;
+    uint32_t items = 0, lanes = 1u;
+    switch (w->type) {   /* q4m_rows's choice of kernel and lanes, in its two-vector form */
+        case 12: p = g->p_v_q4k;    items = (w->cols / 256u) * 4u; break;
+        case 13: p = g->p_v_q5k;    items = (w->cols / 256u) * 4u; break;
+        case 14: p = g->p_v_q6k;    items = (w->cols / 256u) * 16u; break;
+        case 16: p = g->p_v_iq2xxs; items = (w->cols / 256u) * 8u; break;
+        case 18: case 21: case 22: case 23: p = g->p_v_iq3; items = (w->cols / 256u) * 8u; break;
+        case 8:  p = g->p_v_q8; break;
+        default: break;
+    }
+    if (!p) { q4m_rows(g, w, x, xoff0, out, ooff0); q4m_rows(g, w, x, xoff1, out, ooff1); return; }
+    if (w->type == 8u) lanes = lanes_for(8u, w->cols);
+    else while (lanes < items && lanes < 32u) lanes <<= 1;
+    [enc setComputePipelineState:p];
+    [enc setBuffer:w->buf offset:w->off atIndex:0];
+    [enc setBytes:&w->cols length:sizeof(w->cols) atIndex:1];
+    [enc setBuffer:x offset:xoff0 atIndex:2]; [enc setBuffer:out offset:ooff0 atIndex:3];
+    [enc setBytes:&w->rows length:sizeof(w->rows) atIndex:4];
+    [enc setBytes:&lanes length:sizeof(lanes) atIndex:5];
+    if (w->type == 16u) [enc setBuffer:e->grid offset:0 atIndex:6];
+    if (rl_iq3_supported(w->type)) [enc setBytes:&w->type length:sizeof(w->type) atIndex:7];
+    [enc setBuffer:x offset:xoff1 atIndex:8]; [enc setBuffer:out offset:ooff1 atIndex:9];
+    const NSUInteger threads = (((NSUInteger)w->rows * lanes) + 31u) & ~(NSUInteger)31u;
+    [enc dispatchThreads:MTLSizeMake(threads, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    g->n_disp++;
+}
+
 static int q4m_gemm(Q4Metal *g, const mweight *w, int k, id<MTLBuffer> x, NSUInteger xoff, id<MTLBuffer> out, NSUInteger ooff, uint32_t ntok) {
     if (!g->gemm || ntok < 32u || w->cols % 8u || (k && !g->p_dq[k]) || (!k && w->off % 16u) || xoff % 16u || ooff % 16u) return 0;
     const NSUInteger floats = (NSUInteger)w->rows * w->cols;
@@ -1059,6 +1253,7 @@ static int q4m_gemm(Q4Metal *g, const mweight *w, int k, id<MTLBuffer> x, NSUInt
 
 static void q4m_mm(Q4Metal *g, const mweight *w, id<MTLBuffer> x, NSUInteger xoff, id<MTLBuffer> out, NSUInteger ooff, uint32_t ntok) {
     if (ntok == 1u) { q4m_rows(g, w, x, xoff, out, ooff); return; }
+    if (ntok == 2u && g->v2) { q4m_rows2(g, w, x, xoff, xoff + (NSUInteger)w->cols * 4u, out, ooff, ooff + (NSUInteger)w->rows * 4u); return; }
     q4m_gemv_mark(g, w, 1, ntok);
     const int k = w->type == 0u ? 0 : w->type == 8u ? 1 : w->type == 12u ? 2 : w->type == 13u ? 3 : w->type == 14u ? 4 : w->type == 16u ? 5 : 6;
     if (q4m_gemm(g, w, k, x, xoff, out, ooff, ntok)) { q4m_gemv_mark(g, w, 0, ntok); return; }
@@ -1099,6 +1294,7 @@ static void q4m_hc_read(Q4Metal *g, const rl_qwen4_info *in, id<MTLBuffer> gamma
     id<MTLComputeCommandEncoder> enc = g->enc;
     [enc setBuffer:g->lo offset:0 atIndex:0]; [enc setBuffer:g->inject offset:0 atIndex:1];
     [enc setBytes:&rank length:4 atIndex:2]; [enc setBytes:&hc length:4 atIndex:3]; [enc setBuffer:g->act offset:0 atIndex:4];
+    [enc setBytes:&di->rows length:4 atIndex:5];
     q4m_1d(g, g->p_hc_lo, (NSUInteger)di->rows * ntok);
     q4m_mm(g, up, g->act, 0, g->gate, 0, ntok);
     enc = g->enc;
@@ -1118,17 +1314,18 @@ static void q4m_hc_write(Q4Metal *g, const rl_qwen4_info *in, id<MTLBuffer> a, i
 
 static void q4m_deltanet(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t, uint32_t ntok) {
     const uint32_t S = in->d_state, nk = in->n_k_heads, nv = in->n_v_heads, key_dim = S * nk, value_dim = S * nv, channels = 2u * key_dim + value_dim;
-    const q4_dn_p p = { S, nk, nv, in->d_conv, in->rms_eps, 1.0f / sqrtf((float)S), ntok };
+    const q4_dn_p p = { S, nk, nv, in->d_conv, in->rms_eps, 1.0f / sqrtf((float)S), ntok, g->v2 ? 1u : 0u };
     q4m_mm(g, &t->qkvz, g->mixed, 0, g->qkvz, 0, ntok);
     q4m_mm(g, &t->ba, g->mixed, 0, g->ba, 0, ntok);
     id<MTLComputeCommandEncoder> enc = g->enc;
     [enc setBuffer:g->qkvz offset:0 atIndex:0]; [enc setBuffer:t->conv offset:0 atIndex:1]; [enc setBuffer:t->conv_state offset:0 atIndex:2];
     [enc setBuffer:g->cs offset:0 atIndex:3]; [enc setBytes:&p length:sizeof(p) atIndex:4];
+    [enc setBuffer:g->v2 ? t->conv_snap : t->conv_state offset:0 atIndex:5];   /* the MTP verify's snapshot (else never written) */
     q4m_1d(g, g->p_dn_conv, channels);   /* each channel steps through the chunk */
     q4m_rms(g, g->cs, 0, g->cs, g->cs, (q4_rms_p){ S, ntok * 2u * nk, S, S, 0u, 1u, in->rms_eps, 2u * nk, channels });   /* q and k per key head */
     [enc setBuffer:g->cs offset:0 atIndex:0]; [enc setBuffer:g->ba offset:0 atIndex:1]; [enc setBuffer:t->dt offset:0 atIndex:2];
     [enc setBuffer:t->a offset:0 atIndex:3]; [enc setBuffer:t->rec_state offset:0 atIndex:4]; [enc setBuffer:g->core offset:0 atIndex:5];
-    [enc setBytes:&p length:sizeof(p) atIndex:6];
+    [enc setBytes:&p length:sizeof(p) atIndex:6]; [enc setBuffer:g->v2 ? t->rec_snap : t->rec_state offset:0 atIndex:7];
     /* each state row steps through the chunk: a SIMD group per row, 4 rows per threadgroup (else one thread per row) */
     if (g->state_sg) {
         [enc setComputePipelineState:g->p_dn_state_sg];
@@ -1217,6 +1414,38 @@ static void q4m_attention(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *
         q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
         return;
     }
+    if (ntok == 2u && g->v2) {
+        /* the MTP verify: each row as its own decode step attends (the engine's decode attention, row r over 0..p0 + r) */
+        for (uint32_t r = 0; r < 2u; ++r) {
+            const uint32_t seq_len = p0 + 1u + r;
+            const NSUInteger qo = (NSUInteger)r * nq * D * 4u;
+            if (seq_len > 256u) {
+                const int grouped = D == 256u && nq % nkv == 0u && nq / nkv <= 8u;
+                const uint32_t blk = grouped ? rl_attn_auto_blk(seq_len) : 256u, nblocks = (seq_len + blk - 1u) / blk;
+                [enc setComputePipelineState:grouped ? g->p_attn_split_g : g->p_attn_split];
+                [enc setBuffer:g->query offset:qo atIndex:0]; [enc setBuffer:t->kcache offset:0 atIndex:1]; [enc setBuffer:t->vcache offset:0 atIndex:2];
+                [enc setBuffer:g->attn_ml offset:0 atIndex:3]; [enc setBuffer:g->attn_acc offset:0 atIndex:4];
+                [enc setBytes:&D length:4 atIndex:5]; [enc setBytes:&nq length:4 atIndex:6]; [enc setBytes:&nkv length:4 atIndex:7]; [enc setBytes:&seq_len length:4 atIndex:8];
+                [enc setBytes:&blk length:4 atIndex:9];
+                [enc dispatchThreadgroups:MTLSizeMake(nblocks, grouped ? nkv : nq, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+                [enc setComputePipelineState:g->p_attn_merge];
+                [enc setBuffer:g->attn_ml offset:0 atIndex:0]; [enc setBuffer:g->attn_acc offset:0 atIndex:1];
+                [enc setBuffer:g->agate offset:qo atIndex:2]; [enc setBuffer:g->gated offset:qo atIndex:3];
+                [enc setBytes:&D length:4 atIndex:4]; [enc setBytes:&seq_len length:4 atIndex:5]; [enc setBytes:&blk length:4 atIndex:6];
+                [enc dispatchThreadgroups:MTLSizeMake(nq, 1, 1) threadsPerThreadgroup:MTLSizeMake(D, 1, 1)];
+                g->n_disp += 2u;
+            } else {
+                [enc setComputePipelineState:g->p_attn_gqa];
+                [enc setBuffer:g->query offset:qo atIndex:0]; [enc setBuffer:t->kcache offset:0 atIndex:1]; [enc setBuffer:t->vcache offset:0 atIndex:2];
+                [enc setBuffer:g->agate offset:qo atIndex:3]; [enc setBuffer:g->gated offset:qo atIndex:4];
+                [enc setBytes:&D length:4 atIndex:5]; [enc setBytes:&nq length:4 atIndex:6]; [enc setBytes:&nkv length:4 atIndex:7]; [enc setBytes:&seq_len length:4 atIndex:8];
+                [enc dispatchThreadgroups:MTLSizeMake(nq, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+                g->n_disp++;
+            }
+        }
+        q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
+        return;
+    }
     if (ntok > 1u && g->attn_fa && (p0 + ntok) / in->kpool <= in->idx_top_k / in->kpool) {
         /* a chunk whose tokens all attend every position 0..own: the Qwen3-Next prefill's tiled attention (dev65's
          * attn_fa_b2, 16 tokens x a query head per threadgroup, key blocks of 32) on the same K/V and gate layout */
@@ -1275,6 +1504,25 @@ static void q4m_ffn_pre(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t,
         q4m_mm(g, &t->sh_down, g->shact, 0, g->sh_out, 0, ntok);
         return;
     }
+    if (ntok == 2u && g->v2) {   /* the MTP verify (only with the fused decode above): its two dispatches over both rows */
+        const NSUInteger E4 = (NSUInteger)t->router.rows * 4u, H4 = (NSUInteger)t->router.cols * 4u, F4 = (NSUInteger)t->sh_gate.rows * 4u;
+        id<MTLComputeCommandEncoder> enc = g->enc;
+        [enc setComputePipelineState:g->p_rows_wide2];
+        [enc setBuffer:t->router.buf offset:t->router.off atIndex:0]; [enc setBytes:&t->router.cols length:4 atIndex:1];
+        [enc setBuffer:g->mixed offset:0 atIndex:2]; [enc setBuffer:g->router_logits offset:0 atIndex:3]; [enc setBytes:&t->router.type length:4 atIndex:4];
+        [enc setBuffer:t->sh_gate_inp.buf offset:t->sh_gate_inp.off atIndex:5]; [enc setBuffer:g->scalar offset:0 atIndex:6];
+        [enc setBytes:&t->router.rows length:4 atIndex:7];
+        [enc setBuffer:g->mixed offset:H4 atIndex:8]; [enc setBuffer:g->router_logits offset:E4 atIndex:9]; [enc setBuffer:g->scalar offset:4 atIndex:10];
+        [enc dispatchThreadgroups:MTLSizeMake(t->router.rows + 1u, 1, 1) threadsPerThreadgroup:MTLSizeMake(q4m_wide_tg(t->router.cols), 1, 1)];
+        [enc setComputePipelineState:g->p_sh_gu2];
+        [enc setBuffer:t->sh_gate.buf offset:t->sh_gate.off atIndex:0]; [enc setBytes:&t->sh_gate.cols length:4 atIndex:1];
+        [enc setBuffer:g->mixed offset:0 atIndex:2]; [enc setBuffer:g->shact offset:0 atIndex:3]; [enc setBytes:&t->sh_gate.type length:4 atIndex:4];
+        [enc setBuffer:t->sh_up.buf offset:t->sh_up.off atIndex:5]; [enc setBuffer:g->mixed offset:H4 atIndex:6]; [enc setBuffer:g->shact offset:F4 atIndex:7];
+        [enc dispatchThreadgroups:MTLSizeMake(t->sh_gate.rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(q4m_wide_tg(t->sh_gate.cols), 1, 1)];
+        g->n_disp += 2u;
+        q4m_mm(g, &t->sh_down, g->shact, 0, g->sh_out, 0, ntok);
+        return;
+    }
     q4m_mm(g, &t->router, g->mixed, 0, g->router_logits, 0, ntok);
     q4m_mm(g, &t->sh_gate, g->mixed, 0, g->shg, 0, ntok);
     q4m_mm(g, &t->sh_up, g->mixed, 0, g->shu, 0, ntok);
@@ -1308,31 +1556,35 @@ static void q4m_ple(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t, uin
 /* GPU-routed decode: layer l's experts chosen on the GPU by the engine's rl_route (the residency table gives their
  * slots; every expert is resident) and run by the expert pool's device-plan kernels, in the open encoder. 2: the
  * residual write is done too (RL_QWEN4_FFN_FUSE), 1: g->routed holds the routed output */
-static int q4m_route_experts(Q4Metal *g, const rl_qwen4_info *in, uint32_t l, char *error, size_t cap) {
+static int q4m_route_experts(Q4Metal *g, const rl_qwen4_info *in, uint32_t l, uint32_t row, char *error, size_t cap) {
     const uint32_t E = in->n_expert, K = in->top_k;
+    /* row 1 of the MTP verify: its own plan, its rows of the router logits, mixed, res, inject, shared and scalar */
+    id<MTLBuffer> ps = row ? g->plan2_slots : g->plan_slots, pw = row ? g->plan2_weights : g->plan_weights;
+    id<MTLBuffer> pi = row ? g->plan2_ids : g->plan_ids, pm = row ? g->plan2_miss : g->plan_miss;
+    const uint64_t ro[4] = { (uint64_t)row * in->hc * in->hidden * 4u, (uint64_t)row * in->hc * 4u, (uint64_t)row * in->hidden * 4u, (uint64_t)row * 4u };
     const float bias = 0.0f;
     const NSUInteger so = (NSUInteger)l * 512u * sizeof(uint64_t), wo = (NSUInteger)l * 512u * sizeof(float);
     id<MTLBuffer> resident = (__bridge id<MTLBuffer>)rl_native_metal_residency_table(g->experts);
     id<MTLComputeCommandEncoder> enc = g->enc;
     [enc setComputePipelineState:g->p_route];
-    [enc setBuffer:g->router_logits offset:0 atIndex:0];
+    [enc setBuffer:g->router_logits offset:(NSUInteger)row * E * 4u atIndex:0];
     [enc setBuffer:resident offset:(NSUInteger)l * E * sizeof(uint64_t) atIndex:1];
-    [enc setBuffer:g->plan_slots offset:so atIndex:2]; [enc setBuffer:g->plan_weights offset:wo atIndex:3];
-    [enc setBuffer:g->plan_ids offset:(NSUInteger)l * 64u * sizeof(uint32_t) atIndex:4]; [enc setBuffer:g->plan_miss offset:(NSUInteger)l * sizeof(uint32_t) atIndex:5];
+    [enc setBuffer:ps offset:so atIndex:2]; [enc setBuffer:pw offset:wo atIndex:3];
+    [enc setBuffer:pi offset:(NSUInteger)l * 64u * sizeof(uint32_t) atIndex:4]; [enc setBuffer:pm offset:(NSUInteger)l * sizeof(uint32_t) atIndex:5];
     [enc setBytes:&E length:4 atIndex:6]; [enc setBytes:&K length:4 atIndex:7]; [enc setBytes:&bias length:4 atIndex:8];
     [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     const q4m_layer *t = &g->layers[l];
     if (g->ffn_fuse) {   /* down + weighted sum + the residual write in one dispatch; -1: shape not supported, the dispatches below */
-        const int r = redmetal_topk_pool_encode_device_hc(rl_native_metal_pool_handle(g->experts), (__bridge void *)enc, (__bridge void *)g->plan_slots, so,
-                                                          (__bridge void *)g->plan_weights, wo, K, t->ex_word, in->hidden, in->ffn_exp, t->ex_gate, t->ex_up,
-                                                          (__bridge void *)g->mixed, 0u, (__bridge void *)g->res, (__bridge void *)g->inject,
-                                                          (__bridge void *)g->sh_out, (__bridge void *)g->scalar, in->hc);
+        const int r = redmetal_topk_pool_encode_device_hc(rl_native_metal_pool_handle(g->experts), (__bridge void *)enc, (__bridge void *)ps, so,
+                                                          (__bridge void *)pw, wo, K, t->ex_word, in->hidden, in->ffn_exp, t->ex_gate, t->ex_up,
+                                                          (__bridge void *)g->mixed, ro[2], (__bridge void *)g->res, (__bridge void *)g->inject,
+                                                          (__bridge void *)g->sh_out, (__bridge void *)g->scalar, in->hc, ro);
         if (r == 0) { snprintf(error, cap, "GPU-routed expert encode failed: %s", redmetal_topk_last_error()); return 0; }
         if (r == 1) { g->n_disp += 2u; return 2; }
     }
-    if (!redmetal_topk_pool_encode_device_into(rl_native_metal_pool_handle(g->experts), (__bridge void *)enc, (__bridge void *)g->plan_slots, so,
-                                               (__bridge void *)g->plan_weights, wo, K, t->ex_word, in->hidden, in->ffn_exp, t->ex_gate, t->ex_up,
-                                               (__bridge void *)g->mixed, 0u, (__bridge void *)g->routed, 0u)) {
+    if (!redmetal_topk_pool_encode_device_into(rl_native_metal_pool_handle(g->experts), (__bridge void *)enc, (__bridge void *)ps, so,
+                                               (__bridge void *)pw, wo, K, t->ex_word, in->hidden, in->ffn_exp, t->ex_gate, t->ex_up,
+                                               (__bridge void *)g->mixed, ro[2], (__bridge void *)g->routed, ro[2])) {
         snprintf(error, cap, "GPU-routed expert encode failed: %s", redmetal_topk_last_error()); return 0;
     }
     g->n_disp += 2u;
@@ -1380,6 +1632,7 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
         mtrace.embed = NULL; mtrace.layers = NULL; mtrace.final_norm = NULL; mtrace.sel_out = NULL;
         traces = &mtrace;
     }
+    if (!mtp) g->reject_ok = 0;   /* a trunk step: the last verify can no longer be taken back */
     if (!tokens || !n) { snprintf(error, cap, "no tokens to feed"); return 0; }
     for (uint32_t i = 0; i < n; ++i) if (tokens[i] >= in->vocab) { snprintf(error, cap, "token %u outside the vocabulary", tokens[i]); return 0; }
     if (p0 >= in->context || n > in->context - p0) { snprintf(error, cap, "context of %u positions is full", in->context); return 0; }
@@ -1390,7 +1643,7 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
     const size_t pairs = (size_t)n * K;
     int want_layers = 0;
     for (uint32_t i = 0; traces && i < n; ++i) want_layers |= traces[i].layers != NULL;
-    const int profiled = (g->profile >= 3 ? !decode : decode) && !mtp;   /* profile 3 and 4: the prefill chunks */
+    const int profiled = (g->profile >= 3 ? !decode : decode) && !mtp;   /* with --mtp the verify passes stand for the steps */   /* profile 3 and 4: the prefill chunks */
     g->prof_on = g->profile && profiled; g->split = (g->profile == 2 || g->profile == 4) && profiled;
     const int route = decode && g->gpu_route;   /* the whole token in one command buffer (a sync more per sparse attention layer) */
     const double t_step = q4m_ms();
@@ -1519,10 +1772,13 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
             q4m_ffn_pre(g, in, t, n);
             if (route) {
                 q4m_split(g, Q4P_EXPERTS, -1);
-                const int routed = q4m_route_experts(g, in, l, error, cap);
-                if (!routed) goto out;
+                int routed = 0;
+                for (uint32_t r = 0; r < n; ++r) {   /* one token, or the two rows of the MTP verify in turn */
+                    routed = q4m_route_experts(g, in, l, r, error, cap);
+                    if (!routed) goto out;
+                }
                 q4m_split(g, Q4P_HC_WRITE, -1);
-                if (routed == 1) q4m_hc_write(g, in, g->routed, g->sh_out, 1u);
+                if (routed == 1) q4m_hc_write(g, in, g->routed, g->sh_out, n);
                 if (want_layers) {
                     q4m_split(g, Q4P_HC_WRITE, -1);
                     if (!q4m_wait(g, q4m_end(g), "layer", error, cap)) goto out;
@@ -1641,8 +1897,9 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
         {   /* the final read of the last token stands in for the output norm */
             if (!g->enc) q4m_open(g, Q4P_HEAD); else q4m_split(g, Q4P_HEAD, -1);
             if (mtp) q4m_hc_read(g, in, g->mtp_head_norm, &g->mtp_head_di, &g->mtp_head_up, g->final, 0u, 1u);
+            else if (g->v2) q4m_hc_read(g, in, g->out_hc_norm, &g->out_hc_di, &g->out_hc_up, g->final, 0u, 2u);   /* both rows' logits */
             else q4m_hc_read(g, in, g->out_hc_norm, &g->out_hc_di, &g->out_hc_up, g->final, (NSUInteger)(n - 1u) * W * 4u, 1u);
-            if (logits) q4m_rows(g, &g->output, g->final, 0, g->logits, 0);
+            if (logits) q4m_mm(g, &g->output, g->final, 0, g->logits, 0, g->v2 ? 2u : 1u);
             q4m_split(g, Q4P_HEAD, -1);
             if (!q4m_wait(g, q4m_end(g), "output head", error, cap)) goto out;
             Q4M_T0();
@@ -1664,7 +1921,7 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
             for (uint32_t i = 0; traces && i < n; ++i)
                 if (traces[i].residual) memcpy(traces[i].residual, (const float *)g->res.contents + (size_t)i * W, (size_t)W * sizeof(float));
             if (traces && traces[n - 1u].final_norm) memcpy(traces[n - 1u].final_norm, g->final.contents, (size_t)H * sizeof(float));
-            if (logits) memcpy(logits, g->logits.contents, (size_t)in->vocab * sizeof(float));
+            if (logits) memcpy(logits, g->logits.contents, (g->v2 ? 2u : 1u) * (size_t)in->vocab * sizeof(float));
             Q4M_CPU(Q4C_LOGITS);
         }
         for (uint32_t i = 0; !mtp && i < n; ++i) {
@@ -1729,4 +1986,57 @@ int rl_qwen4_metal_mtp_step(rl_qwen4 *m, const float *h, uint32_t token, uint32_
     t.residual = h_out;
     const q4m_mtp in = { h, position };
     return q4m_forward(m, &token, 1u, logits, &t, 1, &in, error, cap);
+}
+
+int rl_qwen4_metal_verify2(rl_qwen4 *m, const uint32_t *tokens, float *logits, float *h_out, char *error, size_t cap) {
+    if (!m || !m->metal) { snprintf(error, cap, "the Qwen4 Metal backend is not open"); return 0; }
+    Q4Metal *g = (__bridge Q4Metal *)m->metal;
+    const rl_qwen4_info *in = &m->info;
+    const size_t W = (size_t)in->hc * in->hidden;
+    g->reject_ok = 0;
+    if (!g->verify || g->position + 2u > in->context || (g->position + 2u) / in->kpool > in->idx_top_k / in->kpool) return -1;
+    /* what rl_qwen4_metal_reject_last restores: the history after the first token, and the ring slot the second overwrites */
+    memcpy(g->prev_v2, g->prev, sizeof(g->prev_v2));
+    for (uint32_t s = RL_QWEN4_MAX_NGRAM - 1u; s > 0; --s) g->prev_v2[s] = g->prev_v2[s - 1u];
+    g->prev_v2[0] = (int32_t)tokens[0];
+    if (in->ple_heads) {
+        if (!g->ring_v2) g->ring_v2 = (float *)malloc(W * sizeof(float));
+        if (!g->ring_v2) { snprintf(error, cap, "out of memory"); return 0; }
+        g->ple_pos_v2 = (g->ple_pos + 1u) % g->ple_hist;
+        g->ring_slot_v2 = g->ple_pos_v2;
+        memcpy(g->ring_v2, (const float *)g->ple_ring.contents + (size_t)g->ring_slot_v2 * W, W * sizeof(float));
+    }
+    rl_qwen4_trace tr[2];
+    memset(tr, 0, sizeof(tr));
+    if (h_out) { tr[0].residual = h_out; tr[1].residual = h_out + W; }
+    g->v2 = 1;
+    const int ok = q4m_forward(m, tokens, 2u, logits, h_out ? tr : NULL, 1, NULL, error, cap);
+    g->v2 = 0;
+    g->reject_ok = ok;
+    if (ok) g->stats.verify_passes++;
+    return ok;
+}
+
+int rl_qwen4_metal_reject_last(rl_qwen4 *m, char *error, size_t cap) {
+    Q4Metal *g = m && m->metal ? (__bridge Q4Metal *)m->metal : nil;
+    if (!g || !g->reject_ok) { snprintf(error, cap, "no MTP verify to take back"); return 0; }
+    const rl_qwen4_info *in = &m->info;
+    g->reject_ok = 0;
+    for (uint32_t l = 0; l < in->n_layer; ++l) {   /* the DeltaNet state after the first token: the snapshot becomes the state */
+        q4m_layer *t = &g->layers[l];
+        if (!m->layers[l].recurrent) continue;
+        id<MTLBuffer> c = t->conv_state, r = t->rec_state;
+        t->conv_state = t->conv_snap; t->rec_state = t->rec_snap;
+        t->conv_snap = c; t->rec_snap = r;
+    }
+    memcpy(g->prev, g->prev_v2, sizeof(g->prev));
+    if (in->ple_heads) {
+        const size_t W = (size_t)in->hc * in->hidden;
+        memcpy((float *)g->ple_ring.contents + (size_t)g->ring_slot_v2 * W, g->ring_v2, W * sizeof(float));
+        g->ple_pos = g->ple_pos_v2;
+    }
+    g->position -= 1u;   /* the second token's K/V and indexer key are overwritten by the next step, its block pooled again */
+    g->stats.tokens -= 1u;
+    g->stats.verify_rejects++;
+    return 1;
 }

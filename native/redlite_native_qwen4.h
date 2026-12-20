@@ -126,6 +126,8 @@ typedef struct {
     uint32_t mtp;                          /* 1: rl_qwen4_metal_mtp_step runs (the file has the block, its experts have a
                                             * decoder and, with GPU routing, the cache holds them too) */
     uint64_t mtp_steps;
+    uint32_t verify;                       /* 1: rl_qwen4_metal_verify2 runs (stats.mtp, GPU routing, the fused decode) */
+    uint64_t verify_passes, verify_rejects;
 } rl_qwen4_metal_stats;
 
 int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap);
@@ -147,6 +149,13 @@ void rl_qwen4_metal_get_stats(const rl_qwen4 *m, rl_qwen4_metal_stats *out);
  * trace (or NULL): router_ids ([top_k]). Needs stats.mtp. */
 int rl_qwen4_metal_mtp_step(rl_qwen4 *m, const float *h, uint32_t token, uint32_t position, float *logits, float *h_out,
                             rl_qwen4_trace *trace, char *error, size_t cap);
+/* The MTP verify (dev86, stage C): the two tokens at the next two positions in one pass, every row computed as a decode
+ * step of its own would compute it (bit-identical logits and state). logits: 2 x vocab, h_out (or NULL): the two rows'
+ * residuals (2 x hc x hidden). Leaves the state of two steps; rl_qwen4_metal_reject_last, right after, takes the second
+ * token back (the state of one step). 1 done, 0 error, -1 the pass does not apply here (no stats.verify, the context
+ * full, or the second position past the indexer's top-k): step one token instead. */
+int rl_qwen4_metal_verify2(rl_qwen4 *m, const uint32_t *tokens, float *logits, float *h_out, char *error, size_t cap);
+int rl_qwen4_metal_reject_last(rl_qwen4 *m, char *error, size_t cap);
 
 /* Tensor table of the audited model (types, bytes per expert), for `redlite-qwen4 audit`. */
 void rl_qwen4_print_audit(const rl_qwen4 *m, FILE *out);

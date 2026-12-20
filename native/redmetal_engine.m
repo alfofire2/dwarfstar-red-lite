@@ -959,9 +959,14 @@ const char *rl_kv_defines(void) {
 
 /* the engine's kernel library (also compiled by the model-free kernel self-test, redmetal_engine_selftest.m) */
 id<MTLLibrary> rl_metal_engine_library(id<MTLDevice> dev, NSError **err) {
+    return rl_metal_engine_library_extra(dev, "", err);
+}
+
+/* dev86: the same library with more kernels after the engine's own, which they may call (Qwen4's MTP verify) */
+id<MTLLibrary> rl_metal_engine_library_extra(id<MTLDevice> dev, const char *extra, NSError **err) {
     char *iq3 = rl_iq3_metal_source();   /* dev31: codebooks + rl_iq3_group8 */
     if (!iq3) return nil;
-    NSString *src = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n%s%s\n%@", rl_kv_defines(), iq3, kEngineSource];
+    NSString *src = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n%s%s\n%@%s", rl_kv_defines(), iq3, kEngineSource, extra];
     free(iq3);
     return [dev newLibraryWithSource:src options:nil error:err];
 }

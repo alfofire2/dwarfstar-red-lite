@@ -112,6 +112,7 @@ void enc_1d(id<MTLComputeCommandEncoder> enc, id<MTLComputePipelineState> p, NSU
 uint32_t lanes_for(uint32_t type, uint32_t ncols);
 void enc_rows(rl_metal_engine *m, id<MTLCommandBuffer> cb, const mweight *w, id<MTLBuffer> x, id<MTLBuffer> out);
 id<MTLLibrary> rl_metal_engine_library(id<MTLDevice> dev, NSError **err);
+id<MTLLibrary> rl_metal_engine_library_extra(id<MTLDevice> dev, const char *extra, NSError **err);
 void emit_rows(rl_metal_engine *m, id<MTLComputeCommandEncoder> enc, const mweight *w, id<MTLBuffer> x, id<MTLBuffer> out);
 void emit_rms(rl_metal_engine *m, id<MTLComputeCommandEncoder> enc, id<MTLBuffer> x, const mweight *w, id<MTLBuffer> y, uint32_t n, float eps);
 void enc_rms(rl_metal_engine *m, id<MTLCommandBuffer> cb, id<MTLBuffer> x, const mweight *w, id<MTLBuffer> y, uint32_t n, float eps);

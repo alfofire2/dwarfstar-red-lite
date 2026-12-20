@@ -2022,8 +2022,10 @@ int redmetal_topk_pool_encode_device_hc(
         redmetal_topk_pool_t handle, void *mtl_compute_encoder, void *slot_table_buffer, uint64_t slot_table_offset,
         void *weight_buffer, uint64_t weight_offset, uint32_t top_k, uint32_t ggml_type, uint32_t hidden_size, uint32_t ffn_size,
         uint64_t gate_bytes, uint64_t up_bytes, void *mtl_input_buffer, uint64_t input_offset,
-        void *res_buffer, void *inject_buffer, void *shared_buffer, void *scalar_buffer, uint32_t hc) {
+        void *res_buffer, void *inject_buffer, void *shared_buffer, void *scalar_buffer, uint32_t hc, const uint64_t *row_offset) {
     @autoreleasepool {
+        static const uint64_t zero[4] = {0, 0, 0, 0};
+        const uint64_t *ro = row_offset ? row_offset : zero;
         RMTopKPool *p = topk_obj(handle);
         if (!p || !p->_downHcPipeline || lanes_for_blocks(ffn_size / QK_IQ) != 8u || top_k > 64u || !hc || hc > 32u) return -1;
         if (!encode_device_into_impl(handle, mtl_compute_encoder, slot_table_buffer, slot_table_offset, weight_buffer, weight_offset,
@@ -2041,10 +2043,10 @@ int redmetal_topk_pool_encode_device_hc(
         [enc setBytes:&top_k length:sizeof(top_k) atIndex:7];
         [enc setBytes:&ggml_type length:sizeof(ggml_type) atIndex:8];
         [enc setBuffer:(__bridge id<MTLBuffer>)weight_buffer offset:(NSUInteger)weight_offset atIndex:9];
-        [enc setBuffer:(__bridge id<MTLBuffer>)res_buffer offset:0 atIndex:10];
-        [enc setBuffer:(__bridge id<MTLBuffer>)shared_buffer offset:0 atIndex:11];
-        [enc setBuffer:(__bridge id<MTLBuffer>)scalar_buffer offset:0 atIndex:12];
-        [enc setBuffer:(__bridge id<MTLBuffer>)inject_buffer offset:0 atIndex:13];
+        [enc setBuffer:(__bridge id<MTLBuffer>)res_buffer offset:(NSUInteger)ro[0] atIndex:10];
+        [enc setBuffer:(__bridge id<MTLBuffer>)shared_buffer offset:(NSUInteger)ro[2] atIndex:11];
+        [enc setBuffer:(__bridge id<MTLBuffer>)scalar_buffer offset:(NSUInteger)ro[3] atIndex:12];
+        [enc setBuffer:(__bridge id<MTLBuffer>)inject_buffer offset:(NSUInteger)ro[1] atIndex:13];
         [enc setBytes:&hc length:sizeof(hc) atIndex:14];
         [enc dispatchThreads:MTLSizeMake((NSUInteger)hidden_size * 32u, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
         if (enc.dispatchType == MTLDispatchTypeConcurrent) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
