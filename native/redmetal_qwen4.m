@@ -378,6 +378,8 @@ typedef struct {
     NSMutableDictionary *mps_gemm;
     id<MTLComputePipelineState> p_attn_gqa, p_attn_split, p_attn_split_g, p_attn_merge;   /* the engine's decode attention (dev18, dev26, dev35) */
     int attn_engine;                          /* decode over every position: the engine's kernels (RL_QWEN4_ATTN=0: the naive ones) */
+    id<MTLComputePipelineState> p_attn_fa2;
+    int attn_fa;                              /* prefill chunks over every position: the engine's tiled attn_fa_b2 (RL_QWEN4_ATTN_FA=0: the naive kernels) */
     id<MTLComputePipelineState> p_dn_state_sg;
     int state_sg;                             /* DeltaNet recurrence: a SIMD group per state row (RL_QWEN4_STATE_SG=0: a thread) */
     id<MTLComputePipelineState> p_rows_wide;
@@ -652,7 +654,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                 {&g->p_attn_merge, e->lib, @"attn_gqa_merge"}, {&g->p_route, e->lib, @"rl_route"},
                 {&g->p_rowsb[0], pf_lib, @"rl_rowsb_f32"}, {&g->p_rowsb[1], pf_lib, @"rl_rowsb_q8"}, {&g->p_rowsb[2], pf_lib, @"rl_rowsb_q4k"},
                 {&g->p_rowsb[3], pf_lib, @"rl_rowsb_q5k"}, {&g->p_rowsb[4], pf_lib, @"rl_rowsb_q6k"}, {&g->p_rowsb[5], pf_lib, @"rl_rowsb_iq2xxs"},
-                {&g->p_rowsb[6], pf_lib, @"rl_rowsb_iq3"},
+                {&g->p_rowsb[6], pf_lib, @"rl_rowsb_iq3"}, {&g->p_attn_fa2, pf_lib, @"attn_fa_b2"},
                 {&g->p_dq[1], pf_lib, @"rl_dq_q8"}, {&g->p_dq[2], pf_lib, @"rl_dq_q4k"}, {&g->p_dq[3], pf_lib, @"rl_dq_q5k"},
                 {&g->p_dq[4], pf_lib, @"rl_dq_q6k"}, {&g->p_dq[5], pf_lib, @"rl_dq_iq2xxs"}, {&g->p_dq[6], pf_lib, @"rl_dq_iq3"},
             };
@@ -699,8 +701,9 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                 Q4M_WRAP(s->idx_q, t->idx_q, "indexer.q_proj"); Q4M_WRAP(s->idx_k, t->idx_k, "indexer.k_proj");
                 Q4M_FLOATS(s->q_norm, t->q_norm, D); Q4M_FLOATS(s->k_norm, t->k_norm, D);
                 Q4M_FLOATS(s->idx_q_norm, t->idx_q_norm, in->idx_dim); Q4M_FLOATS(s->idx_k_norm, t->idx_k_norm, in->idx_dim);
-                t->kcache = q4m_buf(g, (size_t)in->context * kvw * sizeof(float));
-                t->vcache = q4m_buf(g, (size_t)in->context * kvw * sizeof(float));
+                /* 32 positions more: attn_fa_b2 reads whole key blocks of 32 (masked) */
+                t->kcache = q4m_buf(g, ((size_t)in->context + 32u) * kvw * sizeof(float));
+                t->vcache = q4m_buf(g, ((size_t)in->context + 32u) * kvw * sizeof(float));
                 t->idx_raw = q4m_buf(g, (size_t)in->context * in->idx_dim * sizeof(float));
                 t->idx_pool = q4m_buf(g, ((size_t)(in->context / in->kpool) + 1u) * in->idx_dim * sizeof(float));
                 if (!t->kcache || !t->vcache || !t->idx_raw || !t->idx_pool) { snprintf(error, cap, "attention cache allocation failed (%u positions)", in->context); goto fail; }
@@ -725,6 +728,9 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
             const char *ae = getenv("RL_QWEN4_ATTN");
             const size_t nblocks = ((size_t)in->context + 31u) / 32u;
             g->attn_engine = (!ae || atoi(ae) != 0) && rl_kv_elem_bytes() == 4u && D <= 256u;
+            const char *fe = getenv("RL_QWEN4_ATTN_FA");
+            g->attn_fa = (!fe || atoi(fe) != 0) && rl_kv_elem_bytes() == 4u && D == 256u && in->n_head % in->n_head_kv == 0u &&
+                         g->p_attn_fa2.maxTotalThreadsPerThreadgroup >= 128u;
             g->attn_ml = q4m_buf(g, (size_t)in->n_head * nblocks * 2u * sizeof(float));
             g->attn_acc = q4m_buf(g, (size_t)in->n_head * nblocks * D * sizeof(float));
             if (!g->attn_ml || !g->attn_acc) { snprintf(error, cap, "attention partial allocation failed"); goto fail; }
@@ -1145,6 +1151,19 @@ static void q4m_attention(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *
             [enc dispatchThreadgroups:MTLSizeMake(nq, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
             g->n_disp++;
         }
+        q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
+        return;
+    }
+    if (ntok > 1u && g->attn_fa && (p0 + ntok) / in->kpool <= in->idx_top_k / in->kpool) {
+        /* a chunk whose tokens all attend every position 0..own: the Qwen3-Next prefill's tiled attention (dev65's
+         * attn_fa_b2, 16 tokens x a query head per threadgroup, key blocks of 32) on the same K/V and gate layout */
+        [enc setComputePipelineState:g->p_attn_fa2];
+        [enc setBuffer:g->query offset:0 atIndex:0]; [enc setBuffer:t->kcache offset:0 atIndex:1]; [enc setBuffer:t->vcache offset:0 atIndex:2];
+        [enc setBuffer:g->agate offset:0 atIndex:3]; [enc setBuffer:g->gated offset:0 atIndex:4];
+        [enc setBytes:&D length:4 atIndex:5]; [enc setBytes:&nq length:4 atIndex:6]; [enc setBytes:&nkv length:4 atIndex:7];
+        [enc setBytes:&p0 length:4 atIndex:8]; [enc setBytes:&ntok length:4 atIndex:9];
+        [enc dispatchThreadgroups:MTLSizeMake(nq, (ntok + 15u) / 16u, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        g->n_disp++;
         q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
         return;
     }
