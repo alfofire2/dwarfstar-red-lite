@@ -2025,10 +2025,10 @@ static void q4m_attention(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *
         q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
         return;
     }
-    /* ponytail: naive kernels over each token's kept positions (a thread per score, one per output value) for a
-     * prefill chunk past the indexer's top-k, and for a decode step there with RL_QWEN4_ATTN_GATHER=0 (1.2 ms per
-     * layer at 2052 kept positions on the M4 Max; the split-K kernels over the cells take 0.15); a batched form of
-     * q4_attn_gsplit_g over the chunk's cell rows if the prefill past 2048 positions shows it in a profile */
+    /* past the indexer's top-k: split-K over the cell rows (q4_attn_gsplit[_g] for a decode step, q4_attn_gsplit_gb
+     * for a prefill chunk); the naive kernels below (a thread per score, one per output value; 1.2 ms per layer for one
+     * token at 2052 kept positions on the M4 Max) for RL_QWEN4_ATTN_GATHER=0 / RL_QWEN4_PREFILL_GATHER=0 and shapes
+     * the split-K kernels do not take */
     if (ntok == 1u) {   /* a decode step past the top-k: as a row of the MTP verify computes it */
         q4m_attn_cells(g, in, t, n_cells, 0u);
         q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
