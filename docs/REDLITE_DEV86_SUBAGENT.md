@@ -613,6 +613,25 @@ decoded 99.8 tok/s on the same suite (section 5, UD-Q4_K_XL), so it stays the de
 runs that should not depend on a third-party engine, and the place where the long-context work (PLAN, stage 6)
 will show.
 
+**After stage 6** (f264630: block choice past 2048 positions on the GPU, split-K attention over the kept positions
+in decode and prefill, MTP drafts past 2048; PLAN, section 9). The same smoke, the same launcher settings, one run
+(2026-12-20 12:14 to 12:16, battery 80 %, 100 W): both tasks passed. `two_bugs` 85.8 s (was 271.7), 11 requests,
+171,636 prompt tokens (148,864 reused), 2,801 written; `explain_kv_pad` 9.8 s (was 16.1), 4 requests, 8,717 prompt
+tokens (5,890 reused), 333 written. The server decoded 71.0 tok/s (was 29.7) and prefilled 510 tok/s (was 264);
+1,678 two-token MTP passes kept the draft in 1,465, with no single steps. `two_bugs` wrote fewer tokens this time
+(2,801 against 4,808), so its wall time is not a like-for-like comparison; the server's rates are.
+
+The whole hard suite once more right after (12:16 to 12:21, battery 80 to 79 %, 100 W): 5 of 6, 286.6 s of task
+time in all, server decode 71.5 tok/s over 11,970 tokens, prefill 665 tok/s, 6,554 MTP passes with 5,436 drafts
+kept. `two_bugs` failed (192.7 s, 8 turns, the last one reasoning without an answer, 11 test failures left); on
+llama.cpp the same task wandered off in 2 of 8 runs (section 5). llama.cpp ran the suite in 286 and 291 s per run,
+12 of 12 over two runs (UD-Q4_K_XL, 99.8 tok/s with drafts).
+
+So the native server is now a reasonable sub-agent backend on this Mac: the same suite in about the same time as
+llama.cpp, at 71 tok/s of decode against llama.cpp's 100, from one run each. llama.cpp stays the default (faster
+decode and prompt, a 262K context where the native server stops at 65536, more runs behind it); the native server is
+the choice when the run should not depend on a third-party engine.
+
 ## Scope boundary
 
 - Every number is from one Apple M4 Max 48 GiB (macOS 27.0.1) through llama.cpp 3a4d304 on Metal, except section 11. Nothing was run
@@ -635,9 +654,10 @@ will show.
 - No caller other than pi and the evaluation's headless Claude Code ran against the server in these notes; Hermes'
   configuration was not changed, and no run over the network with an API key is recorded.
 - Red Lite's native Metal decode of Qwen4 matches its CPU reference on two files over short prompts and on ISTA
-  IQ3_S over 2551 tokens (M4 Max, [REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md), stage 3); it decodes
-  about 69 tok/s on ISTA IQ3_S with every expert resident and no MTP, against llama.cpp's 110.7 with the MTP draft,
-  and nothing in this file runs on it except the two-task smoke of section 11 (one run, ISTA IQ3_S only).
+  IQ3_S over 2551 tokens and, after stage 6, over 4248 (M4 Max, [REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md),
+  stage 3 and section 9); it decodes about 69 tok/s on ISTA IQ3_S with every expert resident and no MTP, against
+  llama.cpp's 110.7 with the MTP draft, and nothing in this file runs on it except section 11 (two smokes and one
+  hard-suite run, one run each, ISTA IQ3_S only).
 - The speed bench repeated on the stronger charger (section 9) is one more median of three per build, on three of
   the five builds.
 - The xhard suite ran twice per file on five builds (section 8). The two runs used different loop rules, so they

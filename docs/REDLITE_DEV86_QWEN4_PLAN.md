@@ -508,7 +508,10 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
 5. MTP: the block on the CPU and on Metal, depth-1 speculation in `generate --metal --mtp` with the greedy ids
    unchanged (section 7; 85.7 against 72.3 tok/s on the speed prompt, ISTA IQ3_S, every expert resident). The
    server (template, reasoning, tool calls, prefix reuse): section 8. Not yet: depth 2, state checkpoints on disk.
-6. Long context: 8-bit or half KV, selection cost at 262K and beyond.
+6. Long context: 8-bit or half KV, selection cost at 262K and beyond. **First part done** (section 9): past 2048
+   positions the block choice runs on the GPU, the decode is one command buffer per token again, the attention over
+   the kept blocks runs on split-K kernels and the MTP verify works there; 67 tok/s at 20K positions, 78 with
+   `--mtp` (M4 Max, ISTA IQ3_S). Half or 8-bit KV and contexts above 65536 are not done.
 7. 24 GiB: bounded cache with 4 to 5 bit experts against the 3-bit file, on the M4 Pro; Red Lite mixes.
 
 Each stage keeps the project's rule: a CPU reference, a parity tool, and a real-model run before "validated".
@@ -837,7 +840,8 @@ key (128 floats) and a quarter of a pooled block key: 4736 bytes; 10 layers plus
 21 GB at 65536 (the difference, 3 GB over 57,344 positions, agrees). A 19,998-token prompt (`redlite-qwen4 generate
 --chat --metal --batch 512 --cache-mib 18432`, three repository documents and a request for a summary, no drafts):
 prompt 277.1 tok/s, decode 32.3 tok/s; per token 31.0 ms wall, 27.1 ms waiting for the GPU in 11 command buffers,
-2.7 ms of block choice on the CPU (`RL_QWEN4_PROFILE=1`). 131072 and 262144 positions were not run (6.4 and 12.7 GiB
+2.7 ms of block choice on the CPU (`RL_QWEN4_PROFILE=1`); after stage 6 (section 9) 66.4 tok/s, 77.7 with drafts,
+prompt 733 tok/s, one command buffer per token. 131072 and 262144 positions were not run (6.4 and 12.7 GiB
 of attention caches by the formula).
 
 ### Scope boundary (server)
@@ -849,10 +853,126 @@ of attention caches by the formula).
   echo backend (also under `make sanitize`), the rewind bit for bit on two fixtures, the launcher's command lines.
 - Checked on a real model, M4 Max 48 GiB only, ISTA IQ3_S: the template ids against llama.cpp on 10 conversations,
   the server checks above with and without MTP, two hard-suite tasks through pi.
-- Not done: UD-Q4_K_XL through the server; anything on 24 GiB; state checkpoints on disk (`--state-dir`); the
-  drafts and a GPU block choice past 2048 positions, which is where agent prompts live: the native decode there is
-  about 30 tok/s against llama.cpp's 100, so `redlite serve --qwen4` stays on llama.cpp by default; contexts above
-  65536.
+- Not done: UD-Q4_K_XL through the server; anything on 24 GiB; state checkpoints on disk (`--state-dir`); contexts
+  above 65536. Past 2048 positions, where agent prompts live, the native decode was about 30 tok/s against
+  llama.cpp's 100; stage 6 (section 9) brought it to 71 over an agent run, so `redlite serve --qwen4` stays on
+  llama.cpp by default.
+
+## 9. Past 2048 positions (stage 6, first part)
+
+Past 2048 positions the attention keeps 512 pooled blocks of 4 positions (the indexer's top-k) plus the unfinished
+block. At 524434e the Metal decode chose them on the CPU: each attention layer ended its command buffer, waited,
+read the indexer scores back and sorted them (`qsort` with `q4_scored_cmp`), so a token took 11 command buffers;
+the attention over the 2052 kept positions ran on the naive kernels (one thread per head for the softmax), and the
+MTP verify fell back to single steps.
+
+**Time split before** (524434e, ISTA IQ3_S with UD-Q4_K_XL's part 2 as the n-gram table, 18432 MiB, `redlite-qwen4
+generate --chat --metal --batch 512 --max-tokens 64`, M4 Max 48 GiB, 2026-12-20 08:58, battery 80 %, 100 W):
+
+| Prompt | Decode | Wall per token | Command buffers | GPU busy | GPU idle between buffers | Block choice (CPU) | n-gram rows (CPU) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 6,402 tokens | 34.9 tok/s | 28.58 ms | 11 | 24.70 ms | 2.88 ms | 0.94 ms | 0.63 ms |
+| 19,998 tokens | 31.9 tok/s | 31.35 ms | 11 | 24.93 ms | 4.75 ms | 2.75 ms | 1.18 ms |
+
+`RL_QWEN4_PROFILE=2` at 20K (a command buffer per stage, ms per token): attention kernels 12.41 (1.48 at a short
+prompt), DeltaNet 2.10 + 1.20, routed experts 3.23, hyper-connection reads 1.40 + 1.14, router and shared expert
+1.00, head 1.02, indexer 0.77 + 0.18; sum 25.57 (6K: attention kernels 12.34). The gathered attention was the
+largest item, the same at 6K and 20K, then the syncs and the CPU sort.
+
+**Changes, one at a time** (each with its switch; alternated runs, three per binary, 128 generated tokens, medians):
+
+1. **The block choice on the GPU** (`q4_blk_select`, `RL_QWEN4_GPU_SELECT=0` turns it off, ae14801's parent
+   8390d65). One threadgroup per token: a radix select (four passes of 8 bits with a threadgroup histogram) over
+   order-preserving keys of the float scores (signed zeros made equal, as the CPU's comparison sees them) finds the
+   512th largest key and how many blocks with that key to keep, the lowest first, which is `q4_scored_cmp`'s order;
+   then threadgroup prefix sums write the kept blocks' positions in ascending block order and the unfinished
+   block's after them. No read-back: the decode is one command buffer per token at any position, and a prefill chunk
+   no longer waits per attention layer either. The same kept set as the reference; the order of the cells differs
+   (ascending instead of by score), which changes only the order of the attention's sums. The MTP verify pass now
+   runs past the top-k (each row's cells as a single step's).
+2. **The attention over the kept cells on split-K kernels** (`q4_attn_gsplit`, `q4_attn_gsplit_g`,
+   `RL_QWEN4_ATTN_GATHER=0`, ae14801): the engine's split-K decode kernels (dev26, dev35) with the position of each
+   row read from the token's cell row, merged by the engine's `attn_gqa_merge` with the output gate.
+3. **A prefill chunk past 2048 positions on the same split-K** (`q4_attn_gsplit_gb`, `q4_attn_gmerge`,
+   `RL_QWEN4_PREFILL_GATHER=0`, f264630): the grouped kernel over a grid of tokens, each with its own cell row and
+   count, the partials in the attention scratch for as many tokens as fit it (227 at a 65536 context, 28 at 8192),
+   then a merge per head and token. Before, a chunk past the top-k ran the naive kernels.
+
+| Binary | 6K decode | 6K `--mtp` | 20K decode | 20K `--mtp` | Set |
+|---|---|---|---|---|---|
+| 524434e (before) | 34.54, 35.44, 35.77: **35.44** | 32.01, 31.98, 31.97: **31.98** | 32.72, 33.57, 33.50: **33.50** | 30.17, 30.21, 30.24: **30.21** | A |
+| 1: GPU block choice | 37.47, 38.56, 39.08: **38.56** | 40.56, 40.95, 40.73: **40.73** | 38.53, 38.63, 38.62: **38.62** | 40.28, 40.27, 40.32: **40.28** | A |
+| 1 (again) | 36.30, 39.27, 39.09: **39.09** | 40.44, 41.00, 41.36: **41.00** | 37.92, 38.76, 38.59: **38.59** | 40.00, 40.29, 40.32: **40.29** | C |
+| 1 + 2: split-K over the cells | 68.34, 66.35, 66.55: **66.55** | 80.69, 77.10, 77.95: **77.95** | 67.57, 66.55, 67.16: **67.16** | 77.57, 77.69, 77.76: **77.69** | C |
+
+Set A: 09:36 to 09:50, battery 77 to 73 %, 100 W; set C: 10:19 to 10:30, battery 80 to 76 %, 100 W (M4 Max 48 GiB,
+ISTA IQ3_S, 18432 MiB). Both kept.
+
+Prompt speed (the same runs, medians): 20K 345 tok/s before, 535 after change 1
+(the prefill chunks lost their per-layer waits too), 589 after change 2; 6K 548, 590, 647. With `--mtp` at 524434e
+every step past 2048 was single (127 of 127) and the MTP block still ran, so it was slower than without; now 68
+two-token passes keep the draft in 59 or 60. Ids: within each binary the plain and `--mtp` runs give the same 128
+ids on both prompts, and changes 1 and 2 give the same ids as each other; against 524434e the text is the same up
+to generated token 62 (6K) and 117 (20K), where the order of the attention's sums (score order before, block order
+now) moves a near-tie.
+
+Change 3 moves the prompt, not the decode (set D, 11:07 to 11:12, battery 76 to 74 %, 100 W, 32 generated tokens,
+alternated, three each; the same 32 ids in all six runs of a prompt):
+
+| Binary | 6K prompt | 20K prompt | 6K decode | 20K decode |
+|---|---|---|---|---|
+| ae14801 (changes 1 + 2) | 428.7 (first run, cold), 620.7, 618.8: **618.8** tok/s | 502.1, 566.8, 529.7: **529.7** | 64.02 | 66.38 |
+| f264630 (+ 3) | 816.2, 833.0, 766.9: **816.2** | 739.5, 733.0, 726.3: **733.0** | 66.74 | 66.39 |
+
+Kept.
+
+**Time split after** (ae14801, 20K, 64 tokens): profile 1, 15.19 ms per token, one command buffer, 14.60 ms of GPU
+time, 65.6 tok/s; profile 2: attention kernels 1.51 ms, indexer kernels 1.19 (with the block choice), DeltaNet
+2.12 + 1.20, routed experts 3.18, hyper-connection reads 1.41 + 1.13, router and shared expert 0.99, head 1.02; sum
+15.02. The context-dependent part (indexer and attention, 2.7 ms) no longer dominates: 20K decodes within 6 % of a
+short prompt (70.9 tok/s, stage 3), so the decode was left there and change 3 went to the prompt.
+
+**Checks on the kept code** (M4 Max 48 GiB, ISTA IQ3_S, UD-Q4_K_XL's part 2 as `--ple`, 18432 MiB):
+
+- `scripts/dev/qwen4_metal_check.sh MODEL --long`, after each change: all nine checks OK; `metal_long_2545` (2551
+  tokens in chunks of 512, block choice from position 2051) argmax mismatches 0, expert set mismatches 0, block set
+  mismatches 0 (2, 2 and 1 near-ties counted as before), worst logit abs 1.240e-04, 1.163e-04, 1.249e-04, worst
+  layer rel 8.42e-04.
+- Past 4096 positions: `redlite-qwen4 metal-parity MODEL --ple TABLE --tokens IDS --batch 512 --max-tokens 48 --context 8192 --cache-mib
+  18432`, IDS the 4200 ids of the first 15,500 bytes of the 20K prompt's text (no special tokens): the prompt in
+  chunks of 512 with every token's layer streams, router sets and kept blocks compared, logits at the 9 chunk ends,
+  then 48 decoded tokens at positions 4200 to 4247 compared in full (logits, argmax, streams, sets). At ae14801: OK,
+  argmax mismatches 0 (the 48 decoded tokens equal), expert set mismatches 0, block set mismatches 0 (30 near-ties
+  and 11 router near-ties counted as before), worst logit abs 8.05e-04 (decoded position 4218), worst layer rel
+  4.25e-04. Again at f264630 (the prefill chunks past 2048 on the new kernels): OK, argmax 0, expert set 0, block
+  set mismatches 0 (32 and 14 near-ties), worst logit abs 5.95e-04 (position 4218), worst layer rel 4.20e-04; the
+  top 5 of the last token equal in both.
+- MTP verify past 2048: `redlite-qwen4 metal-parity MODEL --tokens $(cat tests/fixtures/qwen4_long_ids.txt) --verify`
+  (2545 ids): 1526 two-token passes, 508 taken back, 1 single step, 0 rows or steps not bit-identical (after each
+  change). `generate --metal --mtp` writes the same 128 ids as without it on the 6K and 20K prompts (every run above,
+  and once more at f264630 on the 20K prompt: 63.1 tok/s plain, 79.2 with `--mtp`, prompt 502 and 631 tok/s, battery
+  80 %, 100 W, 12:12; the prompt speed of single runs moves by a third).
+- Model-free (`redlite-qwen4-metal-test`): `q4_blk_select` against `qsort` with `q4_scored_cmp` on 30 token rows of
+  513 to 16385 blocks (spread scores, seven values so most blocks tie, signed zeros), set, cells and tail equal; the
+  gathered attention kernels against a double-precision attention over 100 to 2052 gathered positions (head size 256
+  grouped and 64 per head), worst 6.25e-07 of the largest value; the fixture's verify runs past the top-k with the GPU
+  choice (26 passes, all rows bit-identical) and without (8 single steps). The whole test passes with each switch off.
+
+**Through the server** (f264630, launcher settings: context 65536, 18432 MiB, `--mtp`; one run each, battery 80 to
+79 %, 100 W): the two-task smoke of section 8 passed 2 of 2, `two_bugs` 85.8 s (was 271.7) and `explain_kv_pad`
+9.8 s (was 16.1), server decode 71.0 tok/s (was 29.7), prefill 510 tok/s (was 264), 1,678 two-token passes and no
+single step; the whole hard suite 5 of 6 in 286.6 s (`two_bugs` failed, its last turn reasoning without an answer),
+decode 71.5 tok/s, prefill 665 tok/s; llama.cpp 12 of 12 in two runs of 286 and 291 s at 99.8 tok/s
+(`REDLITE_DEV86_SUBAGENT.md`, section 11). `scripts/dev/qwen4_server_check.py MODEL --ple TABLE --mtp`: `QWEN4 SERVER
+CHECK: YES`.
+
+### Scope boundary (stage 6, first part)
+
+- Implemented and checked on a real model (M4 Max 48 GiB only, ISTA IQ3_S only): the GPU block choice, the split-K
+  attention over the kept cells in decode and prefill, the MTP verify past 2048 positions. UD-Q4_K_XL past 2048 was not run.
+- Not done: half or 8-bit K/V, contexts above 65536 (the server's default), the selection cost at 131K and 262K.
+  The prompt past 2048 positions (733 tok/s at 20K, 816 at 6K) is still below llama.cpp's 880 to 915.
+- Speeds are medians of three alternated runs of one prompt per length; nothing on 24 GiB.
 
 ## Scope boundary
 
@@ -873,9 +993,10 @@ of attention caches by the formula).
   17408 MiB, on the M4 Max only. Its speed (ISTA IQ3_S, one 1546-token prompt, three runs: 109 tok/s prompt,
   62.6 tok/s decode after the attention and GPU-routing changes) is still below llama.cpp's 75 tok/s without drafts
   on UD-Q4_K_XL and far below it on the prompt. The native server (section 8) runs it behind the OpenAI API, at about
-  30 tok/s past 2048 positions.
+  67 tok/s past 2048 positions after stage 6 (78 with drafts; section 9).
 - The parity oracle must run on Metal: llama.cpp's CPU backend quantizes the activations, and its worst layer
   differs by the order of 1e-2 (3.1e-2 on UD-IQ3_XXS, 6.7e-2 on ISTA IQ3_S; `docs/WHAT_DID_NOT_WORK.md`).
-- The selection is checked up to 2200 positions (at most 38 of 550 blocks dropped). Long contexts, where most blocks
-  are dropped, are stage 6.
+- The selection is checked against llama.cpp up to 2200 positions (at most 38 of 550 blocks dropped), and the Metal
+  choice against the CPU reference up to 4248 positions (section 9). Contexts where most blocks are dropped (131K,
+  262K) are not checked.
 - The field-validation workflow step for Qwen4 was written but not run (the M4 Pro runner is offline).

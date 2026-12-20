@@ -125,5 +125,71 @@
       "context_65536": 21
     },
     "tool": "footprint -p PID (phys_footprint), server idle after load"
+  },
+  "agent_smoke_stage6": {
+    "label": "the same two-task smoke after stage 6 (GPU block choice, split-K attention over the kept cells in decode and prefill, MTP past 2048), binary f264630",
+    "tool": "scripts/dev/agent_eval.py --qwen4 --suite hard --tasks two_bugs,explain_kv_pad --thinking low --driver pi",
+    "server": {
+      "started_by": "redlite serve --qwen4 ista-iq3s --native (the launcher borrowed UD-IQ3_XXS part 2 as the n-gram table)",
+      "context": 65536,
+      "cache_mib": 18432,
+      "mtp": true
+    },
+    "runs": 1,
+    "time": "12:14 to 12:16 CET",
+    "power": "battery 80 %, 100 W at start and end",
+    "tasks": [
+      {
+        "id": "two_bugs",
+        "pass": true,
+        "wall_s": 85.8,
+        "requests": 11,
+        "prompt_tokens": 171636,
+        "cached_tokens": 148864,
+        "completion_tokens": 2801
+      },
+      {
+        "id": "explain_kv_pad",
+        "pass": true,
+        "wall_s": 9.8,
+        "requests": 4,
+        "prompt_tokens": 8717,
+        "cached_tokens": 5890,
+        "completion_tokens": 333
+      }
+    ],
+    "server_log": {
+      "requests": 15,
+      "prefill_tokens": 25599,
+      "prefill_s": 50.16,
+      "prefill_tok_s": 510.4,
+      "decode_tokens": 3134,
+      "decode_s": 44.11,
+      "decode_tok_s": 71.0,
+      "mtp_two_token_passes": 1678,
+      "mtp_drafts_kept": 1465,
+      "mtp_single_steps": 0
+    },
+    "before": {
+      "source": "agent_smoke",
+      "two_bugs_wall_s": 271.7,
+      "explain_kv_pad_wall_s": 16.1,
+      "decode_tok_s": 29.7,
+      "prefill_tok_s": 263.9,
+      "mtp_two_token_passes": 120
+    },
+    "note": "one run each; two_bugs wrote 2801 completion tokens against 4808 before, so its wall time is not a like-for-like comparison: the server decode and prefill rates are"
+  },
+  "long_prompt_stage6": {
+    "tool": "redlite-qwen4 generate MODEL --ple TABLE --chat --metal --batch 512 --cache-mib 18432 --max-tokens 128 [--mtp]",
+    "binary": "f264630",
+    "prompt_tokens": 19998,
+    "decode_tok_s_median_of_3": {
+      "plain": 66.39,
+      "mtp": 77.69
+    },
+    "prompt_tok_s_median_of_3": 733.0,
+    "source": "benchmarks/m4max-dev86-qwen4-metal.json, stage6 (sets C and D)",
+    "command_buffers_per_token": 1
   }
 }

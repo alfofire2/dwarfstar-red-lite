@@ -641,4 +641,11 @@ them.
   prompts of 12K to 25K tokens; llama.cpp ran the same suite at 99.8 tok/s with drafts (UD-Q4_K_XL). Past 2048
   positions the native decode chooses the attention blocks on the CPU (2.7 ms of 31 ms per token at 20K) and waits
   on 11 command buffers per token, and the MTP verify pass does not apply there. `redlite serve --qwen4` stays on
-  llama.cpp by default.
+  llama.cpp by default. Stage 6 (PLAN, section 9) brought the same smoke to 71.0 tok/s decode and 510 tok/s
+  prefill, and the hard suite to 5 of 6 in 287 s; llama.cpp's 100 tok/s decode and its prompt speed are still not
+  reached.
+- **Same ids as the previous binary past 2048 positions (dev86, stage 6): a trap, not a regression.** The GPU block
+  choice keeps the reference's set but writes the kept positions in block order, where the CPU choice wrote them in
+  score order. The attention's sums then run in another order, and on the 6K and 20K prompts the greedy text of
+  8390d65 leaves 524434e's at generated token 62 and 117 (M4 Max, ISTA IQ3_S). Both match the CPU reference within
+  the parity bounds (every set equal); compare a change past 2048 with its switch off, not with an older binary.

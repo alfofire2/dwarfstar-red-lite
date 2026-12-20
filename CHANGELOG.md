@@ -3,6 +3,25 @@
 ## Unreleased
 
 **Qwen4-35B-A3B through the launcher (dev86).**
+- **Qwen4 past 2048 positions on the GPU (dev86, stage 6 first part).** The attention's kept blocks past the
+  indexer's top-k are chosen on the GPU (`q4_blk_select`: a radix select that keeps the reference's set, ties to the
+  lower block), so the decode is one command buffer per token at any position and the prefill chunks lose their
+  per-layer waits; the attention over the kept positions runs on the engine's split-K kernels reading positions from
+  the cell rows (`q4_attn_gsplit[_g]`), in decode and, over a grid of tokens, in prefill chunks
+  (`q4_attn_gsplit_gb`); the MTP verify works past 2048. `RL_QWEN4_GPU_SELECT=0`, `RL_QWEN4_ATTN_GATHER=0` and
+  `RL_QWEN4_PREFILL_GATHER=0` restore the old paths.
+  - M4 Max 48 GiB, ISTA IQ3_S, 18432 MiB, medians of three alternated runs: decode at a 20K-token prompt 33.5 to 67.2
+    tok/s, 30.2 to 77.7 with `--mtp`; at 6K 35.4 to 66.6 and 32.0 to 78.0; prompt at 20K 345 to 733 tok/s, at 6K 548
+    to 816.
+  - `qwen4_metal_check.sh --long` all OK (block set mismatches 0); CPU against Metal past 4096 positions with 48
+    decoded tokens (PLAN, section 9); MTP verify over 2545 ids bit-identical; `--mtp` writes the same ids on 6K and 20K.
+    Model-free: the GPU choice against `qsort` on ties and signed zeros, the gathered attention against a
+    double-precision one. Records: `benchmarks/m4max-dev86-qwen4-metal.json` (`stage6`), the server smoke in
+    `benchmarks/m4max-dev86-qwen4-server.json`.
+  - Through `redlite serve --qwen4 --native` and pi (one run each): the two-task smoke at 71.0 tok/s decode and 510
+    prefill (was 29.7 and 264), `two_bugs` in 85.8 s (was 271.7); the hard suite 5 of 6 in 287 s at 71.5 tok/s
+    (`two_bugs` failed once), against llama.cpp's 12 of 12 in two runs of about 290 s at 99.8. llama.cpp stays the
+    default.
 - **`redlite-qwen4-server` and `redlite serve --qwen4 --native`: Qwen4 on Red Lite's own runtime behind the OpenAI
   API** (dev86). The shared server core renders Qwen4's chat template itself (system effort turn, tools, tool calls
   and results, thinking on and off, `reasoning_effort` and `chat_template_kwargs.enable_thinking`), splits the answer

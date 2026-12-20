@@ -1433,5 +1433,395 @@
    }
   },
   "ids": "the 200 generated ids were the same in every run (153e4994...)"
+ },
+ "stage6": {
+  "label": "stage 6, first part: past 2048 positions, the block choice on the GPU (q4_blk_select) and the split-K attention over the kept cells (q4_attn_gsplit[_g]); the same split-K for prefill chunks (q4_attn_gsplit_gb); MTP verify past 2048",
+  "file": "ISTA-IQ3_S with UD-Q4_K_XL part 2 as --ple",
+  "command": "redlite-qwen4 generate MODEL --ple TABLE --chat --metal --batch 512 --cache-mib 18432 --max-tokens 128 [--mtp] --prompt TEXT",
+  "prompts": {
+   "6k": "6402 tokens with the chat template",
+   "20k": "19998 tokens with the chat template (three repository documents and a request for a summary)"
+  },
+  "profile_before_524434e": {
+   "power": "battery 80 %, 100 W, 2026-12-20 08:58",
+   "max_tokens": 64,
+   "prompt_19998": {
+    "profile_1": {
+     "decode_tok_s": 31.85,
+     "wall_ms": 31.345,
+     "command_buffers": 11,
+     "gpu_busy_ms": 24.932,
+     "gpu_span_ms": 29.686,
+     "block_choice_cpu_ms": 2.751,
+     "ngram_rows_ms": 1.184
+    },
+    "profile_2_ms": {
+     "attention_kernels": 12.408,
+     "indexer_kernels": 0.769,
+     "indexer_products": 0.184,
+     "deltanet_products": 2.098,
+     "deltanet_kernels": 1.199,
+     "routed_experts": 3.231,
+     "hc_reads_products": 1.397,
+     "hc_reads_kernels": 1.142,
+     "router_shared": 1.002,
+     "head": 1.015,
+     "sum": 25.569
+    }
+   },
+   "prompt_6402": {
+    "profile_1": {
+     "decode_tok_s": 34.93,
+     "wall_ms": 28.582,
+     "command_buffers": 11,
+     "gpu_busy_ms": 24.7,
+     "gpu_span_ms": 27.584,
+     "block_choice_cpu_ms": 0.938,
+     "ngram_rows_ms": 0.627
+    },
+    "profile_2_ms": {
+     "attention_kernels": 12.339,
+     "indexer_kernels": 0.762
+    }
+   }
+  },
+  "profile_after_ae14801": {
+   "prompt_19998": {
+    "profile_1": {
+     "decode_tok_s": 65.64,
+     "wall_ms": 15.192,
+     "command_buffers": 1,
+     "gpu_busy_ms": 14.603
+    },
+    "profile_2_ms": {
+     "attention_kernels": 1.505,
+     "attention_products": 0.751,
+     "indexer_kernels_with_block_choice": 1.188,
+     "indexer_products": 0.182,
+     "deltanet_products": 2.118,
+     "deltanet_kernels": 1.195,
+     "routed_experts": 3.175,
+     "hc_reads_products": 1.405,
+     "hc_reads_kernels": 1.134,
+     "router_shared": 0.992,
+     "head": 1.024,
+     "sum": 15.023
+    }
+   }
+  },
+  "set_A": {
+   "power": "battery 77 to 73 %, 100 W, 09:36 to 09:50",
+   "runs": "alternated 524434e / GPU block choice, three each, prompt then mode",
+   "before_524434e": {
+    "prompt_6402_plain": {
+     "decode_tok_s": [
+      34.54,
+      35.44,
+      35.77
+     ],
+     "decode_median": 35.44,
+     "prompt_tok_s": [
+      544.06,
+      548.04,
+      549.78
+     ]
+    },
+    "prompt_6402_mtp": {
+     "decode_tok_s": [
+      32.01,
+      31.98,
+      31.97
+     ],
+     "decode_median": 31.98,
+     "prompt_tok_s": [
+      508.91,
+      502.71,
+      507.06
+     ]
+    },
+    "prompt_19998_plain": {
+     "decode_tok_s": [
+      32.72,
+      33.57,
+      33.5
+     ],
+     "decode_median": 33.5,
+     "prompt_tok_s": [
+      284.47,
+      344.96,
+      346.62
+     ]
+    },
+    "prompt_19998_mtp": {
+     "decode_tok_s": [
+      30.17,
+      30.21,
+      30.24
+     ],
+     "decode_median": 30.21,
+     "prompt_tok_s": [
+      322.71,
+      323.13,
+      321.61
+     ]
+    }
+   },
+   "gpu_select_8390d65": {
+    "prompt_6402_plain": {
+     "decode_tok_s": [
+      37.47,
+      38.56,
+      39.08
+     ],
+     "decode_median": 38.56,
+     "prompt_tok_s": [
+      604.85,
+      599.99,
+      621.53
+     ]
+    },
+    "prompt_6402_mtp": {
+     "decode_tok_s": [
+      40.56,
+      40.95,
+      40.73
+     ],
+     "decode_median": 40.73,
+     "prompt_tok_s": [
+      604.16,
+      571.22,
+      589.42
+     ]
+    },
+    "prompt_19998_plain": {
+     "decode_tok_s": [
+      38.53,
+      38.63,
+      38.62
+     ],
+     "decode_median": 38.62,
+     "prompt_tok_s": [
+      495.38,
+      529.12,
+      578.95
+     ]
+    },
+    "prompt_19998_mtp": {
+     "decode_tok_s": [
+      40.28,
+      40.27,
+      40.32
+     ],
+     "decode_median": 40.28,
+     "prompt_tok_s": [
+      475.76,
+      534.58,
+      552.94
+     ]
+    }
+   }
+  },
+  "set_C": {
+   "power": "battery 80 to 76 %, 100 W, 10:19 to 10:30",
+   "runs": "alternated GPU block choice / plus split-K over the cells, three each",
+   "gpu_select_8390d65": {
+    "prompt_6402_plain": {
+     "decode_tok_s": [
+      36.3,
+      39.27,
+      39.09
+     ],
+     "decode_median": 39.09,
+     "prompt_tok_s": [
+      392.74,
+      582.37,
+      649.95
+     ]
+    },
+    "prompt_6402_mtp": {
+     "decode_tok_s": [
+      40.44,
+      41.0,
+      41.36
+     ],
+     "decode_median": 41.0,
+     "prompt_tok_s": [
+      595.94,
+      580.77,
+      613.23
+     ]
+    },
+    "prompt_19998_plain": {
+     "decode_tok_s": [
+      37.92,
+      38.76,
+      38.59
+     ],
+     "decode_median": 38.59,
+     "prompt_tok_s": [
+      423.7,
+      547.53,
+      535.08
+     ]
+    },
+    "prompt_19998_mtp": {
+     "decode_tok_s": [
+      40.0,
+      40.29,
+      40.32
+     ],
+     "decode_median": 40.29,
+     "prompt_tok_s": [
+      523.12,
+      536.42,
+      564.23
+     ]
+    }
+   },
+   "gather_ae14801": {
+    "prompt_6402_plain": {
+     "decode_tok_s": [
+      68.34,
+      66.35,
+      66.55
+     ],
+     "decode_median": 66.55,
+     "prompt_tok_s": [
+      647.15,
+      621.31,
+      664.56
+     ]
+    },
+    "prompt_6402_mtp": {
+     "decode_tok_s": [
+      80.69,
+      77.1,
+      77.95
+     ],
+     "decode_median": 77.95,
+     "prompt_tok_s": [
+      598.74,
+      597.16,
+      587.92
+     ]
+    },
+    "prompt_19998_plain": {
+     "decode_tok_s": [
+      67.57,
+      66.55,
+      67.16
+     ],
+     "decode_median": 67.16,
+     "prompt_tok_s": [
+      588.73,
+      555.86,
+      589.86
+     ]
+    },
+    "prompt_19998_mtp": {
+     "decode_tok_s": [
+      77.57,
+      77.69,
+      77.76
+     ],
+     "decode_median": 77.69,
+     "prompt_tok_s": [
+      513.25,
+      535.91,
+      553.84
+     ]
+    }
+   }
+  },
+  "ids": "plain and --mtp give the same 128 ids within each binary on both prompts; 8390d65 and ae14801 give the same ids; against 524434e the text is equal up to generated token 62 (6K) and 117 (20K): the attention sums in block order instead of score order",
+  "mtp_past_2048": {
+   "524434e": "127 single steps of 127",
+   "after": "68 two-token passes, draft kept in 59 (20K) or 60 (6K)",
+   "verify": "redlite-qwen4 metal-parity MODEL --ple TABLE --tokens tests/fixtures/qwen4_long_ids.txt --verify --cache-mib 18432: 2545 ids, 1526 two-token passes, 508 taken back, 1 single step, 0 rows or steps not bit-identical (8390d65 and ae14801)"
+  },
+  "checks": {
+   "qwen4_metal_check_long": {
+    "8390d65": "all nine OK; metal_long_2545 block near-ties 2, block set mismatches 0, worst logit abs 1.240e-04, worst layer rel 8.42e-04",
+    "ae14801": "all nine OK; metal_long_2545 block near-ties 2, block set mismatches 0, worst logit abs 1.163e-04, worst layer rel 8.42e-04",
+    "f264630": "all nine OK; metal_long_2545 block near-ties 1, block set mismatches 0, worst logit abs 1.249e-04, worst layer rel 8.42e-04; metal_verify 35 passes, 0 not bit-identical; metal_mtp_greedy OK"
+   },
+   "parity_past_4096": {
+    "command": "redlite-qwen4 metal-parity MODEL --ple TABLE --tokens IDS --batch 512 --max-tokens 48 --cache-mib 18432 --context 8192 --threads 12",
+    "ids": "4200 ids: the first 15500 bytes of the 20K prompt text, tokenized without special tokens",
+    "compared": "every prompt token: layer streams, router expert sets, kept block sets; logits at the 9 chunk ends; 48 decoded tokens at positions 4200 to 4247 in full",
+    "ae14801": "OK, argmax mismatches 0, worst logit abs 8.054e-04 (decoded position 4218), worst layer rel 4.25e-04, router near-ties 11, expert set mismatches 0, block near-ties 30, block set mismatches 0 (10:33 to 11:06)",
+    "f264630": "OK, argmax mismatches 0, worst logit abs 5.953e-04 (decoded position 4218), worst layer rel 4.20e-04, router near-ties 14, expert set mismatches 0, block near-ties 32, block set mismatches 0 (11:38 to 12:11)"
+   },
+   "mtp_ids_20k_f264630": {
+    "power": "battery 80 %, 100 W, 12:12 to 12:14",
+    "plain": {
+     "decode_tok_s": 63.06,
+     "prompt_tok_s": 502.13
+    },
+    "mtp": {
+     "decode_tok_s": 79.22,
+     "prompt_tok_s": 631.16,
+     "passes": 68,
+     "kept": 59
+    },
+    "ids": "the same 128 ids, equal to the sets above"
+   },
+   "verify_f264630": "2545 ids, 1526 two-token passes, 508 taken back, 1 single step, 0 rows or steps not bit-identical"
+  },
+  "kept": [
+   "RL_QWEN4_GPU_SELECT (default on)",
+   "RL_QWEN4_ATTN_GATHER (default on)",
+   "RL_QWEN4_PREFILL_GATHER (default on)"
+  ],
+  "set_D": {
+   "power": "battery 76 to 74 %, 100 W, 11:07 to 11:12",
+   "runs": "alternated ae14801 / f264630 (prefill past 2048 on split-K), three each, 32 generated tokens, plain decode",
+   "ae14801": {
+    "prompt_6402_tok_s": [
+     428.73,
+     620.67,
+     618.78
+    ],
+    "prompt_19998_tok_s": [
+     502.1,
+     566.76,
+     529.72
+    ],
+    "decode_6402": [
+     63.73,
+     66.27,
+     64.02
+    ],
+    "decode_19998": [
+     67.16,
+     66.38,
+     66.27
+    ]
+   },
+   "f264630": {
+    "prompt_6402_tok_s": [
+     816.17,
+     832.98,
+     766.92
+    ],
+    "prompt_19998_tok_s": [
+     739.5,
+     733.0,
+     726.32
+    ],
+    "decode_6402": [
+     66.24,
+     66.74,
+     68.64
+    ],
+    "decode_19998": [
+     66.27,
+     69.37,
+     66.39
+    ]
+   },
+   "ids": "the same 32 ids in all six runs of each prompt",
+   "note": "the first 6K run of ae14801 (428.7) was the first run of the set"
+  }
  }
 }
