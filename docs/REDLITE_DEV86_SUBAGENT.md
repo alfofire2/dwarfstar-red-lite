@@ -6,9 +6,10 @@ synthetically tested (fake pi scripts in `tests/test_worker.py`); the retries ha
 (the one xhard run with `--retries 1` stopped no task), and no record shows the tool-call timeout acting in one.
 `redlite delegate` ran the xhard suite twice on five builds (section 8), then four more times on one build with
 other efforts, retries and a self review (section 9), and six more times at effort `low` on four builds (section
-10); the supervised run with Claude Code is not measured. Nothing here was measured on a 24 GiB Mac. None of it uses
-Red Lite's own Metal code: the native Metal decode of Qwen4 (`native/redmetal_qwen4.m`) is checked against its CPU
-reference on real models but serves nothing yet ([REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md), stage 3).
+10); the supervised run with Claude Code is not measured. Nothing here was measured on a 24 GiB Mac. Except for section 11, none of it uses
+Red Lite's own Metal code: the native Qwen4 runtime (`native/redmetal_qwen4.m`) is checked against its CPU reference
+on real models and has its own server, slower than llama.cpp and not the default
+([REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md)).
 
 The aim: the local model as a worker that writes code for the owner's other tools (Claude Code, an agent on another
 machine, the pi coding agent, any OpenAI client), with the best ratio of quality, speed and energy that one Mac can
