@@ -15,8 +15,8 @@ from .model_catalog import VARIANTS, resolve_variant
 from .planner import (QWEN4_DIR, QWEN4_MTP_FILE, native_defaults, native_mtp_max_context, native_plan_context, plan_for,
                       qwen4_context, qwen4_table, resolve_qwen4_model, select_coder_model, select_native_model,
                       select_qwen4_model)
-from .runner import (QWEN4_MODEL_ID, ROOT, engine_status, qwen4_server_cmd, run_bench, run_completion, run_native_chat,
-                     run_native_server, run_qwen4_server, run_server)
+from .runner import (QWEN4_MODEL_ID, ROOT, engine_status, qwen4_native_server_cmd, qwen4_server_cmd, run_bench,
+                     run_completion, run_native_chat, run_native_server, run_qwen4_server, run_server)
 from .telemetry import snapshot
 from .benchmark import run_sweep
 
@@ -568,8 +568,16 @@ def cmd_chat(args) -> int:
         _die("Native Red Lite runtime not built. Run: make native")
 
 
+# dev86: redlite serve --qwen4 --native. Context: the native KV cache is float32, about 51 MiB per 1K positions with the
+# MTP block (docs/REDLITE_DEV86_QWEN4_PLAN.md, native server); the cache holds every expert of ISTA IQ3_S and the MTP
+# block's at 18432 MiB, the value measured on the M4 Max 48 GiB.
+QWEN4_NATIVE_CONTEXT = 65536
+QWEN4_NATIVE_CACHE_MIB = 18432
+
+
 def _serve_qwen4(args) -> int:
-    """dev86: Qwen4-35B-A3B through the llama.cpp of scripts/bootstrap_qwen4.sh (the native engine does not run it yet)."""
+    """dev86: Qwen4-35B-A3B through the llama.cpp of scripts/bootstrap_qwen4.sh, or with --native through
+    redlite-qwen4-server (the native runtime, no third-party engine)."""
     model = Path(args.model).expanduser() if args.model else None
     if model and not model.is_file():   # a name: ista-iq3s, swift-q4, qwen4-swift-q4, a build's folder
         try:
@@ -587,6 +595,20 @@ def _serve_qwen4(args) -> int:
     if ple is None and "-00001-of-00002" in model.name and not model.with_name(model.name.replace("-00001-of-00002", "-00002-of-00002")).is_file():
         _die(f"{model.name} has no second part (the n-gram table) next to it, and no other Qwen4 build in "
              f"{NATIVE_MODELS_DIR / QWEN4_DIR} has one to lend. Download one: redlite download qwen4-table")
+    if getattr(args, "native", False):
+        if args.idle_unload:
+            _die("--idle-unload is a llama-server option; the native Qwen4 server keeps the model loaded")
+        big = hw.ram_bytes / GIB >= 40
+        context = args.context or QWEN4_NATIVE_CONTEXT
+        cache = args.cache_mib or (QWEN4_NATIVE_CACHE_MIB if big else 4096)
+        mtp_on = big and not args.no_mtp
+        print(f"[redlite] native Qwen4 server: model {model.name}, context {context}, expert cache {cache} MiB, MTP "
+              f"{'on' if mtp_on else 'off'}, thinking on (the client sets reasoning_effort: off, low, high, xhigh)")
+        try:
+            return run_qwen4_server(qwen4_native_server_cmd(str(model), args.host, args.port, context, str(ple) if ple else None,
+                                                            cache, mtp_on, args.batch, args.extra), args.dry_run)
+        except FileNotFoundError:
+            _die("redlite-qwen4-server not built. Run: make native (or bash scripts/build_qwen4_server.sh)")
     mtp = NATIVE_MODELS_DIR / QWEN4_DIR / QWEN4_MTP_FILE
     mtp = str(mtp) if mtp.is_file() and not args.no_mtp else None
     if mtp and "UD-Q6_K_XL" in model.name and context > 131072 and hw.ram_bytes / GIB < 60:
@@ -848,7 +870,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--native", action="store_true",
                    help="Serve with the native Red Lite runtime (redlite-server) instead of llama-server")
     s.add_argument("--qwen4", action="store_true",
-                   help="Serve Qwen4-35B-A3B (models folder qwen4/) through llama.cpp with thinking, MTP and a long context")
+                   help="Serve Qwen4-35B-A3B (models folder qwen4/) through llama.cpp with thinking, MTP and a long context; "
+                        "with --native through the native runtime (redlite-qwen4-server, no llama.cpp)")
     s.add_argument("--idle-unload", type=_idle_seconds, default=None, metavar="SECONDS",
                    help="--qwen4: unload the model after SECONDS without a request (llama-server --sleep-idle-seconds); "
                         "the next request loads it again")

@@ -130,6 +130,47 @@ class Qwen4Tests(unittest.TestCase):
                 cli.main(["serve", "--qwen4", "--idle-unload", bad, "--dry-run"])
             self.assertIn("--idle-unload", err.getvalue())
 
+    def test_native_server_command(self):
+        """dev86: redlite serve --qwen4 --native runs redlite-qwen4-server, not llama-server."""
+        with mock.patch.object(runner, "_first_existing", return_value=Path("/x/redlite-qwen4-server")):
+            cmd = runner.qwen4_native_server_cmd("m.gguf", "127.0.0.1", 8080, 65536, "t.gguf", 18432, True, 256, ["--foo"])
+            plain = runner.qwen4_native_server_cmd("m.gguf", "127.0.0.1", 8080, 4096, mtp=False)
+        self.assertEqual(cmd[:2], ["/x/redlite-qwen4-server", "m.gguf"])
+        text = " ".join(cmd)
+        for part in ("--host 127.0.0.1", "--port 8080", "--context 65536", "--cache-mib 18432", "--ple t.gguf", "--batch 256", "--mtp"):
+            self.assertIn(part, text)
+        self.assertEqual(cmd[-1], "--foo")
+        self.assertNotIn("--mtp", plain)
+        self.assertNotIn("--ple", plain)
+        self.assertNotIn("--batch", plain)
+
+    def test_native_flag_reaches_the_dry_run_command_line(self):
+        def dry_run(ram_gib, *extra):
+            with tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(cli, "NATIVE_MODELS_DIR", Path(d)), \
+                    mock.patch.object(cli, "detect", return_value=mock.Mock(is_apple_silicon=True, ram_bytes=ram_gib * GIB)), \
+                    mock.patch.object(runner, "_first_existing", side_effect=lambda paths: paths[0]), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                model = Path(d) / "m.gguf"
+                model.write_bytes(b"x")
+                self.assertEqual(cli.main(["serve", "--qwen4", "--native", str(model), "--dry-run", *extra]), 0)
+            return out.getvalue()
+        text = dry_run(48)
+        self.assertIn("redlite-qwen4-server", text)
+        self.assertNotIn("llama-server", text)
+        self.assertIn("--context 65536", text)
+        self.assertIn("--cache-mib 18432", text)
+        self.assertIn("--mtp", text)
+        small = dry_run(24)
+        self.assertIn("--cache-mib 4096", small)
+        self.assertNotIn("--mtp", small)
+        text = dry_run(48, "--context", "16384", "--cache-mib", "8192", "--no-mtp", "--port", "9000")
+        for part in ("--context 16384", "--cache-mib 8192", "--port 9000"):
+            self.assertIn(part, text)
+        self.assertNotIn("--mtp", text)
+        with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
+            dry_run(48, "--idle-unload", "30")
+
     def test_pi_provider_maps_only_the_efforts_the_template_knows(self):
         p = pi_provider_qwen4(8080, 262144)
         m = p["models"][0]

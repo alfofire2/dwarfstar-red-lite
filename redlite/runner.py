@@ -249,6 +249,23 @@ def qwen4_server_cmd(model: str, host: str, port: int, context: int, mtp: str | 
     return cmd + (extra or [])
 
 
+def qwen4_native_server_cmd(model: str, host: str, port: int, context: int, ple: str | None = None,
+                            cache_mib: int = 18432, mtp: bool = True, batch: int | None = None,
+                            extra: list[str] | None = None) -> list[str]:
+    """dev86: redlite-qwen4-server, the native Qwen4 runtime behind the OpenAI server core (no llama.cpp). Sampling
+    defaults are the llama-server command's (Qwen's thinking-mode values); --mtp is the file's own MTP block, which
+    the server drops with a note when the cache cannot hold every expert."""
+    exe = _first_existing([REDMETAL_BIN / "redlite-qwen4-server"])
+    cmd = [str(exe), model, "--host", host, "--port", str(port), "--context", str(context), "--cache-mib", str(cache_mib)]
+    if ple:
+        cmd += ["--ple", ple]
+    if batch:
+        cmd += ["--batch", str(batch)]
+    if mtp:
+        cmd += ["--mtp"]
+    return cmd + (extra or [])
+
+
 def run_qwen4_server(cmd: list[str], dry_run: bool = False) -> int:
     print("[redlite]", " ".join(_quote(x) for x in cmd))
     return 0 if dry_run else call_native_foreground(cmd)
