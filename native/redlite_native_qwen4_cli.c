@@ -843,8 +843,8 @@ int main(int argc, char **argv) {
     const char *cmd = argv[1], *path = argv[2];
     if (strcmp(cmd, "tokenize") == 0 || strcmp(cmd, "generate") == 0) return text_command(argc, argv);
     char err[512] = "";
-    uint32_t tokens[4096];
-    const uint32_t n_tokens = parse_tokens(arg_value(argc, argv, "--tokens", ""), tokens, 4096u);
+    static uint32_t tokens[65536];   /* dev86 stage 6: parity runs past 4096 positions */
+    const uint32_t n_tokens = parse_tokens(arg_value(argc, argv, "--tokens", ""), tokens, 65536u);
     const uint32_t max_new = (uint32_t)strtoul(arg_value(argc, argv, "--max-tokens", "0"), NULL, 10);
     uint32_t context = (uint32_t)strtoul(arg_value(argc, argv, "--context", "0"), NULL, 10);
     if (!context) context = n_tokens + max_new > 64u ? n_tokens + max_new : 64u;

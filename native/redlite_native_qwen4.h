@@ -128,6 +128,7 @@ typedef struct {
     uint64_t mtp_steps;
     uint32_t verify;                       /* 1: rl_qwen4_metal_verify2 runs (stats.mtp, GPU routing, the fused decode) */
     uint64_t verify_passes, verify_rejects;
+    uint32_t gpu_select;                   /* 1: past the indexer's top-k the kept blocks are chosen on the GPU (stage 6) */
 } rl_qwen4_metal_stats;
 
 int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap);
@@ -136,6 +137,10 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
  * routed experts (sliced per expert, a Metal decoder for each layer's types). copy_bytes (or NULL): the float32 copies
  * open would make. 0 with the error open would give. */
 int rl_qwen4_metal_check(const rl_qwen4 *m, uint64_t *copy_bytes, char *error, size_t cap);
+/* Model-free (stage 6): the GPU block choice (q4_blk_select) against the reference's order (qsort with q4_scored_cmp)
+ * on synthetic scores, ties and signed zeros among them, for several block counts. 1 when every kept set and cell row
+ * equals the reference's; *rows (or NULL) gets the number of token rows compared. */
+int rl_qwen4_metal_select_selftest(uint32_t *rows, char *error, size_t cap);
 void rl_qwen4_metal_close(rl_qwen4 *m);
 void rl_qwen4_metal_reset(rl_qwen4 *m);
 int rl_qwen4_metal_step(rl_qwen4 *m, uint32_t token, float *logits, rl_qwen4_trace *trace, char *error, size_t cap);
@@ -157,7 +162,7 @@ int rl_qwen4_metal_mtp_fill(rl_qwen4 *m, const float *h, const uint32_t *tokens,
  * step of its own would compute it (bit-identical logits and state). logits: 2 x vocab, h_out (or NULL): the two rows'
  * residuals (2 x hc x hidden). Leaves the state of two steps; rl_qwen4_metal_reject_last, right after, takes the second
  * token back (the state of one step). 1 done, 0 error, -1 the pass does not apply here (no stats.verify, the context
- * full, or the second position past the indexer's top-k): step one token instead. */
+ * full, or, without stats.gpu_select, the second position past the indexer's top-k): step one token instead. */
 int rl_qwen4_metal_verify2(rl_qwen4 *m, const uint32_t *tokens, float *logits, float *h_out, char *error, size_t cap);
 int rl_qwen4_metal_reject_last(rl_qwen4 *m, char *error, size_t cap);
 

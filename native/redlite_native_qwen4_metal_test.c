@@ -326,16 +326,18 @@ out:
  * tokens go through rl_qwen4_metal_verify2 two at a time, the second either the true next token (kept) or a wrong one
  * (taken back with rl_qwen4_metal_reject_last). Fails unless every row of every pass, and every step after a take-back,
  * is bit-identical to the reference, and both kept and taken-back passes happened. Past the indexer's top-k the pass
- * does not apply (-1) and a single step stands in. GPU-routed decode only (the pass needs it).
+ * runs with the GPU's block choice (stage 6: passes there are required), else it does not apply (-1) and a single
+ * step stands in. GPU-routed decode only (the pass needs it).
  */
 static int verify_check(const char *path, const rl_qwen4_fixture *fx, uint32_t cache_mib) {
     static float ref[STEPS][VOCAB], ref_h[STEPS][W], lg[2 * VOCAB], hh[2 * W], res[W];
     char err[512] = "";
     rl_qwen4 *m = NULL;
-    uint32_t passes = 0, rejects = 0, singles = 0;
+    uint32_t passes = 0, rejects = 0, singles = 0, sparse_passes = 0;
     int rc = 1;
     CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
     CHECK(rl_qwen4_open(path, NULL, STEPS, 4, &m, err, sizeof(err)), "open: %s", err);
+    const uint32_t n_top = rl_qwen4_get_info(m)->idx_top_k / fx->kpool;
     if (!rl_qwen4_metal_open(m, cache_mib, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: Metal open: %s\n", err); rl_qwen4_close(m); return 1; }
     rl_qwen4_metal_stats st;
     rl_qwen4_metal_get_stats(m, &st);
@@ -365,6 +367,7 @@ static int verify_check(const char *path, const rl_qwen4_fixture *fx, uint32_t c
         }
         if (memcmp(lg, ref[i], sizeof(ref[i])) != 0 || memcmp(hh, ref_h[i], sizeof(ref_h[i])) != 0) VFAIL("row 0 at %u differs from a step (logits %.3e, residual %.3e)", i, rel_diff(lg, ref[i], VOCAB, NULL), rel_diff(hh, ref_h[i], W, NULL));
         passes++;
+        sparse_passes += (i + 2u) / fx->kpool > n_top;
         if (toks[1] == test_token(i + 1u)) {
             if (memcmp(lg + VOCAB, ref[i + 1u], sizeof(ref[i])) != 0 || memcmp(hh + W, ref_h[i + 1u], sizeof(ref_h[i])) != 0) VFAIL("row 1 at %u differs from a step (logits %.3e, residual %.3e)", i + 1u, rel_diff(lg + VOCAB, ref[i + 1u], VOCAB, NULL), rel_diff(hh + W, ref_h[i + 1u], W, NULL));
             i += 2u;
@@ -374,10 +377,12 @@ static int verify_check(const char *path, const rl_qwen4_fixture *fx, uint32_t c
         }
     }
     rl_qwen4_metal_get_stats(m, &st);
-    if (passes < 4u || rejects < 2u || singles < 2u || st.verify_passes != passes || st.verify_rejects != rejects) VFAIL("%u passes, %u taken back, %u single steps", passes, rejects, singles);
+    if (passes < 4u || rejects < 2u || (st.gpu_select ? sparse_passes < 4u || singles > 1u : singles < 2u) || st.verify_passes != passes || st.verify_rejects != rejects)
+        VFAIL("%u passes (%u past the indexer's top-k), %u taken back, %u single steps (GPU block choice %u)", passes, sparse_passes, rejects, singles, st.gpu_select);
 #undef VFAIL
-    printf("redlite-qwen4 Metal MTP verify test (expert cache %u MiB, experts of width %u): OK (%d positions: %u two-token passes, %u of them taken back,\n"
-           "  %u single steps past the indexer's top-k; every row and every later step bit-identical to steps of one token)\n", cache_mib, fx->ffn, STEPS, passes, rejects, singles);
+    printf("redlite-qwen4 Metal MTP verify test (expert cache %u MiB, experts of width %u, block choice on the %s): OK (%d positions: %u two-token passes,\n"
+           "  %u of them past the indexer's top-k, %u taken back, %u single steps; every row and every later step bit-identical to steps of one token)\n",
+           cache_mib, fx->ffn, st.gpu_select ? "GPU" : "CPU", STEPS, passes, sparse_passes, rejects, singles);
     rc = 0;
 out:
     rl_qwen4_metal_close(m);
@@ -435,6 +440,12 @@ int main(int argc, char **argv) {
         CHECK(rl_qwen4_fixture_write(argv[2], "qwen4exp", &fixture, 0u), "cannot write %s", argv[2]);
         printf("wrote %s (vocabulary %d)\n", argv[2], VOCAB);
         return 0;
+    }
+    {
+        uint32_t rows = 0;
+        CHECK(rl_qwen4_metal_select_selftest(&rows, err, sizeof(err)), "GPU block choice: %s", err);
+        printf("redlite-qwen4 Metal block choice test: OK (%u token rows of 513 to 16385 blocks, spread scores, seven values and signed zeros:\n"
+               "  the kept blocks and cell rows of q4_blk_select equal the reference's order, ties to the lower block)\n", rows);
     }
     CHECK(rl_qwen4_fixture_temp_path(path, sizeof(path)), "cannot create a private temporary directory");
     CHECK(rl_qwen4_fixture_write(path, "qwen4exp", &fixture, 0u), "cannot write %s", path);
