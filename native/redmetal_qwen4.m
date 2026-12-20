@@ -335,8 +335,8 @@ typedef struct { uint32_t H, hc, K, pos, dil, hist, ntok; float eps; } q4_ple_p;
 
 /* RL_QWEN4_PROFILE (decode steps only, report on close): 1 times the CPU side and sums the GPU time of the command
  * buffers; 2 also commits and waits at every stage boundary and around every matrix product (the method of
- * RL_ENGINE_PROFILE in redmetal_engine.m), so each stage's GPU time is its own but the step is slower; 3 is 2 on the
- * prefill chunks instead of the decode steps (per chunk). */
+ * RL_ENGINE_PROFILE in redmetal_engine.m), so each stage's GPU time is its own but the step is slower; 3 and 4 are 1 and 2
+ * on the prefill chunks instead of the decode steps (per chunk). */
 enum { Q4P_PLE, Q4P_HC_READ, Q4P_DN, Q4P_IDX, Q4P_ATTN, Q4P_HC_WRITE, Q4P_FFN, Q4P_EXPERTS, Q4P_HEAD, Q4P_STAGES };
 static const char *kQ4StageNames[Q4P_STAGES] = {"n-gram embedding", "hyper-connection reads", "Gated DeltaNet", "indexer",
                                                 "attention", "hyper-connection writes", "router + shared expert", "routed experts", "output head"};
@@ -373,6 +373,7 @@ typedef struct {
         p_idx_score, p_attn_prep, p_attn_score, p_attn_soft, p_attn_out, p_sh_act, p_ple_gate, p_ple_conv, p_ple_ring;
     id<MTLComputePipelineState> p_rowsb[7];   /* stage 4: the prefill's batched row kernels, in the order q4m_mm picks them */
     id<MTLComputePipelineState> p_dq[7];      /* the prefill's whole-matrix dequantizers rl_dq_*, same order (none for F32) */
+    int par_router;                           /* prefill: the CPU router of a chunk's tokens on GCD threads (RL_QWEN4_PAR_ROUTER=0: one thread) */
     int gemm;                                 /* prefill chunks of 32 tokens or more: dequantize + MPS GEMM (RL_QWEN4_GEMM=0: rl_rowsb_*) */
     id<MTLBuffer> wdq;                        /* the float32 matrix of the GEMM (grown to the largest one) */
     NSMutableDictionary *mps_gemm;
@@ -553,15 +554,16 @@ static void q4m_profile_report(Q4Metal *g) {
     const q4m_prof *p = &g->prof;
     if (!g->profile || !p->steps) return;
     const double n = (double)p->steps;
+    const int pre = g->profile >= 3, lvl = pre ? g->profile - 2 : g->profile;
     double cpu = 0.0;
-    fprintf(stderr, "--- Qwen4 Metal %s profile (RL_QWEN4_PROFILE=%d), %llu %s, per %s ---\n", g->profile == 3 ? "prefill" : "decode", g->profile,
-            (unsigned long long)p->steps, g->profile == 3 ? "chunks" : "steps", g->profile == 3 ? "chunk" : "token");
+    fprintf(stderr, "--- Qwen4 Metal %s profile (RL_QWEN4_PROFILE=%d), %llu %s, per %s ---\n", pre ? "prefill" : "decode", g->profile,
+            (unsigned long long)p->steps, pre ? "chunks" : "steps", pre ? "chunk" : "token");
     fprintf(stderr, "  wall %.3f ms; %.1f command buffers, %.1f waits\n", p->wall_ms / n, p->cbs / n, p->waits / n);
-    if (g->profile == 1) fprintf(stderr, "  GPU busy %.3f ms (sum of the command buffers' GPU times), first start to last end %.3f ms\n", p->gpu_ms / n, p->gpu_span_ms / n);
+    if (lvl == 1) fprintf(stderr, "  GPU busy %.3f ms (sum of the command buffers' GPU times), first start to last end %.3f ms\n", p->gpu_ms / n, p->gpu_span_ms / n);
     fprintf(stderr, "  CPU side:\n");
     for (int c = 0; c < Q4C_N; ++c) { fprintf(stderr, "    %-32s %.3f ms\n", kQ4CpuNames[c], p->cpu_ms[c] / n); cpu += p->cpu_ms[c]; }
     fprintf(stderr, "    %-32s %.3f ms\n", "the rest (encoding, bookkeeping)", (p->wall_ms - cpu) / n);
-    if (g->profile < 2) return;
+    if (lvl < 2) return;
     double total = 0.0;
     fprintf(stderr, "  GPU per stage (own command buffers; one with a 1-thread dispatch takes %.4f ms):\n    %-26s %10s %8s %10s %8s\n", p->floor_ms, "stage", "products", "buffers", "kernels", "buffers");
     for (int s = 0; s < Q4P_STAGES; ++s) {
@@ -736,6 +738,8 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
             if (!g->attn_ml || !g->attn_acc) { snprintf(error, cap, "attention partial allocation failed"); goto fail; }
             const char *se = getenv("RL_QWEN4_STATE_SG");
             g->state_sg = (!se || atoi(se) != 0) && S % 32u == 0u && S <= 128u;
+            const char *pr = getenv("RL_QWEN4_PAR_ROUTER");
+            g->par_router = !pr || atoi(pr) != 0;
             const char *ge = getenv("RL_QWEN4_GEMM");
             g->gemm = !ge || atoi(ge) != 0;
             g->mps_gemm = [NSMutableDictionary dictionary];
@@ -812,7 +816,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
             const char *pe = getenv("RL_QWEN4_PROFILE");
             g->profile = pe ? atoi(pe) : 0;
             g->step_cbs = [NSMutableArray array];
-            for (int i = 0; g->profile >= 2 && i < 20; ++i) {   /* the floor of a command buffer's GPU time: one 1-thread dispatch */
+            for (int i = 0; (g->profile == 2 || g->profile == 4) && i < 20; ++i) {   /* the floor of a command buffer's GPU time: one 1-thread dispatch */
                 id<MTLCommandBuffer> cb = [e->queue commandBuffer];
                 id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
                 [enc setBuffer:g->shg offset:0 atIndex:0]; [enc setBuffer:g->shu offset:0 atIndex:1]; [enc setBuffer:g->shact offset:0 atIndex:2];
@@ -1278,14 +1282,14 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
     const size_t pairs = (size_t)n * K;
     int want_layers = 0;
     for (uint32_t i = 0; traces && i < n; ++i) want_layers |= traces[i].layers != NULL;
-    const int profiled = g->profile == 3 ? !decode : decode;   /* profile 3: the prefill chunks */
-    g->prof_on = g->profile && profiled; g->split = g->profile >= 2 && profiled;
+    const int profiled = g->profile >= 3 ? !decode : decode;   /* profile 3 and 4: the prefill chunks */
+    g->prof_on = g->profile && profiled; g->split = (g->profile == 2 || g->profile == 4) && profiled;
     const int route = decode && g->gpu_route;   /* the whole token in one command buffer (a sync more per sparse attention layer) */
     const double t_step = q4m_ms();
     double t0 = t_step;
 #define Q4M_CPU(cat) do { if (g->prof_on) { const double t1_ = q4m_ms(); g->prof.cpu_ms[cat] += t1_ - t0; t0 = t1_; } } while (0)
 #define Q4M_T0() do { if (g->prof_on) t0 = q4m_ms(); } while (0)
-    float *probs = (float *)malloc((size_t)E * sizeof(float)), *wts = (float *)malloc(pairs * sizeof(float));
+    float *probs = (float *)malloc((size_t)n * E * sizeof(float)), *wts = (float *)malloc(pairs * sizeof(float));
     uint32_t *ids = (uint32_t *)malloc(pairs * sizeof(uint32_t));
     q4_scored *scored = sparse ? (q4_scored *)malloc((size_t)nf1 * sizeof(q4_scored)) : NULL;
     rl_native_topk_plan *plan = (rl_native_topk_plan *)calloc(1, sizeof(*plan));
@@ -1402,16 +1406,24 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
                 if (!rl_native_metal_release_topk(g->experts, plan, NULL, error, cap)) goto out;
                 Q4M_CPU(Q4C_RELEASE);
             }
-            /* router on the CPU, with the reference's own choice, per token */
-            for (uint32_t i = 0; i < n; ++i) {
-                uint32_t *ii = ids + (size_t)i * K;
-                float *wi = wts + (size_t)i * K;
-                double wsum = 0.0;
-                memcpy(probs, (const float *)g->router_logits.contents + (size_t)i * E, (size_t)E * sizeof(float));
-                q4_route(probs, E, K, ii);
-                for (uint32_t r = 0; r < K; ++r) wsum += probs[ii[r]];
-                for (uint32_t r = 0; r < K; ++r) wi[r] = (float)((double)probs[ii[r]] / wsum);
-                if (traces && traces[i].router_ids) memcpy(traces[i].router_ids + (size_t)l * K, ii, (size_t)K * sizeof(uint32_t));
+            /* router on the CPU, with the reference's own choice, per token (a chunk's tokens in groups of 16 on GCD threads) */
+            {
+                const float *lg = (const float *)g->router_logits.contents;
+                void (^route)(size_t) = ^(size_t grp) {
+                    for (uint32_t i = (uint32_t)grp * 16u; i < n && i < (uint32_t)grp * 16u + 16u; ++i) {
+                        uint32_t *ii = ids + (size_t)i * K;
+                        float *wi = wts + (size_t)i * K, *pi = probs + (size_t)i * E;
+                        double wsum = 0.0;
+                        memcpy(pi, lg + (size_t)i * E, (size_t)E * sizeof(float));
+                        q4_route(pi, E, K, ii);
+                        for (uint32_t r = 0; r < K; ++r) wsum += pi[ii[r]];
+                        for (uint32_t r = 0; r < K; ++r) wi[r] = (float)((double)pi[ii[r]] / wsum);
+                        if (traces && traces[i].router_ids) memcpy(traces[i].router_ids + (size_t)l * K, ii, (size_t)K * sizeof(uint32_t));
+                    }
+                };
+                const size_t groups = ((size_t)n + 15u) / 16u;
+                if (g->par_router && groups > 1u) dispatch_apply(groups, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), route);
+                else for (size_t grp = 0; grp < groups; ++grp) route(grp);
             }
             Q4M_CPU(Q4C_ROUTER);
             if (decode) {
@@ -1463,7 +1475,7 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
                     if (!rl_native_metal_encode_topk_batched(g->experts, plan, (__bridge void *)cb, g0, g1 - g0, K, pair_token, pair_weight, expert_start, tok_pair,
                                                              (__bridge void *)g->mixed, 0u, (__bridge void *)g->routed, 0u, error, cap)) goto out;
                     Q4M_CPU(Q4C_ENC_EXPERTS);
-                    if (g->split) {   /* profile 3: the expert group alone */
+                    if (g->split) {   /* profile 4: the expert group alone */
                         [cb commit];
                         [cb waitUntilCompleted];
                         g->prof.stage_ms[Q4P_EXPERTS][0] += (cb.GPUEndTime - cb.GPUStartTime) * 1000.0; g->prof.stage_n[Q4P_EXPERTS][0]++;
