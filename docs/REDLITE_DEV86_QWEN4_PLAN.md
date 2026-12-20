@@ -411,6 +411,10 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
      `qwen4_metal_check.sh` on UD-Q4_K_XL with 4096 MiB (CPU router): the four runs OK (worst layer 1.28e-05, logits
      1.640e-04, every mismatch count 0), chat answer identical; the same with 22528 MiB (GPU-routed, so the fused
      expert tail on Q4_K / Q5_K / Q6_K experts): the same four results, decode 1.26e-06, chat answer identical.
+     `scripts/dev/local_ci.sh` printed `LOCAL CI: PASS` on d5114d7 (the docs commit on top of f343f67). Since
+     f343f67 adds a kernel to `redmetal_topk.m`, which Qwen3-Next links, `scripts/dev/quick_parity.sh` ran on the
+     reference IQ2_XXS file at d5114d7: engine parity, GPU-routed parity, logits against llama.cpp and the greedy
+     ids all PASS. Not run: the full `regress_m4.sh`.
    - Still planned: `rl_engine` learns the second architecture, so the server, the sampler, `redlite-generate` and
      the state checkpoints stay the ones Red Lite has; its CPU backend for Qwen4 is `redlite_native_qwen4.c`.
    - The dense GEMV kernels already read F32, Q8_0, Q4_K, Q5_K, Q6_K, IQ2_XXS and the IQ3 family with IQ4_XS. The

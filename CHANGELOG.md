@@ -176,7 +176,9 @@
     the short check on UD-Q4_K_XL with 4096 MiB and with 22528 MiB (GPU-routed), all OK, chat answer identical.
 - **Qwen3-Next regression on this branch** (M4 Max 48 GiB, 2026-12-19, at e96fad1): `scripts/regress_m4.sh` on the
   reference IQ2_XXS file, pass=60 fail=0 skip=0. The Qwen4 Metal decode changes that came after it touch only
-  `native/redmetal_qwen4.m`, which no Qwen3-Next binary links.
+  `native/redmetal_qwen4.m`, which no Qwen3-Next binary links, except f343f67, which adds a kernel and an entry point
+  to `redmetal_topk.m` (existing paths unchanged): `scripts/dev/quick_parity.sh` on the reference IQ2_XXS file at
+  d5114d7 passed its four checks (engine parity, GPU-routed parity, logits against llama.cpp, greedy identical).
 
 ## 0.9.8 — 2026-10-21
 
