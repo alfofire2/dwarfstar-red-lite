@@ -250,10 +250,8 @@ static NSString * const kQwen4Source = @
 /* ---- decode matrix products of Q8_0 (type 8) and F32 (type 0) rows: a threadgroup per row, each thread 8 values per
  *      step (a quarter of a Q8_0 block), float4 activation loads; the long rows of few-row matrices get up to 8 SIMD groups.
  *      Q8_0 rows shorter than 1024 keep the engine's kernel (4 rows of 256 per SIMD group were faster than this) ---- */
-"kernel void q4_rows_wide(device const uchar *w [[buffer(0)]], constant uint &ncols [[buffer(1)]], device const float *x [[buffer(2)]], device float *out [[buffer(3)]],\n"
-"    constant uint &type [[buffer(4)]], uint row [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]], uint ntg [[threads_per_threadgroup]],\n"
-"    ushort lane [[thread_index_in_simdgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {\n"
-"    threadgroup float part[8];\n"
+/* one thread's part of row `row`: 8 values per step (rows of Q8_0 or F32, ncols a multiple of 8) */
+"static inline float q4_wide_part(device const uchar *w, uint row, uint ncols, device const float *x, uint type, uint tid, uint ntg) {\n"
 "    const uint chunks = ncols / 8u; float acc = 0.0f;\n"
 "    if (type == 8u) {\n"
 "        device const uchar *rp = w + ulong(row) * (ncols / 32u) * 34u;\n"
@@ -268,11 +266,37 @@ static NSString * const kQwen4Source = @
 "        device const float4 *rp = (device const float4 *)(w + ulong(row) * ncols * 4u);\n"
 "        for (uint c = tid; c < chunks; c += ntg) acc += dot(rp[2u * c], *(device const float4 *)(x + c * 8u)) + dot(rp[2u * c + 1u], *(device const float4 *)(x + c * 8u + 4u));\n"
 "    }\n"
+"    return acc;\n"
+"}\n"
+/* the threadgroup's sum of the parts (every thread gets it) */
+"static inline float q4_wide_sum(float acc, threadgroup float *part, uint tid, uint ntg, ushort lane, ushort sg) {\n"
 "    acc = simd_sum(acc);\n"
-"    if (ntg == 32u) { if (lane == 0) out[row] = acc; return; }\n"
+"    if (ntg == 32u) return acc;\n"
 "    if (lane == 0) part[sg] = acc;\n"
 "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
-"    if (tid == 0) { float t = 0.0f; for (uint s = 0; s < ntg / 32u; ++s) t += part[s]; out[row] = t; }\n"
+"    float t = 0.0f; for (uint s = 0; s < ntg / 32u; ++s) t += part[s];\n"
+"    return t;\n"
+"}\n"
+/* rows [0, nmain) of w into out; with nmain < the grid, the row after them is row 0 of w2 into out2[0] (the router and the
+ * shared expert's scalar gate in one dispatch) */
+"kernel void q4_rows_wide(device const uchar *w [[buffer(0)]], constant uint &ncols [[buffer(1)]], device const float *x [[buffer(2)]], device float *out [[buffer(3)]],\n"
+"    constant uint &type [[buffer(4)]], device const uchar *w2 [[buffer(5)]], device float *out2 [[buffer(6)]], constant uint &nmain [[buffer(7)]],\n"
+"    uint row [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]], uint ntg [[threads_per_threadgroup]],\n"
+"    ushort lane [[thread_index_in_simdgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {\n"
+"    threadgroup float part[8];\n"
+"    const bool extra = row >= nmain;\n"
+"    const float r = q4_wide_sum(q4_wide_part(extra ? w2 : w, extra ? 0u : row, ncols, x, type, tid, ntg), part, tid, ntg, lane, sg);\n"
+"    if (tid == 0) { if (extra) out2[0] = r; else out[row] = r; }\n"
+"}\n"
+/* the shared expert's gate and up rows of one threadgroup and the SiLU product: act[row] = silu(gate . x) * (up . x) */
+"kernel void q4_sh_gu(device const uchar *wg [[buffer(0)]], constant uint &ncols [[buffer(1)]], device const float *x [[buffer(2)]], device float *act [[buffer(3)]],\n"
+"    constant uint &type [[buffer(4)]], device const uchar *wu [[buffer(5)]],\n"
+"    uint row [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]], uint ntg [[threads_per_threadgroup]],\n"
+"    ushort lane [[thread_index_in_simdgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {\n"
+"    threadgroup float pg[8]; threadgroup float pu[8];\n"
+"    const float g = q4_wide_sum(q4_wide_part(wg, row, ncols, x, type, tid, ntg), pg, tid, ntg, lane, sg);\n"
+"    const float u = q4_wide_sum(q4_wide_part(wu, row, ncols, x, type, tid, ntg), pu, tid, ntg, lane, sg);\n"
+"    if (tid == 0) act[row] = q4_silu(g) * u;\n"
 "}\n"
 /* ---- shared expert ---- */
 "kernel void q4_sh_act(device const float *g [[buffer(0)]], device const float *u [[buffer(1)]], device float *act [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
@@ -383,7 +407,9 @@ typedef struct {
     int attn_fa;                              /* prefill chunks over every position: the engine's tiled attn_fa_b2 (RL_QWEN4_ATTN_FA=0: the naive kernels) */
     id<MTLComputePipelineState> p_dn_state_sg;
     int state_sg;                             /* DeltaNet recurrence: a SIMD group per state row (RL_QWEN4_STATE_SG=0: a thread) */
-    id<MTLComputePipelineState> p_rows_wide;
+    id<MTLComputePipelineState> p_rows_wide, p_sh_gu;
+    int ffn_fuse;                             /* decode FFN in fewer dispatches: router + scalar gate, shared gate + up + SiLU,
+                                               * expert down + sum + residual write (RL_QWEN4_FFN_FUSE=0: one per product) */
     int rows_wide;                            /* decode Q8_0 / F32 products: q4_rows_wide (RL_QWEN4_ROWS_WIDE=0: the engine's row kernels) */
     id<MTLBuffer> agate, attn_ml, attn_acc;
     id<MTLComputePipelineState> p_route;      /* the engine's rl_route (dev21): router top-k on the GPU from the residency table */
@@ -651,7 +677,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                 {&g->p_dn_conv, lib, @"q4_dn_conv"}, {&g->p_dn_state, lib, @"q4_dn_state"}, {&g->p_dn_state_sg, lib, @"q4_dn_state_sg"}, {&g->p_dn_tail, lib, @"q4_dn_tail"},
                 {&g->p_idx_pool, lib, @"q4_idx_pool"}, {&g->p_idx_qprep, lib, @"q4_idx_qprep"}, {&g->p_idx_score, lib, @"q4_idx_score"},
                 {&g->p_attn_prep, lib, @"q4_attn_prep"}, {&g->p_attn_score, lib, @"q4_attn_score"}, {&g->p_attn_soft, lib, @"q4_attn_soft"},
-                {&g->p_attn_out, lib, @"q4_attn_out"}, {&g->p_sh_act, lib, @"q4_sh_act"}, {&g->p_rows_wide, lib, @"q4_rows_wide"}, {&g->p_ple_gate, lib, @"q4_ple_gate"}, {&g->p_ple_conv, lib, @"q4_ple_conv"},
+                {&g->p_attn_out, lib, @"q4_attn_out"}, {&g->p_sh_act, lib, @"q4_sh_act"}, {&g->p_rows_wide, lib, @"q4_rows_wide"}, {&g->p_sh_gu, lib, @"q4_sh_gu"}, {&g->p_ple_gate, lib, @"q4_ple_gate"}, {&g->p_ple_conv, lib, @"q4_ple_conv"},
                 {&g->p_ple_ring, lib, @"q4_ple_ring"}, {&g->p_attn_gqa, e->lib, @"attn_gqa"}, {&g->p_attn_split, e->lib, @"attn_gqa_split"}, {&g->p_attn_split_g, e->lib, @"attn_gqa_split_g"},
                 {&g->p_attn_merge, e->lib, @"attn_gqa_merge"}, {&g->p_route, e->lib, @"rl_route"},
                 {&g->p_rowsb[0], pf_lib, @"rl_rowsb_f32"}, {&g->p_rowsb[1], pf_lib, @"rl_rowsb_q8"}, {&g->p_rowsb[2], pf_lib, @"rl_rowsb_q4k"},
@@ -745,6 +771,8 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
             g->mps_gemm = [NSMutableDictionary dictionary];
             const char *we = getenv("RL_QWEN4_ROWS_WIDE");
             g->rows_wide = (!we || atoi(we) != 0) && g->p_rows_wide.maxTotalThreadsPerThreadgroup >= 256u;
+            const char *fu = getenv("RL_QWEN4_FFN_FUSE");
+            g->ffn_fuse = (!fu || atoi(fu) != 0) && g->rows_wide && g->p_sh_gu.maxTotalThreadsPerThreadgroup >= 256u;
         }
         /* routed experts: the expert cache of the Qwen3-Next engine, on this file's expert map */
         if (!rl_native_build_expert_map(m->gguf.path, in->n_expert, &g->map, error, cap)) goto fail;
@@ -900,12 +928,18 @@ static void q4m_gemv_mark(Q4Metal *g, const mweight *w, int before, uint32_t nto
     }
 }
 
+/* the threads of a q4_rows_wide row (at least two steps each) */
+static NSUInteger q4m_wide_tg(uint32_t cols) {
+    NSUInteger tg = 32u;
+    while (tg < 256u && tg * 2u <= cols / 8u) tg <<= 1;
+    return tg;
+}
+
 /* out[r] = W[r] . x for every row: the engine's decode row kernels (emit_rows of redmetal_engine.m, with offsets) */
 static void q4m_rows(Q4Metal *g, const mweight *w, id<MTLBuffer> x, NSUInteger xoff, id<MTLBuffer> out, NSUInteger ooff) {
     rl_metal_engine *e = g->eng;
     if (g->rows_wide && ((w->type == 8u && w->cols >= 1024u) || (w->type == 0u && w->cols % 8u == 0u))) {
-        NSUInteger tg = 32u;   /* at least two steps per thread */
-        while (tg < 256u && tg * 2u <= w->cols / 8u) tg <<= 1;
+        const NSUInteger tg = q4m_wide_tg(w->cols);
         q4m_gemv_mark(g, w, 1, 1u);
         id<MTLComputeCommandEncoder> enc = g->enc;
         [enc setComputePipelineState:g->p_rows_wide];
@@ -914,6 +948,7 @@ static void q4m_rows(Q4Metal *g, const mweight *w, id<MTLBuffer> x, NSUInteger x
         [enc setBuffer:x offset:xoff atIndex:2];
         [enc setBuffer:out offset:ooff atIndex:3];
         [enc setBytes:&w->type length:sizeof(w->type) atIndex:4];
+        [enc setBuffer:w->buf offset:w->off atIndex:5]; [enc setBuffer:out offset:ooff atIndex:6]; [enc setBytes:&w->rows length:4 atIndex:7];
         [enc dispatchThreadgroups:MTLSizeMake(w->rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
         g->n_disp++;
         q4m_gemv_mark(g, w, 0, 1u);
@@ -1189,6 +1224,33 @@ static void q4m_attention(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *
 
 /* router logits and the shared expert of the FFN input g->mixed */
 static void q4m_ffn_pre(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t, uint32_t ntok) {
+    if (ntok == 1u && g->ffn_fuse && t->router.type == 0u && t->sh_gate_inp.type == 0u && t->sh_gate_inp.rows == 1u &&
+        t->router.cols == t->sh_gate_inp.cols && t->router.cols % 8u == 0u && t->sh_gate.type == t->sh_up.type &&
+        (t->sh_gate.type == 8u || t->sh_gate.type == 0u) && t->sh_gate.cols == t->sh_up.cols && t->sh_gate.rows == t->sh_up.rows &&
+        t->sh_gate.cols % (t->sh_gate.type == 8u ? 32u : 8u) == 0u) {
+        /* decode: the router and the scalar gate in one q4_rows_wide dispatch, the shared gate, up and SiLU in one q4_sh_gu */
+        id<MTLComputeCommandEncoder> enc = g->enc;
+        q4m_gemv_mark(g, &t->router, 1, 1u);
+        [enc setComputePipelineState:g->p_rows_wide];
+        [enc setBuffer:t->router.buf offset:t->router.off atIndex:0]; [enc setBytes:&t->router.cols length:4 atIndex:1];
+        [enc setBuffer:g->mixed offset:0 atIndex:2]; [enc setBuffer:g->router_logits offset:0 atIndex:3]; [enc setBytes:&t->router.type length:4 atIndex:4];
+        [enc setBuffer:t->sh_gate_inp.buf offset:t->sh_gate_inp.off atIndex:5]; [enc setBuffer:g->scalar offset:0 atIndex:6];
+        [enc setBytes:&t->router.rows length:4 atIndex:7];
+        [enc dispatchThreadgroups:MTLSizeMake(t->router.rows + 1u, 1, 1) threadsPerThreadgroup:MTLSizeMake(q4m_wide_tg(t->router.cols), 1, 1)];
+        g->n_disp++;
+        q4m_gemv_mark(g, &t->router, 0, 1u);
+        q4m_gemv_mark(g, &t->sh_gate, 1, 1u);
+        enc = g->enc;
+        [enc setComputePipelineState:g->p_sh_gu];
+        [enc setBuffer:t->sh_gate.buf offset:t->sh_gate.off atIndex:0]; [enc setBytes:&t->sh_gate.cols length:4 atIndex:1];
+        [enc setBuffer:g->mixed offset:0 atIndex:2]; [enc setBuffer:g->shact offset:0 atIndex:3]; [enc setBytes:&t->sh_gate.type length:4 atIndex:4];
+        [enc setBuffer:t->sh_up.buf offset:t->sh_up.off atIndex:5];
+        [enc dispatchThreadgroups:MTLSizeMake(t->sh_gate.rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(q4m_wide_tg(t->sh_gate.cols), 1, 1)];
+        g->n_disp++;
+        q4m_gemv_mark(g, &t->sh_gate, 0, 1u);
+        q4m_mm(g, &t->sh_down, g->shact, 0, g->sh_out, 0, ntok);
+        return;
+    }
     q4m_mm(g, &t->router, g->mixed, 0, g->router_logits, 0, ntok);
     q4m_mm(g, &t->sh_gate, g->mixed, 0, g->shg, 0, ntok);
     q4m_mm(g, &t->sh_up, g->mixed, 0, g->shu, 0, ntok);
@@ -1220,7 +1282,8 @@ static void q4m_ple(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t, uin
 }
 
 /* GPU-routed decode: layer l's experts chosen on the GPU by the engine's rl_route (the residency table gives their
- * slots; every expert is resident) and run by the expert pool's device-plan kernels, in the open encoder */
+ * slots; every expert is resident) and run by the expert pool's device-plan kernels, in the open encoder. 2: the
+ * residual write is done too (RL_QWEN4_FFN_FUSE), 1: g->routed holds the routed output */
 static int q4m_route_experts(Q4Metal *g, const rl_qwen4_info *in, uint32_t l, char *error, size_t cap) {
     const uint32_t E = in->n_expert, K = in->top_k;
     const float bias = 0.0f;
@@ -1235,6 +1298,14 @@ static int q4m_route_experts(Q4Metal *g, const rl_qwen4_info *in, uint32_t l, ch
     [enc setBytes:&E length:4 atIndex:6]; [enc setBytes:&K length:4 atIndex:7]; [enc setBytes:&bias length:4 atIndex:8];
     [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     const q4m_layer *t = &g->layers[l];
+    if (g->ffn_fuse) {   /* down + weighted sum + the residual write in one dispatch; -1: shape not supported, the dispatches below */
+        const int r = redmetal_topk_pool_encode_device_hc(rl_native_metal_pool_handle(g->experts), (__bridge void *)enc, (__bridge void *)g->plan_slots, so,
+                                                          (__bridge void *)g->plan_weights, wo, K, t->ex_word, in->hidden, in->ffn_exp, t->ex_gate, t->ex_up,
+                                                          (__bridge void *)g->mixed, 0u, (__bridge void *)g->res, (__bridge void *)g->inject,
+                                                          (__bridge void *)g->sh_out, (__bridge void *)g->scalar, in->hc);
+        if (r == 0) { snprintf(error, cap, "GPU-routed expert encode failed: %s", redmetal_topk_last_error()); return 0; }
+        if (r == 1) { g->n_disp += 2u; return 2; }
+    }
     if (!redmetal_topk_pool_encode_device_into(rl_native_metal_pool_handle(g->experts), (__bridge void *)enc, (__bridge void *)g->plan_slots, so,
                                                (__bridge void *)g->plan_weights, wo, K, t->ex_word, in->hidden, in->ffn_exp, t->ex_gate, t->ex_up,
                                                (__bridge void *)g->mixed, 0u, (__bridge void *)g->routed, 0u)) {
@@ -1388,9 +1459,10 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
             q4m_ffn_pre(g, in, t, n);
             if (route) {
                 q4m_split(g, Q4P_EXPERTS, -1);
-                if (!q4m_route_experts(g, in, l, error, cap)) goto out;
+                const int routed = q4m_route_experts(g, in, l, error, cap);
+                if (!routed) goto out;
                 q4m_split(g, Q4P_HC_WRITE, -1);
-                q4m_hc_write(g, in, g->routed, g->sh_out, 1u);
+                if (routed == 1) q4m_hc_write(g, in, g->routed, g->sh_out, 1u);
                 if (want_layers) {
                     q4m_split(g, Q4P_HC_WRITE, -1);
                     if (!q4m_wait(g, q4m_end(g), "layer", error, cap)) goto out;

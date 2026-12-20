@@ -163,6 +163,13 @@ int redmetal_topk_pool_encode_device_tail(
         void *weight_buffer, uint64_t weight_offset, uint32_t top_k, uint32_t ggml_type, uint32_t hidden_size, uint32_t ffn_size,
         uint64_t gate_bytes, uint64_t up_bytes, void *mtl_input_buffer, uint64_t input_offset,
         void *resid_buffer, void *shared_buffer, void *scalar_buffer, void *x_buffer, void *layer_out_buffer, uint64_t layer_out_offset);
+/* dev86: gate/up, then down + weighted sum + Qwen4's hyper-connection write in one dispatch: res[s * hidden + r] +=
+ * 2 sigmoid(inject[s]) (routed[r] + shared[r] sigmoid(scalar[0])) for s < hc. -1: shape not supported (nothing encoded). */
+int redmetal_topk_pool_encode_device_hc(
+        redmetal_topk_pool_t handle, void *mtl_compute_encoder, void *slot_table_buffer, uint64_t slot_table_offset,
+        void *weight_buffer, uint64_t weight_offset, uint32_t top_k, uint32_t ggml_type, uint32_t hidden_size, uint32_t ffn_size,
+        uint64_t gate_bytes, uint64_t up_bytes, void *mtl_input_buffer, uint64_t input_offset,
+        void *res_buffer, void *inject_buffer, void *shared_buffer, void *scalar_buffer, uint32_t hc);
 int redmetal_topk_pool_encode_device_into(
     redmetal_topk_pool_t pool,
     void *mtl_compute_encoder,
