@@ -115,7 +115,22 @@ int main(void) {
         CHECK(write_fixture(path, "qwen4exp", (size_t)full * (size_t)i / 16u), "rewrite");
         CHECK(!rl_qwen4_open(path, NULL, STEPS, 1, &m, err, sizeof(err)), "a file cut at %d/16 must be refused", i);
     }
+    {   /* the layer-count limit: a full trunk plus the MTP block (its block one past the trunk's) opens and steps, one
+         * trunk layer more is refused (the sanitizer build catches a write past the layer table) */
+        rl_qwen4_fixture big = fixture;
+        big.n_layer = RL_QWEN4_MAX_LAYERS;
+        CHECK(rl_qwen4_fixture_write(path, "qwen4exp", &big, 0u), "rewrite");
+        CHECK(rl_qwen4_open(path, NULL, 4u, 1, &m, err, sizeof(err)), "open with %u trunk layers and MTP: %s", big.n_layer, err);
+        CHECK(rl_qwen4_get_info(m)->n_layer == RL_QWEN4_MAX_LAYERS && rl_qwen4_get_info(m)->has_mtp == 1u, "limit layout");
+        memset(h_prev, 0, sizeof(h_prev));
+        CHECK(rl_qwen4_cpu_step(m, 3u, logits, NULL, err, sizeof(err)) &&
+              rl_qwen4_cpu_mtp_step(m, h_prev, 3u, 0u, mtp_logits, NULL, NULL, err, sizeof(err)), "step at the limit: %s", err);
+        rl_qwen4_close(m);
+        big.n_layer = RL_QWEN4_MAX_LAYERS + 1u;
+        CHECK(rl_qwen4_fixture_write(path, "qwen4exp", &big, 0u), "rewrite");
+        CHECK(!rl_qwen4_open(path, NULL, 4u, 1, &m, err, sizeof(err)), "%u trunk layers must be refused", big.n_layer);
+    }
     rl_qwen4_fixture_temp_remove(path);
-    printf("redlite-qwen4 offline test: OK (synthetic qwen4exp GGUF: reader, %d steps twice, selection counts, MTP block, rejections)\n", STEPS);
+    printf("redlite-qwen4 offline test: OK (synthetic qwen4exp GGUF: reader, %d steps twice, selection counts, MTP block, rejections, layer-count limit with MTP)\n", STEPS);
     return 0;
 }

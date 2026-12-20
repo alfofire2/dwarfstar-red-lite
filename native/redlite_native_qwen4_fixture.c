@@ -185,7 +185,7 @@ int rl_qwen4_fixture_write(const char *path, const char *arch, const rl_qwen4_fi
     const uint32_t T_DENSE = q ? 8u : 0u, T_BF16 = q ? 30u : 0u, T_EMB = q ? 20u : 0u;
     const uint64_t H = f->hidden, W = (uint64_t)f->hc * H;
     const uint32_t n_block = f->n_layer + 1u;
-    if (n_block > 64u || f->ple_layer >= f->n_layer || !f->attn_every) return 0;
+    if (n_block > 128u || f->ple_layer >= f->n_layer || !f->attn_every) return 0;
     char key[96];
 #define K(name) (snprintf(key, sizeof(key), "%s.%s", arch, name), key)
     kv_str("general.architecture", arch);
@@ -209,7 +209,7 @@ int rl_qwen4_fixture_write(const char *path, const char *arch, const rl_qwen4_fi
     { const uint64_t r = f->ple_rows, v[4] = {0, r, 2u * r, 3u * r}; kv_arr(K("ple.head_offsets"), 10u, v, 4u); }
     { const uint64_t r = f->ple_rows, v[4] = {r, r, r, r}; kv_arr(K("ple.head_vocab_sizes"), 10u, v, 4u); }
     {
-        uint64_t rec[64], ratio[64];
+        uint64_t rec[128], ratio[128];
         for (uint32_t l = 0; l < n_block; ++l) {
             const int attn = l < f->n_layer ? (l + 1u) % f->attn_every == 0u : f->mtp != 0;
             rec[l] = attn ? 0u : 1u; ratio[l] = attn ? f->kpool : 0u;

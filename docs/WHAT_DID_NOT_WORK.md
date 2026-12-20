@@ -465,6 +465,11 @@ them.
   not run), not the trunk's 1.29 MiB.
   10240 trunk experts then need about 16.9 GiB: 17408 MiB gave 10315 slots and no eviction.
 
+- **The Qwen4 MTP block one past the layer table (dev86, found in review): an out-of-bounds write from a file.** Stage
+  A stored the MTP block at `layers[n_layer]` of a `layers[RL_QWEN4_MAX_LAYERS]` table, and the open check let 64
+  trunk layers plus the block through; the table now has `RL_QWEN4_MAX_LAYERS + 1` entries, and the offline test's
+  64-layer fixture with an MTP block (UBSan: index 64 out of bounds before the fix) opens and steps under `make sanitize`.
+
 ## Not reached, blocked or not attempted
 
 - **GitHub CI green (dev28): not reached, then removed (2026-10-03).** GitHub refused to start hosted jobs on

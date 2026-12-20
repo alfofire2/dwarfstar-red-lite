@@ -30,7 +30,7 @@ struct rl_qwen4 {
     int ple_separate;
     rl_qwen4_info info;
     int threads;
-    q4_layer layers[RL_QWEN4_MAX_LAYERS];
+    q4_layer layers[RL_QWEN4_MAX_LAYERS + 1u];   /* the trunk (at most RL_QWEN4_MAX_LAYERS) and the MTP block after it */
     q4_mat token_embd, output, out_hc_di, out_hc_up, ple_table;
     const float *out_hc_norm;
     /* the MTP block: layers[info.n_layer] (an attention layer, attention state index info.n_attention) and its nextn
