@@ -32,6 +32,7 @@
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <MetalPerformanceShaders/MetalPerformanceShaders.h>
 
 #include "redlite_native_qwen4_private.h"
 #include "redmetal_engine_private.h"
@@ -334,7 +335,8 @@ typedef struct { uint32_t H, hc, K, pos, dil, hist, ntok; float eps; } q4_ple_p;
 
 /* RL_QWEN4_PROFILE (decode steps only, report on close): 1 times the CPU side and sums the GPU time of the command
  * buffers; 2 also commits and waits at every stage boundary and around every matrix product (the method of
- * RL_ENGINE_PROFILE in redmetal_engine.m), so each stage's GPU time is its own but the step is slower. */
+ * RL_ENGINE_PROFILE in redmetal_engine.m), so each stage's GPU time is its own but the step is slower; 3 is 2 on the
+ * prefill chunks instead of the decode steps (per chunk). */
 enum { Q4P_PLE, Q4P_HC_READ, Q4P_DN, Q4P_IDX, Q4P_ATTN, Q4P_HC_WRITE, Q4P_FFN, Q4P_EXPERTS, Q4P_HEAD, Q4P_STAGES };
 static const char *kQ4StageNames[Q4P_STAGES] = {"n-gram embedding", "hyper-connection reads", "Gated DeltaNet", "indexer",
                                                 "attention", "hyper-connection writes", "router + shared expert", "routed experts", "output head"};
@@ -370,6 +372,10 @@ typedef struct {
     id<MTLComputePipelineState> p_rms, p_hc_lo, p_hc_mix, p_hc_write, p_dn_conv, p_dn_state, p_dn_tail, p_idx_pool, p_idx_qprep,
         p_idx_score, p_attn_prep, p_attn_score, p_attn_soft, p_attn_out, p_sh_act, p_ple_gate, p_ple_conv, p_ple_ring;
     id<MTLComputePipelineState> p_rowsb[7];   /* stage 4: the prefill's batched row kernels, in the order q4m_mm picks them */
+    id<MTLComputePipelineState> p_dq[7];      /* the prefill's whole-matrix dequantizers rl_dq_*, same order (none for F32) */
+    int gemm;                                 /* prefill chunks of 32 tokens or more: dequantize + MPS GEMM (RL_QWEN4_GEMM=0: rl_rowsb_*) */
+    id<MTLBuffer> wdq;                        /* the float32 matrix of the GEMM (grown to the largest one) */
+    NSMutableDictionary *mps_gemm;
     id<MTLComputePipelineState> p_attn_gqa, p_attn_split, p_attn_split_g, p_attn_merge;   /* the engine's decode attention (dev18, dev26, dev35) */
     int attn_engine;                          /* decode over every position: the engine's kernels (RL_QWEN4_ATTN=0: the naive ones) */
     id<MTLComputePipelineState> p_dn_state_sg;
@@ -546,7 +552,8 @@ static void q4m_profile_report(Q4Metal *g) {
     if (!g->profile || !p->steps) return;
     const double n = (double)p->steps;
     double cpu = 0.0;
-    fprintf(stderr, "--- Qwen4 Metal decode profile (RL_QWEN4_PROFILE=%d), %llu steps, per token ---\n", g->profile, (unsigned long long)p->steps);
+    fprintf(stderr, "--- Qwen4 Metal %s profile (RL_QWEN4_PROFILE=%d), %llu %s, per %s ---\n", g->profile == 3 ? "prefill" : "decode", g->profile,
+            (unsigned long long)p->steps, g->profile == 3 ? "chunks" : "steps", g->profile == 3 ? "chunk" : "token");
     fprintf(stderr, "  wall %.3f ms; %.1f command buffers, %.1f waits\n", p->wall_ms / n, p->cbs / n, p->waits / n);
     if (g->profile == 1) fprintf(stderr, "  GPU busy %.3f ms (sum of the command buffers' GPU times), first start to last end %.3f ms\n", p->gpu_ms / n, p->gpu_span_ms / n);
     fprintf(stderr, "  CPU side:\n");
@@ -646,6 +653,8 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                 {&g->p_rowsb[0], pf_lib, @"rl_rowsb_f32"}, {&g->p_rowsb[1], pf_lib, @"rl_rowsb_q8"}, {&g->p_rowsb[2], pf_lib, @"rl_rowsb_q4k"},
                 {&g->p_rowsb[3], pf_lib, @"rl_rowsb_q5k"}, {&g->p_rowsb[4], pf_lib, @"rl_rowsb_q6k"}, {&g->p_rowsb[5], pf_lib, @"rl_rowsb_iq2xxs"},
                 {&g->p_rowsb[6], pf_lib, @"rl_rowsb_iq3"},
+                {&g->p_dq[1], pf_lib, @"rl_dq_q8"}, {&g->p_dq[2], pf_lib, @"rl_dq_q4k"}, {&g->p_dq[3], pf_lib, @"rl_dq_q5k"},
+                {&g->p_dq[4], pf_lib, @"rl_dq_q6k"}, {&g->p_dq[5], pf_lib, @"rl_dq_iq2xxs"}, {&g->p_dq[6], pf_lib, @"rl_dq_iq3"},
             };
             for (size_t i = 0; i < sizeof(pipes) / sizeof(pipes[0]); ++i) {
                 *pipes[i].slot = make_pipe(e->dev, pipes[i].lib, pipes[i].name, error, cap);
@@ -721,6 +730,9 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
             if (!g->attn_ml || !g->attn_acc) { snprintf(error, cap, "attention partial allocation failed"); goto fail; }
             const char *se = getenv("RL_QWEN4_STATE_SG");
             g->state_sg = (!se || atoi(se) != 0) && S % 32u == 0u && S <= 128u;
+            const char *ge = getenv("RL_QWEN4_GEMM");
+            g->gemm = !ge || atoi(ge) != 0;
+            g->mps_gemm = [NSMutableDictionary dictionary];
             const char *we = getenv("RL_QWEN4_ROWS_WIDE");
             g->rows_wide = (!we || atoi(we) != 0) && g->p_rows_wide.maxTotalThreadsPerThreadgroup >= 256u;
         }
@@ -930,9 +942,57 @@ static void q4m_rows(Q4Metal *g, const mweight *w, id<MTLBuffer> x, NSUInteger x
 /* out[t][r] = W[r] . x[t] for t < ntok, one dispatch: the batched row kernels of the Qwen3-Next prefill (rl_rowsb_*,
  * enc_rowsb of redmetal_engine_prefill.m), which decode each weight block once for eight tokens. One token takes the
  * decode kernels above. */
+/* out (ntok x rows) = x (ntok x cols) W^T for a chunk of 32 tokens or more, as the Qwen3-Next prefill's enc_gemm does it:
+ * the matrix dequantized to float32 (rl_dq_*; an F32 matrix as it is), then Apple's f32 GEMM. 0: not done (shape, memory) */
+static int q4m_gemm(Q4Metal *g, const mweight *w, int k, id<MTLBuffer> x, NSUInteger xoff, id<MTLBuffer> out, NSUInteger ooff, uint32_t ntok) {
+    if (!g->gemm || ntok < 32u || w->cols % 8u || (k && !g->p_dq[k]) || (!k && w->off % 16u) || xoff % 16u || ooff % 16u) return 0;
+    const NSUInteger floats = (NSUInteger)w->rows * w->cols;
+    if (k && g->wdq.length < floats * 4u) {
+        g->wdq = [g->eng->dev newBufferWithLength:floats * 4u options:MTLResourceStorageModePrivate];
+        if (!g->wdq) return 0;
+    }
+    NSArray *key = @[@(w->rows), @(w->cols), @(ntok)];
+    MPSMatrixMultiplication *mm = g->mps_gemm[key];
+    if (!mm) {
+        mm = [[MPSMatrixMultiplication alloc] initWithDevice:g->eng->dev transposeLeft:NO transposeRight:YES resultRows:ntok
+                                               resultColumns:w->rows interiorColumns:w->cols alpha:1.0 beta:0.0];
+        if (!mm) return 0;
+        g->mps_gemm[key] = mm;
+    }
+    id<MTLComputeCommandEncoder> enc = g->enc;
+    if (k) {
+        [enc setComputePipelineState:g->p_dq[k]];
+        [enc setBuffer:w->buf offset:w->off atIndex:0];
+        [enc setBytes:&w->cols length:4 atIndex:1];
+        [enc setBuffer:g->wdq offset:0 atIndex:2];
+        [enc setBytes:&w->rows length:4 atIndex:3];
+        if (w->type == 16u) [enc setBuffer:g->eng->grid offset:0 atIndex:4];
+        if (k == 6) {   /* one thread per 8-value group */
+            [enc setBytes:&w->type length:4 atIndex:5];
+            [enc dispatchThreads:MTLSizeMake(w->cols / 8u, w->rows, 1) threadsPerThreadgroup:MTLSizeMake(32, 8, 1)];
+        } else {
+            const NSUInteger blocks = w->cols / (w->type == 8u ? 32u : 256u), tgx = blocks < 32u ? blocks : 32u;
+            [enc dispatchThreads:MTLSizeMake(blocks, w->rows, 1) threadsPerThreadgroup:MTLSizeMake(tgx, 256u / tgx, 1)];
+        }
+    }
+    [enc endEncoding];
+    MPSMatrix *mw = [[MPSMatrix alloc] initWithBuffer:k ? g->wdq : w->buf offset:k ? 0u : w->off descriptor:[MPSMatrixDescriptor
+        matrixDescriptorWithRows:w->rows columns:w->cols rowBytes:(NSUInteger)w->cols * 4u dataType:MPSDataTypeFloat32]];
+    MPSMatrix *mx = [[MPSMatrix alloc] initWithBuffer:x offset:xoff descriptor:[MPSMatrixDescriptor
+        matrixDescriptorWithRows:ntok columns:w->cols rowBytes:(NSUInteger)w->cols * 4u dataType:MPSDataTypeFloat32]];
+    MPSMatrix *mo = [[MPSMatrix alloc] initWithBuffer:out offset:ooff descriptor:[MPSMatrixDescriptor
+        matrixDescriptorWithRows:ntok columns:w->rows rowBytes:(NSUInteger)w->rows * 4u dataType:MPSDataTypeFloat32]];
+    [mm encodeToCommandBuffer:g->cb leftMatrix:mx rightMatrix:mw resultMatrix:mo];
+    g->enc = q4m_encoder(g, g->cb);
+    g->n_disp += 2u;
+    return 1;
+}
+
 static void q4m_mm(Q4Metal *g, const mweight *w, id<MTLBuffer> x, NSUInteger xoff, id<MTLBuffer> out, NSUInteger ooff, uint32_t ntok) {
     if (ntok == 1u) { q4m_rows(g, w, x, xoff, out, ooff); return; }
+    q4m_gemv_mark(g, w, 1, ntok);
     const int k = w->type == 0u ? 0 : w->type == 8u ? 1 : w->type == 12u ? 2 : w->type == 13u ? 3 : w->type == 14u ? 4 : w->type == 16u ? 5 : 6;
+    if (q4m_gemm(g, w, k, x, xoff, out, ooff, ntok)) { q4m_gemv_mark(g, w, 0, ntok); return; }
     const uint32_t lanes = lanes_for(w->type, w->cols);
     id<MTLComputeCommandEncoder> enc = g->enc;
     [enc setComputePipelineState:g->p_rowsb[k]];
@@ -948,6 +1008,7 @@ static void q4m_mm(Q4Metal *g, const mweight *w, id<MTLBuffer> x, NSUInteger xof
     const NSUInteger threads = (((NSUInteger)w->rows * lanes) + 31u) & ~(NSUInteger)31u;
     [enc dispatchThreads:MTLSizeMake(threads, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
     g->n_disp++;
+    q4m_gemv_mark(g, w, 0, ntok);
 }
 
 static void q4m_rms(Q4Metal *g, id<MTLBuffer> x, NSUInteger xoff, id<MTLBuffer> w, id<MTLBuffer> y, q4_rms_p p) {
@@ -1198,7 +1259,8 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
     const size_t pairs = (size_t)n * K;
     int want_layers = 0;
     for (uint32_t i = 0; traces && i < n; ++i) want_layers |= traces[i].layers != NULL;
-    g->prof_on = g->profile && decode; g->split = g->profile >= 2 && decode;
+    const int profiled = g->profile == 3 ? !decode : decode;   /* profile 3: the prefill chunks */
+    g->prof_on = g->profile && profiled; g->split = g->profile >= 2 && profiled;
     const int route = decode && g->gpu_route;   /* the whole token in one command buffer (a sync more per sparse attention layer) */
     const double t_step = q4m_ms();
     double t0 = t_step;
@@ -1375,10 +1437,26 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
                             pair_token[pidx] = i; pair_weight[pidx] = wts[(size_t)i * K + k]; tok_pair[(size_t)(i - g0) * K + k] = pidx;
                         }
                     for (uint32_t u = 0; u < U; ++u) umap[uid[u]] = UINT16_MAX;
+                    Q4M_CPU(Q4C_ROUTER);
                     if (!rl_native_metal_prepare_topk(g->experts, &g->map, l, uid, zero_w, U, plan, error, cap)) goto out;
+                    Q4M_CPU(Q4C_PREPARE);
                     id<MTLCommandBuffer> cb = [g->eng->queue commandBuffer];
                     if (!rl_native_metal_encode_topk_batched(g->experts, plan, (__bridge void *)cb, g0, g1 - g0, K, pair_token, pair_weight, expert_start, tok_pair,
                                                              (__bridge void *)g->mixed, 0u, (__bridge void *)g->routed, 0u, error, cap)) goto out;
+                    Q4M_CPU(Q4C_ENC_EXPERTS);
+                    if (g->split) {   /* profile 3: the expert group alone */
+                        [cb commit];
+                        [cb waitUntilCompleted];
+                        g->prof.stage_ms[Q4P_EXPERTS][0] += (cb.GPUEndTime - cb.GPUStartTime) * 1000.0; g->prof.stage_n[Q4P_EXPERTS][0]++;
+                        Q4M_T0();
+                        if (g1 < n) { if (!rl_native_metal_release_topk(g->experts, plan, NULL, error, cap)) goto out; g0 = g1; continue; }
+                        q4m_open(g, Q4P_HC_WRITE);
+                        q4m_hc_write(g, in, g->routed, g->sh_out, n);
+                        q4m_split(g, Q4P_HC_WRITE, -1);
+                        pending = q4m_end(g);
+                        g0 = g1;
+                        continue;
+                    }
                     if (g1 == n) {
                         g->cb = cb; g->enc = q4m_encoder(g, cb);
                         q4m_hc_write(g, in, g->routed, g->sh_out, n);
