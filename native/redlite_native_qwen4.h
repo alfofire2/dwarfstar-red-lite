@@ -141,6 +141,11 @@ int rl_qwen4_metal_check(const rl_qwen4 *m, uint64_t *copy_bytes, char *error, s
  * on synthetic scores, ties and signed zeros among them, for several block counts. 1 when every kept set and cell row
  * equals the reference's; *rows (or NULL) gets the number of token rows compared. */
 int rl_qwen4_metal_select_selftest(uint32_t *rows, char *error, size_t cap);
+/* Model-free (stage 6): the decode attention over gathered positions (q4_attn_gsplit and q4_attn_gsplit_g with the
+ * engine's attn_gqa_merge) against a double-precision CPU attention over the same cells, head size 256 with 16 query and
+ * 2 KV heads (the grouped kernel, as the real files) and 64 with 4 and 2. *worst (or NULL): the largest error relative
+ * to the largest output value; it fails above 1e-5. */
+int rl_qwen4_metal_gather_selftest(double *worst, char *error, size_t cap);
 void rl_qwen4_metal_close(rl_qwen4 *m);
 void rl_qwen4_metal_reset(rl_qwen4 *m);
 int rl_qwen4_metal_step(rl_qwen4 *m, uint32_t token, float *logits, rl_qwen4_trace *trace, char *error, size_t cap);

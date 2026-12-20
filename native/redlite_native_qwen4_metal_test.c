@@ -446,6 +446,10 @@ int main(int argc, char **argv) {
         CHECK(rl_qwen4_metal_select_selftest(&rows, err, sizeof(err)), "GPU block choice: %s", err);
         printf("redlite-qwen4 Metal block choice test: OK (%u token rows of 513 to 16385 blocks, spread scores, seven values and signed zeros:\n"
                "  the kept blocks and cell rows of q4_blk_select equal the reference's order, ties to the lower block)\n", rows);
+        double worst = 0.0;
+        CHECK(rl_qwen4_metal_gather_selftest(&worst, err, sizeof(err)), "gathered attention: %s", err);
+        printf("redlite-qwen4 Metal gathered attention test: OK (split-K over 100 to 2052 gathered positions, head size 256 grouped and 64 per head,\n"
+               "  against a double-precision attention over the same cells: worst %.2e of the largest value, bound 1e-05)\n", worst);
     }
     CHECK(rl_qwen4_fixture_temp_path(path, sizeof(path)), "cannot create a private temporary directory");
     CHECK(rl_qwen4_fixture_write(path, "qwen4exp", &fixture, 0u), "cannot write %s", path);
