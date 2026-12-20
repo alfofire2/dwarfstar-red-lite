@@ -49,7 +49,9 @@
     {"@type": "Question", "name": "How long a context can it use?",
      "acceptedAnswer": {"@type": "Answer", "text": "The model's full 262K tokens. A 256K-token prompt of real code was read and searched correctly on an M4 Max 48 GB in 24 minutes, and 128K works on a 24 GB M4 Pro. Coding agents get a 64K window by default."}},
     {"@type": "Question", "name": "Which Mac do I need?",
-     "acceptedAnswer": {"@type": "Answer", "text": "An Apple Silicon Mac with 24 GB of memory or more. It was tested on an M4 Pro 24 GiB and an M4 Max 48 GiB. The binaries are built for M1 and later, but M1, M2 and M3 have not been tested yet."}}
+     "acceptedAnswer": {"@type": "Answer", "text": "An Apple Silicon Mac with 24 GB of memory or more. It was tested on an M4 Pro 24 GiB and an M4 Max 48 GiB. The binaries are built for M1 and later, but M1, M2 and M3 have not been tested yet."}},
+    {"@type": "Question", "name": "Does it run Qwen4?",
+     "acceptedAnswer": {"@type": "Answer", "text": "Not in a release yet. On main, after 0.9.8, redlite serve --qwen4 serves Qwen4-35B-A3B through a pinned llama.cpp (about 105 tokens per second on code on an M4 Max 48 GB), and redlite delegate hands it coding tasks as a sub-agent. Red Lite's own Qwen4 runtime is experimental and slower than llama.cpp. Nothing for Qwen4 has been measured on a 24 GB Mac."}}
   ]
 }
 </script>
@@ -322,6 +324,7 @@
       <a href="#fit">FIT CHECK</a>
       <a href="#benchmarks">BENCHMARKS</a>
       <a href="#agents">AGENTS</a>
+      <a href="#qwen4">QWEN4</a>
       <a href="docs/">DOCS</a>
     </div>
     <div class="nav-right">
@@ -571,6 +574,38 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
     </div>
   </section>
 
+  <section aria-labelledby="qwen4">
+    <div class="wrap">
+      <p class="eyebrow"><b>Qwen4</b> · unreleased, on main after 0.9.8</p>
+      <h2 id="qwen4">Qwen4-35B-A3B as a local sub-agent.</h2>
+      <p class="intro">Work in progress, measured on one Mac, an M4 Max 48 GB. Nothing for Qwen4 has been measured on
+        a 24 GB Mac yet.</p>
+      <div class="agents">
+        <div>
+          <p><code>redlite serve --qwen4</code> serves Qwen4-35B-A3B through llama.cpp at a pinned commit: thinking on,
+            the MTP draft, a 262K context, about 105 tok/s on code. <code>redlite delegate</code> hands one task to the
+            local model through the pi coding agent, with a loop guard, a tool-call timeout, retries and a report.
+            <code>redlite setup-claude-code</code> installs a skill: Claude Code plans and reviews, Qwen4 writes.</p>
+          <div class="logos"><span>Claude Code</span><span>pi</span><span>any OpenAI-compatible client</span></div>
+          <p class="endpoints"><b>redlite delegate</b> · loop guard · tool-call timeout · retries</p>
+          <p>On ten hard tasks graded by hidden tests, run twice on five builds, every build passed <strong>7 to 9 of
+            10</strong> per run. No build and no reasoning effort came out ahead beyond the noise between runs, so the
+            defaults stay.</p>
+          <p>Red Lite's own Qwen4 runtime is experimental. It matches its CPU reference on two Qwen4 files and, with
+            every expert resident, decodes about 72 tok/s, about 85 on code with its MTP draft (same output), and about
+            67 at a 20K-token prompt (78 with the draft). <code>redlite serve --qwen4 NAME --native</code> puts it
+            behind the same OpenAI API; through pi it passed 5 of 6 agent tasks in one run. llama.cpp is still faster
+            and stays the default.</p>
+        </div>
+        <figure><img src="img/qwen4_xhard.svg" alt="Hidden tests passed by five Qwen4 builds on the ten-task xhard suite, two runs on the M4 Max: every build passed 7 to 9 tasks per run" loading="lazy">
+          <figcaption>The xhard suite on five Qwen4 builds, two runs, M4 Max 48 GB, llama.cpp.</figcaption></figure>
+      </div>
+      <p class="note"><a href="docs/FINDINGS.html#11-qwen4-as-a-local-sub-agent">Findings →</a> ·
+        <a href="docs/REDLITE_DEV86_SUBAGENT.html">Sub-agent guide →</a> ·
+        <a href="docs/REDLITE_DEV86_QWEN4_PLAN.html">Native port →</a></p>
+    </div>
+  </section>
+
   <section aria-labelledby="faq">
     <div class="wrap">
       <p class="eyebrow"><b>FAQ</b></p>
@@ -597,6 +632,11 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
       <details><summary>Is the output the same as the original model?</summary>
         <p>The files are 2- and 3-bit quantizations, so answers differ from the full-precision model. The runtime
           itself gives the same tokens as llama.cpp on the same file, checked on every change.</p></details>
+      <details><summary>Does it run Qwen4?</summary>
+        <p>Not in a release yet. On main, after 0.9.8, <code>redlite serve --qwen4</code> serves Qwen4-35B-A3B through
+          a pinned llama.cpp (about 105 tok/s on code on an M4 Max 48 GB), and <code>redlite delegate</code> hands it
+          coding tasks as a sub-agent. Red Lite's own Qwen4 runtime is experimental and slower than llama.cpp. Nothing
+          for Qwen4 has been measured on a 24 GB Mac.</p></details>
     </div>
   </section>
 
