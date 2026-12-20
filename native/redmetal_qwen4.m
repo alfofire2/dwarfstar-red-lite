@@ -441,6 +441,78 @@ static NSString * const kQwen4Source = @
 "        for (uint h = 0; h < 8u; ++h) if (h < G) part_acc[(ulong(kvh * G + h) * nblocks + block) * 256u + tid] = a[h];\n"
 "    }\n"
 "}\n"
+/* dev86 stage 6: the same split-K over the cell rows of a prefill chunk past the top-k (RL_QWEN4_PREFILL_GATHER),
+ * grouped heads of 256 only: grid (blocks, KV heads, tokens), token z with ncells[z] cells, partials at
+ * ((z * query_heads + head) * nbmax + block); q4_attn_gmerge combines them per (head, token) as attn_gqa_merge does. */
+"kernel void q4_attn_gsplit_gb(device const float *query [[buffer(0)]], device const float *key_cache [[buffer(1)]],\n"
+"    device const float *value_cache [[buffer(2)]], device float2 *part_ml [[buffer(3)]], device float *part_acc [[buffer(4)]],\n"
+"    constant uint &head_dim [[buffer(5)]], constant uint &query_heads [[buffer(6)]], constant uint &kv_heads [[buffer(7)]], constant uint &max_cells [[buffer(8)]],\n"
+"    constant uint &blk [[buffer(9)]], device const uint *cells [[buffer(10)]], device const uint *ncells [[buffer(11)]], constant uint &nbmax [[buffer(12)]],\n"
+"    uint3 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],\n"
+"    ushort simd_lane [[thread_index_in_simdgroup]], ushort simd_id [[simdgroup_index_in_threadgroup]]) {\n"
+"    threadgroup float4 qv[8 * 64]; threadgroup float sc[8 * 256]; threadgroup uint cl[256];\n"
+"    const uint block = tg.x, kvh = tg.y, z = tg.z, seq_len = ncells[z], nblocks = (seq_len + blk - 1u) / blk, G = query_heads / kv_heads;\n"
+"    if (kvh >= kv_heads || block >= nblocks) return;\n"
+"    const uint start = block * blk, len = min(blk, seq_len - start); const float scale = rsqrt(float(head_dim));\n"
+"    device const float *qz = query + ulong(z) * query_heads * 256u;\n"
+"    for (uint i = tid; i < G * 64u; i += 256u) qv[i] = ((device const float4 *)(qz + (kvh * G + i / 64u) * 256u))[i % 64u];\n"
+"    if (tid < len) cl[tid] = cells[ulong(z) * max_cells + start + tid];\n"
+"    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"    for (uint r = tid >> 3; r < len; r += 32u) {\n"
+"        const uint sub = tid & 7u;\n"
+"        device const float4 *kr = (device const float4 *)(key_cache + ulong(cl[r] * kv_heads + kvh) * 256u);\n"
+"        float a[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};\n"
+"        for (uint j = 0; j < 8u; ++j) { const uint i = j * 8u + sub; const float4 k = kr[i]; for (uint h = 0; h < 8u; ++h) if (h < G) a[h] += dot(qv[h * 64u + i], k); }\n"
+"        for (uint h = 0; h < 8u; ++h) if (h < G) {\n"
+"            float t = a[h]; t += simd_shuffle_xor(t, 1); t += simd_shuffle_xor(t, 2); t += simd_shuffle_xor(t, 4);\n"
+"            if (sub == 0u) sc[h * 256u + r] = t * scale;\n"
+"        }\n"
+"    }\n"
+"    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"    const ulong pbase = ulong(z) * query_heads * nbmax;\n"
+"    if (simd_id < G) {\n"
+"        const uint h = simd_id; float bm = -INFINITY;\n"
+"        for (uint p = simd_lane; p < len; p += 32u) bm = max(bm, sc[h * 256u + p]);\n"
+"        bm = simd_max(bm); float e = 0.0f;\n"
+"        for (uint p = simd_lane; p < len; p += 32u) { const float v = exp(sc[h * 256u + p] - bm); sc[h * 256u + p] = v; e += v; }\n"
+"        e = simd_sum(e);\n"
+"        if (simd_lane == 0) part_ml[pbase + ulong(kvh * G + h) * nbmax + block] = float2(bm, e);\n"
+"    }\n"
+"    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"    if (tid < head_dim) {\n"
+"        device const float *vc = value_cache + ulong(kvh) * 256u + tid; const ulong stride = ulong(kv_heads) * 256u;\n"
+"        float a[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};\n"
+"        uint p = 0;\n"
+"        for (; p + 8u <= len; p += 8u) {\n"
+"            float v[8]; for (uint j = 0; j < 8u; ++j) v[j] = vc[ulong(cl[p + j]) * stride];\n"
+"            for (uint h = 0; h < 8u; ++h) if (h < G) for (uint j = 0; j < 8u; ++j) a[h] = fma(sc[h * 256u + p + j], v[j], a[h]);\n"
+"        }\n"
+"        for (; p < len; ++p) { const float v = vc[ulong(cl[p]) * stride]; for (uint h = 0; h < 8u; ++h) if (h < G) a[h] = fma(sc[h * 256u + p], v, a[h]); }\n"
+"        for (uint h = 0; h < 8u; ++h) if (h < G) part_acc[(pbase + ulong(kvh * G + h) * nbmax + block) * 256u + tid] = a[h];\n"
+"    }\n"
+"}\n"
+"kernel void q4_attn_gmerge(device const float2 *part_ml [[buffer(0)]], device const float *part_acc [[buffer(1)]],\n"
+"    device const float *gate [[buffer(2)]], device float *gated [[buffer(3)]], constant uint &head_dim [[buffer(4)]], constant uint &query_heads [[buffer(5)]],\n"
+"    constant uint &blk [[buffer(6)]], device const uint *ncells [[buffer(7)]], constant uint &nbmax [[buffer(8)]], uint2 tg [[threadgroup_position_in_grid]],\n"
+"    uint2 tp [[thread_position_in_threadgroup]], uint2 ntg [[threads_per_threadgroup]], ushort simd_lane [[thread_index_in_simdgroup]], ushort simd_id [[simdgroup_index_in_threadgroup]]) {\n"
+"    threadgroup float red[32];\n"
+"    const uint head = tg.x, z = tg.y, tid = tp.x, nthreads = ntg.x, seq_len = ncells[z], nblocks = (seq_len + blk - 1u) / blk;\n"
+"    const ulong row = ulong(z) * query_heads + head;\n"
+"    device const float2 *ml = part_ml + row * nbmax;\n"
+"    float M = -INFINITY; for (uint b = tid; b < nblocks; b += nthreads) M = max(M, ml[b].x);\n"
+"    M = simd_max(M); if (simd_lane == 0) red[simd_id] = M;\n"
+"    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"    M = red[0]; for (uint s = 1; s < (nthreads + 31u) / 32u; ++s) M = max(M, red[s]);\n"
+"    if (tid >= head_dim || seq_len == 0u) return;\n"
+"    device const float *pa = part_acc + row * nbmax * head_dim + tid;\n"
+"    float l = 0.0f, acc = 0.0f; uint b = 0;\n"
+"    for (; b + 4u <= nblocks; b += 4u) {\n"
+"        float2 m4[4]; float a4[4]; for (uint j = 0; j < 4u; ++j) { m4[j] = ml[b + j]; a4[j] = pa[ulong(b + j) * head_dim]; }\n"
+"        for (uint j = 0; j < 4u; ++j) { const float w = exp(m4[j].x - M); l = fma(m4[j].y, w, l); acc = fma(a4[j], w, acc); }\n"
+"    }\n"
+"    for (; b < nblocks; ++b) { const float w = exp(ml[b].x - M); l = fma(ml[b].y, w, l); acc = fma(pa[ulong(b) * head_dim], w, acc); }\n"
+"    const ulong o = row * head_dim + tid; gated[o] = (acc / l) / (1.0f + exp(-gate[o]));\n"
+"}\n"
 /* ---- decode matrix products of Q8_0 (type 8) and F32 (type 0) rows: a threadgroup per row, each thread 8 values per
  *      step (a quarter of a Q8_0 block), float4 activation loads; the long rows of few-row matrices get up to 8 SIMD groups.
  *      Q8_0 rows shorter than 1024 keep the engine's kernel (4 rows of 256 per SIMD group were faster than this) ---- */
@@ -648,7 +720,9 @@ typedef struct {
     id<MTLBuffer> wdq;                        /* the float32 matrix of the GEMM (grown to the largest one) */
     NSMutableDictionary *mps_gemm;
     id<MTLComputePipelineState> p_attn_gqa, p_attn_split, p_attn_split_g, p_attn_merge;   /* the engine's decode attention (dev18, dev26, dev35) */
-    id<MTLComputePipelineState> p_attn_gsplit, p_attn_gsplit_g;
+    id<MTLComputePipelineState> p_attn_gsplit, p_attn_gsplit_g, p_attn_gsplit_gb, p_attn_gmerge;
+    int prefill_gather;                       /* stage 6: a prefill chunk past the top-k on q4_attn_gsplit_gb over its cell rows
+                                               * (RL_QWEN4_PREFILL_GATHER=0: the naive kernels) */
     int attn_gather;                          /* stage 6: a decode step past the top-k on the split-K kernels over its cells
                                                * (RL_QWEN4_ATTN_GATHER=0: the naive kernels) */
     int attn_engine;                          /* decode over every position: the engine's kernels (RL_QWEN4_ATTN=0: the naive ones) */
@@ -1010,6 +1084,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                 {&g->p_ple_ring, lib, @"q4_ple_ring"}, {&g->p_attn_gqa, e->lib, @"attn_gqa"}, {&g->p_attn_split, e->lib, @"attn_gqa_split"}, {&g->p_attn_split_g, e->lib, @"attn_gqa_split_g"},
                 {&g->p_attn_merge, e->lib, @"attn_gqa_merge"}, {&g->p_route, e->lib, @"rl_route"}, {&g->p_blk_select, lib, @"q4_blk_select"},
                 {&g->p_attn_gsplit, lib, @"q4_attn_gsplit"}, {&g->p_attn_gsplit_g, lib, @"q4_attn_gsplit_g"},
+                {&g->p_attn_gsplit_gb, lib, @"q4_attn_gsplit_gb"}, {&g->p_attn_gmerge, lib, @"q4_attn_gmerge"},
                 {&g->p_rows_wide2, lib, @"q4_rows_wide2"}, {&g->p_sh_gu2, lib, @"q4_sh_gu2"},
                 {&g->p_rowsb[0], pf_lib, @"rl_rowsb_f32"}, {&g->p_rowsb[1], pf_lib, @"rl_rowsb_q8"}, {&g->p_rowsb[2], pf_lib, @"rl_rowsb_q4k"},
                 {&g->p_rowsb[3], pf_lib, @"rl_rowsb_q5k"}, {&g->p_rowsb[4], pf_lib, @"rl_rowsb_q6k"}, {&g->p_rowsb[5], pf_lib, @"rl_rowsb_iq2xxs"},
@@ -1101,6 +1176,10 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
             const char *ga = getenv("RL_QWEN4_ATTN_GATHER");
             g->attn_gather = (!ga || atoi(ga) != 0) && g->attn_engine && g->p_attn_gsplit.maxTotalThreadsPerThreadgroup >= 256u &&
                              g->p_attn_gsplit_g.maxTotalThreadsPerThreadgroup >= 256u;
+            const char *pg = getenv("RL_QWEN4_PREFILL_GATHER");
+            g->prefill_gather = (!pg || atoi(pg) != 0) && g->attn_gather && D == 256u && in->n_head % in->n_head_kv == 0u &&
+                                in->n_head / in->n_head_kv <= 8u && g->p_attn_gsplit_gb.maxTotalThreadsPerThreadgroup >= 256u &&
+                                g->p_attn_gmerge.maxTotalThreadsPerThreadgroup >= D;
             g->attn_ml = q4m_buf(g, (size_t)in->n_head * nblocks * 2u * sizeof(float));
             g->attn_acc = q4m_buf(g, (size_t)in->n_head * nblocks * D * sizeof(float));
             if (!g->attn_ml || !g->attn_acc) { snprintf(error, cap, "attention partial allocation failed"); goto fail; }
@@ -1319,6 +1398,35 @@ int rl_qwen4_metal_select_selftest(uint32_t *rows, char *error, size_t cap) {
     }
 }
 
+/* the largest error of out (one token, [head][D]) against a double-precision attention over the cells (as the
+ * reference's q4_attention computes it, then the sigmoid gate), relative to the largest value; -1 on no memory */
+static double q4m_gather_err(const float *Q, const float *G, const float *K, const float *V, const uint32_t *cells, uint32_t n,
+                             uint32_t D, uint32_t nq, uint32_t nkv, const float *out) {
+    const uint32_t kvw = nkv * D;
+    double *prob = (double *)malloc((size_t)n * sizeof(double)), d = 0.0, scale_max = 0.0;
+    if (!prob) return -1.0;
+    for (uint32_t h = 0; h < nq; ++h) {
+        const uint32_t kvh = h / (nq / nkv);
+        double mx = -INFINITY, den = 0.0;
+        for (uint32_t c = 0; c < n; ++c) {
+            double dot = 0.0;
+            for (uint32_t i = 0; i < D; ++i) dot += (double)Q[h * D + i] * K[(size_t)cells[c] * kvw + kvh * D + i];
+            prob[c] = dot / sqrt((double)D); if (prob[c] > mx) mx = prob[c];
+        }
+        for (uint32_t c = 0; c < n; ++c) { prob[c] = exp(prob[c] - mx); den += prob[c]; }
+        for (uint32_t i = 0; i < D; ++i) {
+            double a = 0.0;
+            for (uint32_t c = 0; c < n; ++c) a += prob[c] * V[(size_t)cells[c] * kvw + kvh * D + i];
+            const double r = a / den / (1.0 + exp(-(double)G[h * D + i]));
+            if (fabs(r) > scale_max) scale_max = fabs(r);
+            const double e = fabs(r - out[h * D + i]);
+            if (!(e <= d)) d = e;
+        }
+    }
+    free(prob);
+    return scale_max > 0.0 ? d / scale_max : d;
+}
+
 int rl_qwen4_metal_gather_selftest(double *worst_out, char *error, size_t cap) {
     @autoreleasepool {
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
@@ -1328,7 +1436,9 @@ int rl_qwen4_metal_gather_selftest(double *worst_out, char *error, size_t cap) {
         if (!lib || !elib) { snprintf(error, cap, "Metal library compile failed: %s", le.localizedDescription.UTF8String ?: "no device"); return 0; }
         id<MTLComputePipelineState> pg = make_pipe(dev, lib, @"q4_attn_gsplit_g", error, cap), ps = pg ? make_pipe(dev, lib, @"q4_attn_gsplit", error, cap) : nil;
         id<MTLComputePipelineState> pm = ps ? make_pipe(dev, elib, @"attn_gqa_merge", error, cap) : nil;
-        if (!pm) return 0;
+        id<MTLComputePipelineState> pgb = pm ? make_pipe(dev, lib, @"q4_attn_gsplit_gb", error, cap) : nil;
+        id<MTLComputePipelineState> pgm = pgb ? make_pipe(dev, lib, @"q4_attn_gmerge", error, cap) : nil;
+        if (!pgm) return 0;
         id<MTLCommandQueue> queue = [dev newCommandQueue];
         static const uint32_t shapes[2][3] = { { 256u, 16u, 2u }, { 64u, 4u, 2u } };   /* head_dim, query heads, KV heads */
         static const uint32_t counts[] = { 100u, 257u, 2051u, 2052u };                /* gathered positions */
@@ -1374,32 +1484,62 @@ int rl_qwen4_metal_gather_selftest(double *worst_out, char *error, size_t cap) {
                 [cmd commit];
                 [cmd waitUntilCompleted];
                 if (cmd.status != MTLCommandBufferStatusCompleted) { snprintf(error, cap, "the attention command buffer failed"); return 0; }
-                double *prob = (double *)malloc((size_t)n * sizeof(double)), d = 0.0, scale_max = 0.0;
-                if (!prob) { snprintf(error, cap, "allocation failed"); return 0; }
-                const float *out = (const float *)ob.contents;
-                for (uint32_t h = 0; h < nq; ++h) {   /* the reference's attention (q4_attention) over the cells */
-                    const uint32_t kvh = h / (nq / nkv);
-                    double mx = -INFINITY, den = 0.0;
-                    for (uint32_t c = 0; c < n; ++c) {
-                        double dot = 0.0;
-                        for (uint32_t i = 0; i < D; ++i) dot += (double)Q[h * D + i] * K[(size_t)cells[c] * kvw + kvh * D + i];
-                        prob[c] = dot / sqrt((double)D); if (prob[c] > mx) mx = prob[c];
-                    }
-                    for (uint32_t c = 0; c < n; ++c) { prob[c] = exp(prob[c] - mx); den += prob[c]; }
-                    for (uint32_t i = 0; i < D; ++i) {
-                        double a = 0.0;
-                        for (uint32_t c = 0; c < n; ++c) a += prob[c] * V[(size_t)cells[c] * kvw + kvh * D + i];
-                        const double r = a / den / (1.0 + exp(-(double)G[h * D + i]));
-                        if (fabs(r) > scale_max) scale_max = fabs(r);
-                        const double e = fabs(r - out[h * D + i]);
-                        if (!(e <= d)) d = e;
-                    }
-                }
-                free(prob);
-                const double rel = scale_max > 0.0 ? d / scale_max : d;
+                const double rel = q4m_gather_err(Q, G, K, V, cells, n, D, nq, nkv, (const float *)ob.contents);
+                if (rel < 0.0) { snprintf(error, cap, "allocation failed"); return 0; }
                 if (rel > worst) worst = rel;
                 if (!(rel <= 1e-5)) { snprintf(error, cap, "head size %u, %u positions: %s attention off by %.3e of the largest value", D, n, grouped ? "grouped" : "per-head", rel); return 0; }
             }
+        {   /* a prefill chunk: five token rows of 1 to 2052 cells, two tokens per dispatch (offsets as q4m_attention sets them) */
+            static const uint32_t nz_cells[5] = { 1u, 100u, 2052u, 257u, 2051u };
+            const uint32_t D = 256u, nq = 16u, nkv = 2u, kvw = nkv * D, Z = 5u, mc = 2052u, blk = 256u, nbmax = (mc + blk - 1u) / blk, T = 2u;
+            id<MTLBuffer> kb = [dev newBufferWithLength:(size_t)P * kvw * 4u options:MTLResourceStorageModeShared];
+            id<MTLBuffer> vb = [dev newBufferWithLength:(size_t)P * kvw * 4u options:MTLResourceStorageModeShared];
+            id<MTLBuffer> qb = [dev newBufferWithLength:(size_t)Z * nq * D * 4u options:MTLResourceStorageModeShared];
+            id<MTLBuffer> gb = [dev newBufferWithLength:(size_t)Z * nq * D * 4u options:MTLResourceStorageModeShared];
+            id<MTLBuffer> ob = [dev newBufferWithLength:(size_t)Z * nq * D * 4u options:MTLResourceStorageModeShared];
+            id<MTLBuffer> cb = [dev newBufferWithLength:(size_t)Z * mc * 4u options:MTLResourceStorageModeShared];
+            id<MTLBuffer> nb = [dev newBufferWithLength:(size_t)Z * 4u options:MTLResourceStorageModeShared];
+            id<MTLBuffer> ml = [dev newBufferWithLength:(size_t)T * nq * nbmax * 8u options:MTLResourceStorageModeShared];
+            id<MTLBuffer> acc = [dev newBufferWithLength:(size_t)T * nq * nbmax * D * 4u options:MTLResourceStorageModeShared];
+            if (!kb || !vb || !qb || !gb || !ob || !cb || !nb || !ml || !acc) { snprintf(error, cap, "allocation failed"); return 0; }
+            float *K = (float *)kb.contents, *V = (float *)vb.contents, *Q = (float *)qb.contents, *G = (float *)gb.contents;
+            uint32_t *cells = (uint32_t *)cb.contents, *ncells = (uint32_t *)nb.contents;
+            for (size_t i = 0; i < (size_t)P * kvw; ++i) { K[i] = Q4M_RAND(); V[i] = Q4M_RAND(); }
+            for (size_t i = 0; i < (size_t)Z * nq * D; ++i) { Q[i] = Q4M_RAND() * 0.25f; G[i] = Q4M_RAND() * 4.0f; }
+            for (uint32_t z = 0; z < Z; ++z) {
+                ncells[z] = nz_cells[z];
+                for (uint32_t c = 0, at = z; c < nz_cells[z]; ++c) { at += 1u + (seed = seed * 1664525u + 1013904223u) % 2u; cells[(size_t)z * mc + c] = at; }
+            }
+            id<MTLCommandBuffer> cmd = [queue commandBuffer];
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            for (uint32_t z0 = 0; z0 < Z; z0 += T) {
+                const uint32_t nz = Z - z0 < T ? Z - z0 : T;
+                const NSUInteger qo = (NSUInteger)z0 * nq * D * 4u;
+                [enc setComputePipelineState:pgb];
+                [enc setBuffer:qb offset:qo atIndex:0]; [enc setBuffer:kb offset:0 atIndex:1]; [enc setBuffer:vb offset:0 atIndex:2];
+                [enc setBuffer:ml offset:0 atIndex:3]; [enc setBuffer:acc offset:0 atIndex:4];
+                [enc setBytes:&D length:4 atIndex:5]; [enc setBytes:&nq length:4 atIndex:6]; [enc setBytes:&nkv length:4 atIndex:7]; [enc setBytes:&mc length:4 atIndex:8];
+                [enc setBytes:&blk length:4 atIndex:9]; [enc setBuffer:cb offset:(NSUInteger)z0 * mc * 4u atIndex:10];
+                [enc setBuffer:nb offset:(NSUInteger)z0 * 4u atIndex:11]; [enc setBytes:&nbmax length:4 atIndex:12];
+                [enc dispatchThreadgroups:MTLSizeMake(nbmax, nkv, nz) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+                [enc setComputePipelineState:pgm];
+                [enc setBuffer:ml offset:0 atIndex:0]; [enc setBuffer:acc offset:0 atIndex:1]; [enc setBuffer:gb offset:qo atIndex:2]; [enc setBuffer:ob offset:qo atIndex:3];
+                [enc setBytes:&D length:4 atIndex:4]; [enc setBytes:&nq length:4 atIndex:5]; [enc setBytes:&blk length:4 atIndex:6];
+                [enc setBuffer:nb offset:(NSUInteger)z0 * 4u atIndex:7]; [enc setBytes:&nbmax length:4 atIndex:8];
+                [enc dispatchThreadgroups:MTLSizeMake(nq, nz, 1) threadsPerThreadgroup:MTLSizeMake(D, 1, 1)];
+            }
+            [enc endEncoding];
+            [cmd commit];
+            [cmd waitUntilCompleted];
+            if (cmd.status != MTLCommandBufferStatusCompleted) { snprintf(error, cap, "the chunk attention command buffer failed"); return 0; }
+            for (uint32_t z = 0; z < Z; ++z) {
+                const double rel = q4m_gather_err(Q + (size_t)z * nq * D, G + (size_t)z * nq * D, K, V, cells + (size_t)z * mc, ncells[z], D, nq, nkv,
+                                                  (const float *)ob.contents + (size_t)z * nq * D);
+                if (rel < 0.0) { snprintf(error, cap, "allocation failed"); return 0; }
+                if (rel > worst) worst = rel;
+                if (!(rel <= 1e-5)) { snprintf(error, cap, "chunk token %u (%u cells): attention off by %.3e of the largest value", z, ncells[z], rel); return 0; }
+            }
+        }
 #undef Q4M_RAND
         if (worst_out) *worst_out = worst;
         return 1;
@@ -1885,12 +2025,37 @@ static void q4m_attention(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *
         q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
         return;
     }
-    /* ponytail: naive kernels over each token's kept positions (a thread per score, one per output value), for the
-     * prefill and for a decode step past the indexer's top-k (gathered cells; 1 ms per layer at 2000 positions on the
-     * M4 Max); the tiled kernels of Qwen3-Next's prefill (attn_fa_b2), or the split-K decode kernels over gathered
-     * cells, if that shows in a profile */
+    /* ponytail: naive kernels over each token's kept positions (a thread per score, one per output value) for a
+     * prefill chunk past the indexer's top-k, and for a decode step there with RL_QWEN4_ATTN_GATHER=0 (1.2 ms per
+     * layer at 2052 kept positions on the M4 Max; the split-K kernels over the cells take 0.15); a batched form of
+     * q4_attn_gsplit_g over the chunk's cell rows if the prefill past 2048 positions shows it in a profile */
     if (ntok == 1u) {   /* a decode step past the top-k: as a row of the MTP verify computes it */
         q4m_attn_cells(g, in, t, n_cells, 0u);
+        q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
+        return;
+    }
+    const uint32_t gb_blk = 256u, gb_nbmax = (g->max_cells + gb_blk - 1u) / gb_blk;
+    const uint32_t gb_room = (uint32_t)(((size_t)in->context + 31u) / 32u / gb_nbmax);   /* tokens whose partials fit attn_ml / attn_acc */
+    if (g->prefill_gather && gb_room >= 1u) {   /* split-K over each token's cell row, gb_room tokens per dispatch */
+        const uint32_t blk = gb_blk, nbmax = gb_nbmax, mc = g->max_cells, T = gb_room;
+        for (uint32_t z0 = 0; z0 < ntok; z0 += T) {
+            const uint32_t nz = ntok - z0 < T ? ntok - z0 : T;
+            const NSUInteger qo = (NSUInteger)z0 * nq * D * 4u;
+            [enc setComputePipelineState:g->p_attn_gsplit_gb];
+            [enc setBuffer:g->query offset:qo atIndex:0]; [enc setBuffer:t->kcache offset:0 atIndex:1]; [enc setBuffer:t->vcache offset:0 atIndex:2];
+            [enc setBuffer:g->attn_ml offset:0 atIndex:3]; [enc setBuffer:g->attn_acc offset:0 atIndex:4];
+            [enc setBytes:&D length:4 atIndex:5]; [enc setBytes:&nq length:4 atIndex:6]; [enc setBytes:&nkv length:4 atIndex:7]; [enc setBytes:&mc length:4 atIndex:8];
+            [enc setBytes:&blk length:4 atIndex:9]; [enc setBuffer:g->cells offset:(NSUInteger)z0 * mc * 4u atIndex:10];
+            [enc setBuffer:g->ncells offset:(NSUInteger)z0 * 4u atIndex:11]; [enc setBytes:&nbmax length:4 atIndex:12];
+            [enc dispatchThreadgroups:MTLSizeMake(nbmax, nkv, nz) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            [enc setComputePipelineState:g->p_attn_gmerge];
+            [enc setBuffer:g->attn_ml offset:0 atIndex:0]; [enc setBuffer:g->attn_acc offset:0 atIndex:1];
+            [enc setBuffer:g->agate offset:qo atIndex:2]; [enc setBuffer:g->gated offset:qo atIndex:3];
+            [enc setBytes:&D length:4 atIndex:4]; [enc setBytes:&nq length:4 atIndex:5]; [enc setBytes:&blk length:4 atIndex:6];
+            [enc setBuffer:g->ncells offset:(NSUInteger)z0 * 4u atIndex:7]; [enc setBytes:&nbmax length:4 atIndex:8];
+            [enc dispatchThreadgroups:MTLSizeMake(nq, nz, 1) threadsPerThreadgroup:MTLSizeMake(D, 1, 1)];
+            g->n_disp += 2u;
+        }
         q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
         return;
     }

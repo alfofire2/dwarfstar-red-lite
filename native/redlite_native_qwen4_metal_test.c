@@ -449,6 +449,7 @@ int main(int argc, char **argv) {
         double worst = 0.0;
         CHECK(rl_qwen4_metal_gather_selftest(&worst, err, sizeof(err)), "gathered attention: %s", err);
         printf("redlite-qwen4 Metal gathered attention test: OK (split-K over 100 to 2052 gathered positions, head size 256 grouped and 64 per head,\n"
+               "  and a chunk of five cell rows of 1 to 2052 positions, two tokens per dispatch,\n"
                "  against a double-precision attention over the same cells: worst %.2e of the largest value, bound 1e-05)\n", worst);
     }
     CHECK(rl_qwen4_fixture_temp_path(path, sizeof(path)), "cannot create a private temporary directory");
