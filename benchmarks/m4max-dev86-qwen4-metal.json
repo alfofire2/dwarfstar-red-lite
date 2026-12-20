@@ -1114,6 +1114,22 @@
     "note": "two MTP steps per generated token run beside the trunk and their drafts are thrown away: this is the cost of measuring, not a speculation speed"
    },
    "runs": "one run per prompt with the flag and one without (single runs)"
+  },
+  "products_dispatched_twice": {
+   "what": "every decode product dispatched a second time right after the first (same kernel and input), to see whether a 2-row verify could skip two-vector kernels",
+   "command": "the speed command, 64 tokens, RL_QWEN4_PROFILE=1, 17408 MiB",
+   "time": "2026-12-20 06:07",
+   "profile_1_wall_ms": {
+    "once": 13.583,
+    "twice": 18.245,
+    "twice_except_output_head": 17.334
+   },
+   "gpu_busy_ms": {
+    "once": 13.026,
+    "twice": 17.66,
+    "twice_except_output_head": 16.731
+   },
+   "note": "temporary code, not committed"
   }
  },
  "fourth_round": {

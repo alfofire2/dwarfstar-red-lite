@@ -676,7 +676,11 @@ snapshot after row 0); the Qwen4 backend has not:
 
 The batched prefill path is not a substitute: its products (row kernels for chunks, the MPS GEMM from 32 tokens) and
 its expert executor sum in another order, so a near-tie could change the greedy text. Running the 1-row decode twice
-per round costs two steps for at most two tokens, so it cannot gain. An estimate, not a measurement: with dev45's
+per round costs two steps for at most two tokens, so it cannot gain. Nor do the weights come back from a cache when a
+product is dispatched twice in a row: with every decode product dispatched a second time (same kernel, same input,
+right after the first; a 64-token run of the speed command, profile 1, ISTA IQ3_S, 2026-12-20 06:07) the step went
+from 13.58 to 18.25 ms wall (GPU busy 13.03 to 17.66 ms), 17.33 ms when the output head was left single. A verify pass
+needs the two-vector kernels. An estimate, not a measurement: with dev45's
 ratio (a 2-row verify at 1.35 times a step, 18.8 ms), one block step with the head per round (2.1 ms) and one without
 it after an accepted draft (about 1 ms), depth 1 would give about 87 tok/s on code and 79 on prose, against 71.
 

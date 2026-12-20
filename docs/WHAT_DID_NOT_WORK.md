@@ -497,7 +497,8 @@ them.
   writing the state after row 0 to a snapshot (and the swap on a rejected draft); the per-row attention, PLE ring and
   indexer pool updates of the decode; the expert path once per row; logits for both rows; the MTP block's KV entry at
   the accepted position. Running the 1-row decode twice per round instead costs two steps for at most two tokens:
-  no gain by construction.
+  no gain by construction. The weights are not reused from a cache either: dispatching every decode product a second
+  time right after the first took the step from 13.58 to 18.25 ms (profile 1, 64 tokens, ISTA IQ3_S).
 
 - **GitHub CI green (dev28): not reached, then removed (2026-10-03).** GitHub refused to start hosted jobs on
   this account ("recent account payments have failed or your spending limit needs to be increased"). The
