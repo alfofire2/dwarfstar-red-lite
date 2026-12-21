@@ -162,7 +162,13 @@ a pinned llama.cpp with the settings measured on the M4 Max 48 GiB:
 - Unsloth's UD-Q4_K_XL with the MTP head: 106 tok/s decode, 880 to 915 tok/s prompt ingestion, a 262,144-token
   context (three passphrases found in a 251K-token prompt, decode still 88 tok/s there).
 - The hard agent suite: 12 of 12 in about 290 s per run, where CG2 takes 710 to 984 s.
-- Not measured on 24 GiB. Plan of the native port and all numbers: `docs/REDLITE_DEV86_QWEN4_PLAN.md`.
+- Not measured on 24 GiB, and nothing can be until another 24 GiB Mac is available (the M4 Pro test machine is gone
+  since 2026-12-20). Plan of the native port and all numbers: `docs/REDLITE_DEV86_QWEN4_PLAN.md`.
+- **Unreleased: it needs a checkout of this repository.** The 0.9.8 Homebrew formula and release tarball carry only
+  the Qwen3 tools (`redlite-generate`, `redlite-server`, `redlite-engine` and the 0.9.8 launcher, which has no
+  `--qwen4`), and `scripts/package_release.sh` does not package `redlite-qwen4-server` or Qwen4's llama.cpp yet. From
+  a checkout: `scripts/install.sh` (or `./bin/redlite`), `make native` for the native server, then the commands
+  below. `redlite doctor` lists which Qwen4 pieces are in place.
 - `redlite serve --qwen4 NAME --native` serves it on Red Lite's own runtime instead (`redlite-qwen4-server`: the
   same OpenAI API, reasoning and tool calls; its chat template gives llama.cpp's ids on 10 conversations). Past 2048
   positions it now decodes about 67 tok/s at a 20K-token prompt, 78 with the MTP draft (was 30), and reads such a
@@ -315,7 +321,7 @@ weights is dense. The other ~17 GiB are routed experts, of which a token touches
 | Memory model | dense weights mapped in place; routed experts in a bounded LRU cache (`--cache-mib`, 4 GiB on 24 GiB machines) or all resident (`--cache-mib full`) | whole model resident, or CPU mmap with bounded expert residency |
 | Entry points | `redlite chat`, `redlite serve --native`, `redlite-generate`, `redlite-server` | `redlite plan / run / serve / bench` |
 | Correctness reference | pinned llama.cpp, used as a test oracle only and never linked | llama.cpp itself |
-| Validated on | M4 Max 48 GiB and M4 Pro 24 GiB (regression suite at every release) | M4 Pro 24 GiB |
+| Validated on | M4 Max 48 GiB, and M4 Pro 24 GiB until 2026-12-20 (no longer available) | M4 Pro 24 GiB |
 
 ## Measured performance
 
@@ -446,7 +452,8 @@ Records of the earlier rows: `benchmarks/m4max-48gb-native-dev19.json` (dev19–
 - **One or two sequences.** By default the server runs one request at a time (others wait in a FIFO queue) and
   keeps the state of the last conversation only: a request that extends it exactly reuses it, any other request
   resets the engine. With every expert resident, `--parallel 2` serves two at once (dev56).
-- **Tested only on Apple M4 chips** (M4 Pro 24 GiB and M4 Max 48 GiB). The release binaries are built for M1 and
+- **Tested only on Apple M4 chips** (M4 Max 48 GiB, and M4 Pro 24 GiB until 2026-12-20, when that test machine
+  stopped being available; no new 24 GiB numbers since). The release binaries are built for M1 and
   later, and the Metal kernels compile on any Apple GPU, but M1, M2 and M3 have never run them.
 - **macOS 27.0.1 GPU driver.** On macOS 27.0.1 (26A434) the Mac kernel-panicked in Apple's GPU driver
   (`IOGPUFamily`, same offset each time) while Red Lite ran Metal work: twice on an M4 Max, once on a user's M5 16 GB
@@ -489,8 +496,8 @@ works: say which chip it was and paste the `--stats` line of one answer.
 # Launcher (0.2)
 
 The sections below describe the llama.cpp-based launcher: the memory planner, the pinned
-engines and the M4 Pro 24 GiB presets. It remains the field-validated path on the 24 GiB
-M4 Pro.
+engines and the M4 Pro 24 GiB presets. It was field-validated on the 24 GiB M4 Pro (no longer
+available since 2026-12-20; the records below stay as dated observations).
 
 ## Launcher (0.2): requirements and quick start
 

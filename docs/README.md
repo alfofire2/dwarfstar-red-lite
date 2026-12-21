@@ -2,8 +2,8 @@
 
 Every milestone document states what was implemented, how it was validated (machine,
 commit, command) and a **Scope boundary** of what it does not claim. "Validated" always
-names the machine: the M4 Pro 24 GiB (field target) or the M4 Max 48 GiB (development
-machine). "Tested synthetically" means model-free tests only.
+names the machine: the M4 Pro 24 GiB (field target, no longer available since 2026-12-20; its
+records stay) or the M4 Max 48 GiB (development machine). "Tested synthetically" means model-free tests only.
 
 ## Start here
 
@@ -12,8 +12,8 @@ machine). "Tested synthetically" means model-free tests only.
 | [../README.md](../README.md) | The guide: install, FAQ, what runs, measured performance per Mac, correctness, limits, coding agents |
 | [FINDINGS.md](FINDINGS.md) | **Read first.** What we learned, with charts: where a token's time goes, speed by release vs llama.cpp, exact MTP speculation, 24 GiB cache options, long context, correctness, a better 2-bit file, coding agents |
 | [WHAT_DID_NOT_WORK.md](WHAT_DID_NOT_WORK.md) | Every reverted attempt, correctness trap and unreached target, with the measurement that decided it |
-| [ROADMAP.md](ROADMAP.md) | Where things stand after 0.9.1 and what comes next |
-| [../CHANGELOG.md](../CHANGELOG.md) | Every release from 0.6.1 back to 0.3.0, then every dev milestone |
+| [ROADMAP.md](ROADMAP.md) | The state at 0.9.1 and what comes next for Qwen3-Next (later releases: CHANGELOG; Qwen4: the dev86 test plan) |
+| [../CHANGELOG.md](../CHANGELOG.md) | The unreleased work, then every release from 0.9.8 back to 0.2.0 with its dev milestones |
 
 The project site, [redlite.alfonsodaniello.it](https://redlite.alfonsodaniello.it/), renders these pages with a
 search (`scripts/dev/build_site.py`).

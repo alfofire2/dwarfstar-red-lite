@@ -2,11 +2,15 @@
 
 Status: baseline measured; the launcher serves Qwen4 through llama.cpp (section 4), also as a sub-agent
 (`redlite delegate`, [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md)). Native port: the CPU reference is
-checked against llama.cpp (stages 1 and 2); the Metal decode, the batched prefill and the tokenizer exist (stages 3
-and 4). The Metal path matches the CPU reference on two real files over short prompts (up to 68 tokens), at about a
-third of llama.cpp's decode speed with MTP drafts and a tenth of its prompt speed (ISTA IQ3_S); it is a tool, not
-served. With the MTP block's drafts (section 7, `generate --metal --mtp`, the greedy ids unchanged) the decode gains
-16 % on code and 7 % on prose (84.5 and 77.5 tok/s against llama.cpp's 105.2 and 86.4). Apple M4 Max 48 GiB (macOS 27.0.1), 2026-12-09/10 and 2026-12-18/20. The M4 Pro 24 GiB was offline: no number here is from a 24 GiB Mac.
+checked against llama.cpp (stages 1 and 2); the Metal decode, the batched prefill, the tokenizer, the MTP block with
+depth-1 speculation and a server exist (stages 3 to 5, sections 7 and 8), and the first part of the long-context
+work is done (stage 6, section 9). The Metal path matches the CPU reference on two real files over short prompts
+and on ISTA IQ3_S to 4248 positions. On ISTA IQ3_S with every expert resident it decodes about 72 tok/s, 84 to 86
+with its MTP drafts on code, against llama.cpp's 77.8 without drafts and 105.2 with them, and reads a 1546-token
+prompt at about 850 tok/s, where llama.cpp reads 3440 tokens at 1193 (stage 3 and section 7). `redlite serve --qwen4 --native` serves it behind the OpenAI API;
+llama.cpp stays the default. Apple M4 Max 48 GiB (macOS 27.0.1), 2026-12-09/10 and 2026-12-18/20. No number here
+is from a 24 GiB Mac, and none can be measured until another one is available: the M4 Pro 24 GiB test machine is
+gone since 2026-12-20.
 
 Goal: replace Qwen3-Coder-Next by Qwen4-35B-A3B (Qwen, 2026-12-04, Apache 2.0) for long autonomous coding tasks:
 reasoning on, a context of at least 262K, and at equal memory a better file than a generic runner allows (24 GiB
@@ -95,7 +99,8 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
   72 s (one run each, 80 requests, ingestion 934 tok/s, decode 101 tok/s). Within a session a request re-reads only
   the new tokens; a new session re-reads pi's 5.8K-token system prompt.
 - **Any OpenAI client** can use `http://127.0.0.1:8080/v1` with the model id `qwen4-35b-a3b`. For another machine
-  add `--host 0.0.0.0 --engine-args --api-key KEY`.
+  add `--host 0.0.0.0 --engine-args --api-key-file FILE`: a key given on the command line (`--api-key KEY`) is
+  visible to every user of the Mac in the process list, a key in a file is not.
 
 ## 5. Stages of the native port
 
@@ -512,7 +517,8 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
    positions the block choice runs on the GPU, the decode is one command buffer per token again, the attention over
    the kept blocks runs on split-K kernels and the MTP verify works there; 67 tok/s at 20K positions, 78 with
    `--mtp` (M4 Max, ISTA IQ3_S). Half or 8-bit KV and contexts above 65536 are not done.
-7. 24 GiB: bounded cache with 4 to 5 bit experts against the 3-bit file, on the M4 Pro; Red Lite mixes.
+7. 24 GiB: bounded cache with 4 to 5 bit experts against the 3-bit file; Red Lite mixes. Not runnable for now: it
+   was planned on the M4 Pro 24 GiB, which is gone since 2026-12-20, and needs another 24 GiB Mac.
 
 Each stage keeps the project's rule: a CPU reference, a parity tool, and a real-model run before "validated".
 What the port has to beat on 48 GiB is the table of section 2: 106 tok/s decode and 880 to 915 tok/s ingestion.
@@ -754,8 +760,8 @@ alternated runs each, +2.1 %), profile 1 19.49 against 19.69 ms per pass, within
   of the Metal test included).
 - Validated on a real model, M4 Max 48 GiB only: stage A against llama.cpp on UD-Q4_K_XL (48 and 60 ids) and on ISTA
   IQ3_S from llama.cpp's `eh_proj` output; stage B against the CPU reference on ISTA IQ3_S (56 and 68 positions) and
-  UD-Q4_K_XL (56 positions). Short prompts only: the block was not checked past 2048 positions, where the
-  attention becomes sparse. Stage C on ISTA IQ3_S with every expert resident (18432 MiB): passes bit-identical to
+  UD-Q4_K_XL (56 positions). Short prompts only: the block was not checked against the CPU past 2048 positions,
+  where the attention becomes sparse (the verify pass past 2048, bit-identical to single steps: section 9). Stage C on ISTA IQ3_S with every expert resident (18432 MiB): passes bit-identical to
   single steps over 60 and 2200 ids, the greedy ids with `--mtp` equal to those without on three prompts.
 - Not done: speculation with a bounded cache (the pass needs GPU-routed decode with every expert resident, block
   included: 18432 MiB for ISTA IQ3_S, so not on 24 GiB) or on UD-Q4_K_XL (its full residency does not fit with the
@@ -976,7 +982,8 @@ CHECK: YES`.
 
 ## Scope boundary
 
-- Every number is from the M4 Max 48 GiB with llama.cpp. Nothing was measured on 24 GiB, and Strata was not run.
+- Every number is from the M4 Max 48 GiB, through llama.cpp or Red Lite's native code as each section says. Nothing
+  was measured on 24 GiB (the M4 Pro 24 GiB test machine is gone since 2026-12-20), and Strata was not run.
 - The agent suites cannot rank Qwen4 files; a harder long-task suite is needed before choosing the 24 GiB file.
   That suite (xhard, `scripts/dev/agent_tasks_xhard.py`) ran twice on five builds on the M4 Max and did not rank
   them ([REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md), section 8); nothing of it ran on 24 GiB.
@@ -990,13 +997,14 @@ CHECK: YES`.
   one-turn prefix.
 - The Metal decode and prefill match the CPU reference on two files (ISTA IQ3_S, UD-Q4_K_XL) over 68 tokens with a
   4096 MiB cache, and on ISTA IQ3_S over 2551 tokens (2545 prompt ids, block choice from position 2051) with
-  17408 MiB, on the M4 Max only. Its speed (ISTA IQ3_S, one 1546-token prompt, three runs: 109 tok/s prompt,
-  62.6 tok/s decode after the attention and GPU-routing changes) is still below llama.cpp's 75 tok/s without drafts
-  on UD-Q4_K_XL and far below it on the prompt. The native server (section 8) runs it behind the OpenAI API, at about
-  67 tok/s past 2048 positions after stage 6 (78 with drafts; section 9).
+  17408 MiB, and over 4248 positions after stage 6 (section 9), on the M4 Max only. Its speed after the third round
+  (ISTA IQ3_S, one 1546-token prompt, three runs: 849 tok/s prompt, 70.9 tok/s decode) is below llama.cpp's on the
+  same file (1193 and 77.8 without drafts, 105.2 with them on code). The native server (section 8) runs it behind the
+  OpenAI API, at about 67 tok/s past 2048 positions after stage 6 (78 with drafts; section 9).
 - The parity oracle must run on Metal: llama.cpp's CPU backend quantizes the activations, and its worst layer
   differs by the order of 1e-2 (3.1e-2 on UD-IQ3_XXS, 6.7e-2 on ISTA IQ3_S; `docs/WHAT_DID_NOT_WORK.md`).
 - The selection is checked against llama.cpp up to 2200 positions (at most 38 of 550 blocks dropped), and the Metal
   choice against the CPU reference up to 4248 positions (section 9). Contexts where most blocks are dropped (131K,
   262K) are not checked.
-- The field-validation workflow step for Qwen4 was written but not run (the M4 Pro runner is offline).
+- The field-validation workflow step for Qwen4 was written but never run: the M4 Pro runner it was written for is
+  gone (2026-12-20). The workflow runs by hand on any self-hosted Apple Silicon runner registered later.

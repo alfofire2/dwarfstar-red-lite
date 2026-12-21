@@ -7,7 +7,8 @@ what did not, and where the limits are. Every number names its machine and comes
 something new.
 
 Machines: an **Apple M4 Max with 48 GiB** (the development machine) and an **Apple M4 Pro with 24 GiB** (the
-target class). No result is carried over from one to the other.
+target class, used until 2026-12-20, when it stopped being available: its numbers stay as dated measurements, and
+nothing newer is measured on 24 GiB). No result is carried over from one to the other.
 
 ## 1. The idea: an 80B model that touches 3 % of itself per token
 
@@ -440,7 +441,7 @@ and energy. One weekend on the M4 Max 48 GiB compared:
 - **eight speculation settings** of the MTP head on UD-Q4_K_XL.
 
 Every number here is llama.cpp 3a4d304 on Metal behind `redlite serve --qwen4`, not Red Lite's own Metal code, and
-nothing was run on a 24 GiB Mac. Each setting ran once, the xhard suite twice per file, plus seven runs at `low` on four of the files. Decode is the median of three 400-token greedy runs; energy is
+nothing was run on a 24 GiB Mac (none is available since 2026-12-20). Each setting ran once, the xhard suite twice per file, plus seven runs at `low` on four of the files. Decode is the median of three 400-token greedy runs; energy is
 the GPU counter alone, because the CPU counters do not move without root on macOS 27.
 
 <p align="center"><img src="img/qwen4_files_decode.svg" alt="Decode speed on code and prose of the Qwen4 builds on the M4 Max"></p>
