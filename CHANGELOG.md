@@ -1,13 +1,32 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 — 2026-12-21
+
+**Qwen4-35B-A3B, and a local sub-agent.** The first release with a second model family. Everything about Qwen4 was
+measured on the M4 Max 48 GiB only; nothing for it has been measured on a 24 GiB Mac.
+- **`redlite serve --qwen4 NAME`** serves Qwen4-35B-A3B through a pinned llama.cpp with thinking, the MTP draft and
+  a 262,144-token context (106 tok/s decode on Unsloth's UD-Q4_K_XL). Its llama.cpp is not in the Homebrew formula
+  or the tarball: build it from a checkout with `scripts/bootstrap_qwen4.sh`, or point
+  `REDLITE_QWEN4_LLAMA_SERVER` at a llama-server built at that commit.
+- **`redlite serve --qwen4 NAME --native`** serves it on Red Lite's own Metal runtime, which the formula and the
+  tarball now carry (`redlite-qwen4-server`): about 72 tok/s, 85 with the exact MTP draft, on ISTA-DASLab's IQ3_S
+  with every expert resident. Slower than llama.cpp, so llama.cpp stays the default.
+- **`redlite delegate`** hands one coding task to the local model through the pi agent, and
+  **`redlite setup-claude-code`** installs the skill with which Claude Code plans and reviews while Qwen4 writes.
+- The sections below are the work in the order it was done, newest first.
+
+**Checked for this release on the M4 Max 48 GiB** (2026-12-21, at the merge of the two pull requests below): the
+Qwen3 regression suite 60 of 60, the Qwen4 Metal checks against the CPU reference, the native Qwen4 server check
+with and without the MTP draft, the API key on the real native server (401 without it, the answer with it), and one
+real `redlite delegate` run that started its own server with `--build` and `--idle-unload` and fixed a failing test
+file in 13 s.
 
 **The roadmap of today.** `docs/ROADMAP.md` is rewritten for 2026-12-21: what is released through 0.9.8, what is on
 `main` unreleased (Qwen4: the launcher, the sub-agent, the native runtime, the MTP draft, the native server, long
 contexts), what comes next in the Qwen4 plan's order, what cannot be done without a 24 GiB Mac, and what is out of
 scope.
 
-**The next release can carry Qwen4** (no release cut, the version stays 0.9.8).
+**The release carries Qwen4.**
 - **Lookup**: `redlite-qwen4` and `redlite-qwen4-server` are found as `redlite-server` is, the checkout's
   `.deps/redmetal` first, then PATH (Homebrew, the release tarball's `bin/`). Qwen4's llama-server is
   `REDLITE_QWEN4_LLAMA_SERVER` when set (then only it), else the checkout's `.deps/llama.cpp-qwen4`; never PATH, where
@@ -16,9 +35,9 @@ scope.
   flags (`-mcpu=apple-m1`, macOS 14; their model-free selftests run) and `python/integrations/claude-code/redlite-worker`,
   where the packaged launcher reads the skill, so `redlite setup-claude-code` works from an installed copy. Qwen4's
   llama.cpp is not packaged. INSTALL.md says so.
-- **`scripts/dev/brew_formula.py`** writes the next formula: it installs the skill folder, tests
-  `redlite-qwen4-server --help`, and its caveats say how to serve Qwen4. `Formula/redlite.rb` stays 0.9.8's. README:
-  the Qwen4 sentence and a release checklist.
+- **`scripts/dev/brew_formula.py`** writes the formula: it installs the skill folder, tests
+  `redlite-qwen4-server --help`, and its caveats say how to serve Qwen4. README: the Qwen4 sentence and the
+  release steps.
 
 **An API key for the native servers.**
 - **`--api-key-file FILE`** on `redlite-server` and `redlite-qwen4-server`, implemented once in the server core

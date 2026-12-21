@@ -51,7 +51,7 @@
     {"@type": "Question", "name": "Which Mac do I need?",
      "acceptedAnswer": {"@type": "Answer", "text": "An Apple Silicon Mac with 24 GB of memory or more. It was tested on an M4 Pro 24 GiB and an M4 Max 48 GiB. The binaries are built for M1 and later, but M1, M2 and M3 have not been tested yet."}},
     {"@type": "Question", "name": "Does it run Qwen4?",
-     "acceptedAnswer": {"@type": "Answer", "text": "Not in a release yet. On main, after 0.9.8, redlite serve --qwen4 serves Qwen4-35B-A3B through a pinned llama.cpp (about 105 tokens per second on code on an M4 Max 48 GB), and redlite delegate hands it coding tasks as a sub-agent. Red Lite's own Qwen4 runtime is experimental and slower than llama.cpp. Nothing for Qwen4 has been measured on a 24 GB Mac."}}
+     "acceptedAnswer": {"@type": "Answer", "text": "Yes, from release 0.10.0. redlite serve --qwen4 serves Qwen4-35B-A3B through a pinned llama.cpp (about 105 tokens per second on code on an M4 Max 48 GB), and redlite delegate hands it coding tasks as a sub-agent. Red Lite's own Qwen4 runtime is experimental and slower than llama.cpp. Nothing for Qwen4 has been measured on a 24 GB Mac."}}
   ]
 }
 </script>
@@ -576,7 +576,7 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
 
   <section aria-labelledby="qwen4">
     <div class="wrap">
-      <p class="eyebrow"><b>Qwen4</b> · unreleased, on main after 0.9.8</p>
+      <p class="eyebrow"><b>Qwen4</b> · from release 0.10.0</p>
       <h2 id="qwen4">Qwen4-35B-A3B as a local sub-agent.</h2>
       <p class="intro">Work in progress, measured on one Mac, an M4 Max 48 GB. Nothing for Qwen4 has been measured on
         a 24 GB Mac yet.</p>
@@ -633,7 +633,7 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
         <p>The files are 2- and 3-bit quantizations, so answers differ from the full-precision model. The runtime
           itself gives the same tokens as llama.cpp on the same file, checked on every change.</p></details>
       <details><summary>Does it run Qwen4?</summary>
-        <p>Not in a release yet. On main, after 0.9.8, <code>redlite serve --qwen4</code> serves Qwen4-35B-A3B through
+        <p>Yes, from release 0.10.0. <code>redlite serve --qwen4</code> serves Qwen4-35B-A3B through
           a pinned llama.cpp (about 105 tok/s on code on an M4 Max 48 GB), and <code>redlite delegate</code> hands it
           coding tasks as a sub-agent. Red Lite's own Qwen4 runtime is experimental and slower than llama.cpp. Nothing
           for Qwen4 has been measured on a 24 GB Mac.</p></details>
