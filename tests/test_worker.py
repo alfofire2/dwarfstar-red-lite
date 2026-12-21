@@ -212,6 +212,37 @@ print(json.dumps({"type": "message_end", "message": {"role": "assistant", "conte
                                                        "usage": {"input": 1, "output": 1, "cacheRead": 0}}}), flush=True)
 """
 
+FAKE_PI_REFUSED = """#!/usr/bin/env python3
+import json
+print(json.dumps({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error",
+                                                       "errorMessage": "401: invalid API key"}}), flush=True)
+"""
+
+
+class RefusedRequestTests(unittest.TestCase):
+    """pi exits 0 when the server refuses the request (a key it was not given, a server error): not a DONE."""
+
+    def test_a_refused_request_is_a_failure(self):
+        with tempfile.TemporaryDirectory() as d:
+            bin_dir, work = Path(d) / "bin", Path(d) / "work"
+            bin_dir.mkdir(), work.mkdir()
+            (bin_dir / "pi").write_text(FAKE_PI_REFUSED)
+            (bin_dir / "pi").chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}), \
+                    mock.patch.object(worker, "server_ok", return_value=True):
+                r = worker.delegate("task", work, port=8099, timeout=60, log_dir=Path(d) / "logs")
+        self.assertEqual((r["ok"], r["exit"]), (False, 1))
+        text = worker.format_report(r)
+        self.assertTrue(text.startswith("DELEGATE FAILED: the model request failed: 401"), text)
+        self.assertIn("--api-key-file", text)
+
+    def test_an_error_pi_recovered_from_is_not_a_failure(self):
+        refused = json.dumps({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error"}})
+        fine = json.dumps({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}})
+        self.assertEqual(worker.read_pi_events(refused)["model_error"], "the request failed")
+        self.assertEqual(worker.read_pi_events(refused + "\n" + fine)["model_error"], "")
+
+
 
 class StartedServerTests(unittest.TestCase):
     """The server `redlite delegate` starts by itself: its command line, checked without starting anything."""

@@ -193,8 +193,9 @@ The client sends the key as a bearer token: an OpenAI SDK takes it as its API ke
 and sends `Authorization: Bearer KEY` itself. For pi on the other machine, `redlite setup-pi --qwen4
 --host MAC --api-key-file FILE` writes a provider whose `apiKey` is the command `!head -n 1 FILE`: pi reads the key at
 request time and `models.json` never holds it (FILE is a copy of the key file on that machine). `redlite delegate`
-sends no key: it finds a protected server through `GET /health`, then pi's requests get 401. Start the server it
-uses without `--api-key-file` (on 127.0.0.1), or let it start one.
+sends no key: it finds a protected server through `GET /health`, then pi's first request gets 401 and the command
+ends with `DELEGATE FAILED: the model request failed: 401 ...` and exit code 1 (seen on the real native server on
+2026-12-21). Start the server it uses without `--api-key-file` (on 127.0.0.1), or let it start one.
 The Hermes agent is one such caller: its configuration was not changed in this milestone, and no run over the network
 is recorded here.
 

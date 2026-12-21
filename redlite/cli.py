@@ -727,7 +727,7 @@ exit codes:
   124  DELEGATE STOPPED: time limit reached
   125  DELEGATE STOPPED: the loop guard stopped the reasoning
   126  DELEGATE STOPPED: a tool call hung after its command was killed
-  1    DELEGATE FAILED: no run could start (pi missing, no server)
+  1    DELEGATE FAILED: no run could start (pi missing, no server), or the server refused the request
   other  pi's own exit code (DELEGATE FAILED: pi exit N)
 A stop leaves the files the model changed in place. Guide: docs/REDLITE_DEV86_SUBAGENT.md"""
 
