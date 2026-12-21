@@ -4,7 +4,8 @@
 #                                                disk; REDLITE_QWEN4_CACHE_MIB=N: the expert cache, default 4096)
 # Four parity runs (token by token; prefill in chunks of 16, in chunks of 5, in one chunk of 512, each then decoding)
 # and one chat answer written twice, by the CPU reference and by Metal: the text must be the same. With a cache of
-# 17408 MiB or more, also the MTP verify against single steps (bit for bit) and the chat answer with --mtp.
+# 17408 MiB or more, also the MTP verify against single steps (bit for bit, depth 1 and 2) and the chat answer with
+# --mtp and --mtp --mtp-depth 2 (with --long also the depth-2 verify over the 2545 ids, past the indexer's 2048).
 # --long adds two runs on tests/fixtures/qwen4_long_ids.txt (2545 ids of docs/REDLITE_DEV20_BATCHED_PREFILL.md at
 # 9c84a5e, tokenized with --no-special): its first 600 ids then 8 decoded (decode attention over 600 positions), and all
 # of them then 6 decoded (the block choice drops blocks from position 2051 on). The CPU reference makes the second one
@@ -65,15 +66,27 @@ fi
 # or more they run at REDLITE_QWEN4_MTP_CACHE_MIB (default 18432; ISTA IQ3_S needs 10496 slots).
 if (( CACHE >= 17408 )); then
   MTP_CACHE="${REDLITE_QWEN4_MTP_CACHE_MIB:-18432}"
-  "$BIN" metal-parity "$MODEL" --tokens "$CHAT" --verify --cache-mib "$MTP_CACHE" --threads "$THREADS" ${PLE[@]+"${PLE[@]}"} > "$OUT/metal_verify.log" 2>&1
-  rc=$?; line="$(grep '^MTP verify' "$OUT/metal_verify.log" | tail -1)"
-  echo "qwen4.metal_verify: ${line:-no result (exit $rc): $(tail -1 "$OUT/metal_verify.log")}"
-  [[ $rc -eq 0 && "$line" == *": OK:"* ]] || fail=1
+  verify() {   # name, ids, depth
+    "$BIN" metal-parity "$MODEL" --tokens "$2" --verify --mtp-depth "$3" --cache-mib "$MTP_CACHE" --threads "$THREADS" ${PLE[@]+"${PLE[@]}"} > "$OUT/$1.log" 2>&1
+    local rc=$? line
+    line="$(grep '^MTP verify' "$OUT/$1.log" | tail -1)"
+    echo "qwen4.$1: ${line:-no result (exit $rc): $(tail -1 "$OUT/$1.log")}"
+    [[ $rc -eq 0 && "$line" == *": OK:"* ]] || fail=1
+  }
+  verify metal_verify "$CHAT" 1
+  verify metal_verify_d2 "$CHAT" 2
+  if [[ "${2:-}" == "--long" ]]; then verify metal_verify_d2_2545 "$LONG" 2; fi
   gen gen_metal_mtp --metal --batch 512 --cache-mib "$MTP_CACHE" --mtp
   if [[ -s "$OUT/gen_metal.txt" ]] && cmp -s "$OUT/gen_metal.txt" "$OUT/gen_metal_mtp.txt"; then
     echo "qwen4.metal_mtp_greedy: OK (--mtp writes the same text as the Metal decode)"
   else
     echo "qwen4.metal_mtp_greedy: DIFFERENT"; echo "  Metal       $(tr '\n' ' ' < "$OUT/gen_metal.txt")"; echo "  Metal --mtp $(tr '\n' ' ' < "$OUT/gen_metal_mtp.txt")"; fail=1
+  fi
+  gen gen_metal_mtp2 --metal --batch 512 --cache-mib "$MTP_CACHE" --mtp --mtp-depth 2
+  if [[ -s "$OUT/gen_metal.txt" ]] && cmp -s "$OUT/gen_metal.txt" "$OUT/gen_metal_mtp2.txt"; then
+    echo "qwen4.metal_mtp2_greedy: OK (--mtp --mtp-depth 2 writes the same text as the Metal decode)"
+  else
+    echo "qwen4.metal_mtp2_greedy: DIFFERENT"; echo "  Metal         $(tr '\n' ' ' < "$OUT/gen_metal.txt")"; echo "  Metal depth 2 $(tr '\n' ' ' < "$OUT/gen_metal_mtp2.txt")"; fail=1
   fi
 fi
 exit $fail

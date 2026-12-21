@@ -128,6 +128,8 @@ typedef struct {
     uint64_t mtp_steps;
     uint32_t verify;                       /* 1: rl_qwen4_metal_verify2 runs (stats.mtp, GPU routing, the fused decode) */
     uint64_t verify_passes, verify_rejects;
+    uint32_t verify3;                      /* 1: the three-row pass of depth 2 runs too (rl_qwen4_metal_verify with n = 3) */
+    uint64_t verify3_passes;
     uint32_t gpu_select;                   /* 1: past the indexer's top-k the kept blocks are chosen on the GPU (stage 6) */
 } rl_qwen4_metal_stats;
 
@@ -171,6 +173,15 @@ int rl_qwen4_metal_mtp_fill(rl_qwen4 *m, const float *h, const uint32_t *tokens,
  * full, or, without stats.gpu_select, the second position past the indexer's top-k): step one token instead. */
 int rl_qwen4_metal_verify2(rl_qwen4 *m, const uint32_t *tokens, float *logits, float *h_out, char *error, size_t cap);
 int rl_qwen4_metal_reject_last(rl_qwen4 *m, char *error, size_t cap);
+/* The same for n = 2 or 3 tokens (depth 2: the pending token and two drafts; needs stats.verify3 for 3): logits n x vocab,
+ * h_out n x hc x hidden. rl_qwen4_metal_take_back(m, rows), right after, takes the last `rows` (1 .. n - 1) back: the
+ * DeltaNet state of the last kept row is the snapshot the pass wrote after it, the n-gram history and ring are restored,
+ * the position steps back (verify2 = verify with n = 2, reject_last = take_back of one row). */
+int rl_qwen4_metal_verify(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *logits, float *h_out, char *error, size_t cap);
+int rl_qwen4_metal_take_back(rl_qwen4 *m, uint32_t rows, char *error, size_t cap);
+/* A hash of the Metal trunk's recurrent state (the buffers rl_qwen4_metal_mark copies, the n-gram history, the positions):
+ * equal hashes = bit-identical state, for the verify checks. 0 without the backend. */
+uint64_t rl_qwen4_metal_state_hash(rl_qwen4 *m);
 
 /* dev86 (native server): a copy of the Metal trunk's state taken now (the DeltaNet states, the PLE ring, the n-gram
  * history, the position; host memory of rl_qwen4_metal_mark_bytes, allocated on the first call), and the return to it:
