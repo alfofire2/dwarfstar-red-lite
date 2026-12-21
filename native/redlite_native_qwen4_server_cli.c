@@ -9,6 +9,7 @@
  *   redlite-qwen4-server MODEL [--ple TABLE] [--host H] [--port P] [--context N] [--cache-mib N] [--batch N] [--mtp]
  *                        [--max-tokens N] [--temperature T] [--top-k K] [--top-p P] [--min-p M]
  *                        [--presence-penalty P] [--frequency-penalty F] [--queue N] [--no-reuse] [--threads N]
+ *                        [--api-key-file FILE]
  *
  * One request at a time (the core's FIFO queue). The prompt is the request rendered with Qwen4's template; thinking is on
  * unless the request sets reasoning_effort "off"/"none" or chat_template_kwargs.enable_thinking false, and comes back as
@@ -251,6 +252,8 @@ static void usage(FILE *out) {
         "  --ple FILE          the GGUF holding the n-gram table (default: the model file, or its part 2)\n"
         "  --host H            bind address (default 127.0.0.1)\n"
         "  --port P            TCP port (default 8080; 0 = ephemeral)\n"
+        "  --api-key-file FILE every request but GET /health needs \"Authorization: Bearer KEY\", KEY the first line of\n"
+        "                      FILE (no key on the command line: the process list would show it)\n"
         "  --context N         positions of state (default 32768); a request's prompt must fit, its answer stops at the end\n"
         "  --cache-mib N       routed-expert cache in MiB (default 18432: every expert of ISTA IQ3_S and the MTP block's)\n"
         "  --batch N           prompt tokens per prefill chunk (default 512, at most 32768 / top-k)\n"
@@ -297,6 +300,8 @@ int main(int argc, char **argv) {
     scfg.default_top_p = 0.95f;
     uint32_t context = 32768u, cache_mib = 18432u, batch = 512u, threads = 0u;
     int reuse = 1, mtp = 0;
+    const char *key_file = NULL;
+    static char api_key[RL_SERVER_MAX_API_KEY + 1u];
     for (int i = 2; i < argc; ++i) {
         if (strcmp(argv[i], "--no-reuse") == 0) { reuse = 0; continue; }
         if (strcmp(argv[i], "--mtp") == 0) { mtp = 1; continue; }
@@ -307,6 +312,7 @@ int main(int argc, char **argv) {
         if (strcmp(o, "--ple") == 0) ple = v;
         else if (strcmp(o, "--host") == 0) scfg.host = v;
         else if (strcmp(o, "--port") == 0) { good = parse_u32(v, &u) && u <= 65535u; scfg.port = (uint16_t)u; }
+        else if (strcmp(o, "--api-key-file") == 0) key_file = v;
         else if (strcmp(o, "--context") == 0) good = parse_u32(v, &context) && context >= 64u;
         else if (strcmp(o, "--cache-mib") == 0) good = parse_u32(v, &cache_mib) && cache_mib > 0u;
         else if (strcmp(o, "--batch") == 0) good = parse_u32(v, &batch) && batch > 0u;
@@ -323,13 +329,18 @@ int main(int argc, char **argv) {
         if (!good) { fprintf(stderr, "invalid value for %s: %s\n", o, v); return 2; }
     }
 
+    char error[512] = {0};
+    if (key_file) {   /* before the model: a bad key file fails at once */
+        if (!rl_server_read_api_key(key_file, api_key, sizeof(api_key), error, sizeof(error))) { fprintf(stderr, "%s\n", error); return 2; }
+        scfg.api_key = api_key;
+    }
+
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = on_signal;
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
-    char error[512] = {0};
     const double t_open = now_ms();
     rl_gguf_model g;
     if (!rl_gguf_model_open(model, &g, error, sizeof(error))) { fprintf(stderr, "model open failed: %s\n", error); return 1; }

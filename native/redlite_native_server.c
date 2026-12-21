@@ -1229,6 +1229,7 @@ static const char *status_text(int status) {
     switch (status) {
         case 200: return "OK";
         case 400: return "Bad Request";
+        case 401: return "Unauthorized";
         case 404: return "Not Found";
         case 405: return "Method Not Allowed";
         case 408: return "Request Timeout";
@@ -1244,8 +1245,8 @@ static const char *status_text(int status) {
 static int send_response(int fd, int status, const char *content_type, const char *body, size_t len) {
     char head[512];
     const int n = snprintf(head, sizeof(head),
-        "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
-        status, status_text(status), content_type, len);
+        "HTTP/1.1 %d %s\r\n%sContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+        status, status_text(status), status == 401 ? "WWW-Authenticate: Bearer\r\n" : "", content_type, len);
     return n > 0 && (size_t)n < sizeof(head) && send_all(fd, head, (size_t)n) && send_all(fd, body, len);
 }
 
@@ -1254,7 +1255,7 @@ static void send_json_error(int fd, int status, const char *message) {
     const char *type = status >= 500 ? "server_error" : "invalid_request_error";
     sb_puts(&b, "{\"error\":{\"message\":");
     json_str(&b, message, strlen(message));
-    sb_printf(&b, ",\"type\":\"%s\",\"param\":null,\"code\":null}}", type);
+    sb_printf(&b, ",\"type\":\"%s\",\"param\":null,\"code\":%s}}", type, status == 401 ? "\"invalid_api_key\"" : "null");
     if (!b.oom) send_response(fd, status, "application/json", b.data, b.len);
     sb_free(&b);
 }
@@ -1266,8 +1267,26 @@ typedef struct {
     size_t body_len;
 } http_request;
 
-/* Returns 0 on success, otherwise the HTTP status to answer with (-1: connection unusable). */
-static int read_request(int fd, http_request *req, char *msg, size_t msg_cap) {
+/* 1 when the Authorization value v[0..e) (leading blanks skipped, inside one header line) is "Bearer KEY" with this
+ * key. The scheme is case-insensitive (RFC 7235); the token is compared in time that depends on the key's length only. */
+static int bearer_matches(const char *v, const char *e, const char *key) {
+    while (e > v && (e[-1] == ' ' || e[-1] == '\t')) e--;
+    if (e - v < 7 || strncasecmp(v, "Bearer", 6) != 0 || (v[6] != ' ' && v[6] != '\t')) return 0;
+    const char *t = v + 7;
+    while (t < e && (*t == ' ' || *t == '\t')) t++;
+    const size_t tlen = (size_t)(e - t), klen = strlen(key);
+    volatile unsigned char diff = (unsigned char)(tlen != klen);
+    for (size_t i = 0; i < klen; ++i) diff |= (unsigned char)(key[i] ^ (i < tlen ? t[i] : 0));
+    return diff == 0;
+}
+
+static int is_health(const http_request *req) {
+    return strcmp(req->method, "GET") == 0 && (strcmp(req->path, "/health") == 0 || strcmp(req->path, "/v1/health") == 0);
+}
+
+/* Returns 0 on success, otherwise the HTTP status to answer with (-1: connection unusable). With api_key set, a request
+ * without the right key (GET /health excepted) is answered 401 before its body is read into memory or parsed. */
+static int read_request(int fd, http_request *req, const char *api_key, char *msg, size_t msg_cap) {
     memset(req, 0, sizeof(*req));
     char *buf = (char *)malloc(RL_SERVER_MAX_HEADER + 1u);
     if (!buf) { set_error(msg, msg_cap, "out of memory"); return 500; }
@@ -1282,6 +1301,8 @@ static int read_request(int fd, http_request *req, char *msg, size_t msg_cap) {
         len += (size_t)r;
         buf[len] = '\0';
         header_end = strstr(buf, "\r\n\r\n");
+        /* a NUL byte hides the end of the headers from strstr: refuse it now rather than wait for the timeout */
+        if (!header_end && memchr(buf, '\0', len)) { free(buf); set_error(msg, msg_cap, "NUL byte in the request headers"); return 400; }
     }
     const size_t header_len = (size_t)(header_end - buf) + 4u;
 
@@ -1300,7 +1321,7 @@ static int read_request(int fd, http_request *req, char *msg, size_t msg_cap) {
 
     /* headers */
     long long content_length = -1;
-    int chunked = 0;
+    int chunked = 0, bad_length = 0, auth_headers = 0, auth_ok = 0;
     for (char *h = line_end + 2; h < header_end;) {
         char *e = strstr(h, "\r\n");
         if (!e || e > header_end) break;
@@ -1314,16 +1335,33 @@ static int read_request(int fd, http_request *req, char *msg, size_t msg_cap) {
                 errno = 0;
                 const long long cl = strtoll(v, &endp, 10);
                 while (endp && endp < e && (*endp == ' ' || *endp == '\t')) endp++;
-                if (errno || cl < 0 || endp != e || (content_length >= 0 && content_length != cl)) {
-                    free(buf); set_error(msg, msg_cap, "invalid Content-Length"); return 400;
-                }
-                content_length = cl;
+                if (errno || cl < 0 || endp != e || (content_length >= 0 && content_length != cl)) bad_length = 1;
+                else content_length = cl;
             } else if (name_len == 17 && strncasecmp(h, "Transfer-Encoding", 17) == 0) {
                 chunked = 1;
+            } else if (api_key && name_len == 13 && strncasecmp(h, "Authorization", 13) == 0) {
+                auth_headers++;   /* two Authorization headers are refused, whatever they hold */
+                auth_ok = bearer_matches(v, e, api_key);
             }
         }
         h = e + 2;
     }
+    if (api_key && (auth_headers != 1 || !auth_ok) && !is_health(req)) {
+        /* drop a body that came with the headers or follows them (bounded), so the client reads the 401, not a reset */
+        if (!chunked && !bad_length && content_length > 0 && content_length <= (long long)RL_SERVER_MAX_BODY) {
+            size_t left = (size_t)content_length - (len - header_len < (size_t)content_length ? len - header_len : (size_t)content_length);
+            while (left) {
+                const ssize_t r = recv(fd, buf, left < RL_SERVER_MAX_HEADER ? left : RL_SERVER_MAX_HEADER, 0);
+                if (r < 0 && errno == EINTR) continue;
+                if (r <= 0) break;
+                left -= (size_t)r;
+            }
+        }
+        free(buf);
+        set_error(msg, msg_cap, auth_headers ? "invalid API key" : "missing API key: send Authorization: Bearer KEY");
+        return 401;
+    }
+    if (bad_length) { free(buf); set_error(msg, msg_cap, "invalid Content-Length"); return 400; }
     if (chunked) { free(buf); set_error(msg, msg_cap, "chunked request bodies are not supported"); return 501; }
     if (content_length < 0) content_length = 0;
     if (content_length > (long long)RL_SERVER_MAX_BODY) { free(buf); set_error(msg, msg_cap, "request body too large"); return 413; }
@@ -1902,7 +1940,7 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
                               chat_queue *q, unsigned long request_no) {
     char msg[256] = {0};
     http_request req;
-    const int status = read_request(fd, &req, msg, sizeof(msg));
+    const int status = read_request(fd, &req, cfg->api_key, msg, sizeof(msg));
     if (status < 0) { close_client(fd); return; }
     if (status > 0) { send_json_error(fd, status, msg); close_client(fd); return; }
 
@@ -1968,6 +2006,37 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
     close_client(fd);
 }
 
+int rl_server_read_api_key(const char *path, char *key, size_t key_cap, char *error, size_t error_cap) {
+    if (!key || key_cap <= RL_SERVER_MAX_API_KEY) { set_error(error, error_cap, "API key buffer too small"); return 0; }
+    key[0] = '\0';
+    FILE *f = fopen(path, "rb");
+    if (!f) { set_error(error, error_cap, "cannot read the API key file %s: %s", path, strerror(errno)); return 0; }
+    char line[RL_SERVER_MAX_API_KEY + 64u];
+    size_t n = 0;
+    int c, too_long = 0;
+    while ((c = fgetc(f)) != EOF && c != '\n') {
+        if (n < sizeof(line)) line[n++] = (char)c; else too_long = 1;
+    }
+    const int failed = ferror(f);
+    fclose(f);
+    size_t a = 0;
+    while (a < n && (line[a] == ' ' || line[a] == '\t' || line[a] == '\r')) a++;
+    while (n > a && (line[n - 1] == ' ' || line[n - 1] == '\t' || line[n - 1] == '\r')) n--;
+    int bad = 0;
+    for (size_t i = a; i < n; ++i) bad |= (unsigned char)line[i] < 0x21u || (unsigned char)line[i] > 0x7eu;
+    const char *why = failed ? "cannot be read" : too_long || n - a > RL_SERVER_MAX_API_KEY ? "has a first line longer than 512 bytes"
+                    : n == a ? "has an empty first line" : bad ? "has a first line with a byte that is not visible ASCII" : NULL;
+    if (why) {
+        memset(line, 0, sizeof(line));
+        set_error(error, error_cap, "the API key file %s %s", path, why);
+        return 0;
+    }
+    memcpy(key, line + a, n - a);
+    key[n - a] = '\0';
+    memset(line, 0, sizeof(line));
+    return 1;
+}
+
 void rl_server_config_default(rl_server_config *cfg) {
     memset(cfg, 0, sizeof(*cfg));
     cfg->host = "127.0.0.1";
@@ -2030,7 +2099,10 @@ int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
         close(lfd);
         return 0;
     }
-    printf("redlite-server listening on http://%s:%u (model %s)\n", cfg->host, port, backend->model_id);
+    if (!cfg->api_key && strcmp(cfg->host, "127.0.0.1") != 0 && strcmp(cfg->host, "localhost") != 0 && strcmp(cfg->host, "::1") != 0)
+        fprintf(stderr, "[redlite-server] warning: bound to %s without --api-key-file: anyone who reaches it can use it\n", cfg->host);
+    printf("redlite-server listening on http://%s:%u (model %s%s)\n", cfg->host, port, backend->model_id,
+           cfg->api_key ? ", API key required" : "");
     fflush(stdout);
 
     unsigned long request_no = 0;

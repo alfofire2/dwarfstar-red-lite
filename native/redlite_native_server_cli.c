@@ -6,7 +6,7 @@
  *
  *   redlite-server MODEL [--host H] [--port P] [--context N] [--cache-mib N] [--batch N]
  *                  [--max-tokens N] [--temperature T] [--top-k K] [--top-p P] [--queue N]
- *                  [--no-reuse] [--cpu]
+ *                  [--no-reuse] [--cpu] [--api-key-file FILE]
  *
  * POST /v1/chat/completions (stream true/false), GET /v1/models, GET /health.
  * Requests run one at a time in arrival order (FIFO queue in the server core; dev56 --parallel 2: two at a time,
@@ -402,6 +402,8 @@ static void usage(FILE *out) {
         "Usage: redlite-server MODEL [options]\n\n"
         "  --host H            bind address (default 127.0.0.1)\n"
         "  --port P            TCP port (default 8080; 0 = ephemeral)\n"
+        "  --api-key-file FILE every request but GET /health needs \"Authorization: Bearer KEY\", KEY the first line of\n"
+        "                      FILE (no key on the command line: the process list would show it)\n"
         "  --context N         KV cache positions per request (default 4096)\n"
         "  --cache-mib N|full  routed-expert cache in MiB (default 4096); full = every expert of the file (preloaded)\n"
         "  --batch N           prompt tokens per batched prefill chunk (default 2048)\n"
@@ -461,7 +463,8 @@ int main(int argc, char **argv) {
     rl_engine_config cfg;
     rl_engine_config_default(&cfg);
     int reuse = 1;
-    const char *state_dir = NULL;
+    const char *state_dir = NULL, *key_file = NULL;
+    static char api_key[RL_SERVER_MAX_API_KEY + 1u];
     uint32_t state_max_mib = 8192u;
     uint32_t mtp_max_context = 0u, steer_tokens = 0u, steer_first = 16u, steer_last = 31u, parallel = 1u;
     int lookup = 0;
@@ -489,6 +492,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i - 1], "--top-k") == 0) { if (!parse_u32(v, &scfg.default_top_k)) return 2; }
         else if (strcmp(argv[i - 1], "--top-p") == 0) { if (!parse_f32(v, &scfg.default_top_p) || scfg.default_top_p <= 0.0f) return 2; }
         else if (strcmp(argv[i - 1], "--queue") == 0) { if (!parse_u32(v, &scfg.queue_max)) return 2; }
+        else if (strcmp(argv[i - 1], "--api-key-file") == 0) key_file = v;
         else if (strcmp(argv[i - 1], "--state-dir") == 0) state_dir = v;
         else if (strcmp(argv[i - 1], "--mtp") == 0) cfg.mtp_path = v;
         else if (strcmp(argv[i - 1], "--mtp-max-context") == 0) { if (!parse_u32(v, &mtp_max_context)) return 2; }
@@ -514,6 +518,10 @@ int main(int argc, char **argv) {
     sigaction(SIGTERM, &sa, NULL);
 
     char error[512] = {0};
+    if (key_file) {   /* before the model: a bad key file fails at once */
+        if (!rl_server_read_api_key(key_file, api_key, sizeof(api_key), error, sizeof(error))) { fprintf(stderr, "%s\n", error); return 2; }
+        scfg.api_key = api_key;
+    }
     const double t_open = now_ms();
     cfg.enable_cpu = use_cpu;
     cfg.enable_gpu = !use_cpu;
