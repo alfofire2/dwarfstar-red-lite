@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**The roadmap of today.** `docs/ROADMAP.md` is rewritten for 2026-12-21: what is released through 0.9.8, what is on
+`main` unreleased (Qwen4: the launcher, the sub-agent, the native runtime, the MTP draft, the native server, long
+contexts), what comes next in the Qwen4 plan's order, what cannot be done without a 24 GiB Mac, and what is out of
+scope.
+
 **The next release can carry Qwen4** (no release cut, the version stays 0.9.8).
 - **Lookup**: `redlite-qwen4` and `redlite-qwen4-server` are found as `redlite-server` is, the checkout's
   `.deps/redmetal` first, then PATH (Homebrew, the release tarball's `bin/`). Qwen4's llama-server is
