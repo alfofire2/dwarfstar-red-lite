@@ -727,9 +727,11 @@ static int metal_verify(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, uint32_
         if (rl_qwen4_metal_state_hash(m) != ref_hash[i + good - 1u]) { printf("  state after the pass at %u (%u of %u rows kept): DIFFERENT\n", i, good, k); bad++; }
         i += good;
     }
-    printf("MTP verify, depth %u, vs single Metal steps (%u ids, expert cache %u MiB): %s: %u passes of up to %u rows (from position %u past the indexer's top-k), "
+    char sparse[64] = "none past the indexer's top-k";
+    if (first_sparse != UINT32_MAX) snprintf(sparse, sizeof(sparse), "past the indexer's top-k from position %u", first_sparse);
+    printf("MTP verify, depth %u, vs single Metal steps (%u ids, expert cache %u MiB): %s: %u passes of up to %u rows (%s), "
            "three rows kept in %u, two in %u, one in %u (%u take-backs), %u single steps; %u rows and %u states compared, %u not bit-identical\n",
-           depth, n, cache_mib, bad || !passes ? "FAILED" : "OK", passes, rows, first_sparse == UINT32_MAX ? 0u : first_sparse, kept_n[3], kept_n[2], kept_n[1],
+           depth, n, cache_mib, bad || !passes ? "FAILED" : "OK", passes, rows, sparse, kept_n[3], kept_n[2], kept_n[1],
            backs, singles, rows_cmp, states, bad);
     rc = bad || !passes ? 1 : 0;
 close:
