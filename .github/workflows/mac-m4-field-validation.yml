@@ -1,7 +1,11 @@
 name: Red Lite M4 Field Validation
 
-# Automatic triggers disabled on 2026-09-08: validation runs locally on the test machine
-# (scripts/regress_m4.sh). Re-enable by restoring the push/pull_request triggers.
+# The step list below is the record of what "field validation" means; add a parity step here for every new native
+# stage. Automatic triggers disabled on 2026-09-08: validation runs locally on the test machine
+# (scripts/regress_m4.sh). It was written for a self-hosted M4 Pro 24 GiB runner, which is gone since 2026-12-20, so
+# it is manual only and has no runner today: a run started now waits in the queue until GitHub drops it. It runs on
+# any self-hosted Apple Silicon runner registered later (labels self-hosted, macOS, ARM64) with the repository
+# variables below set. Keep the push/pull_request triggers off unless such a runner is online.
 on:
   workflow_dispatch:
 
@@ -14,7 +18,7 @@ concurrency:
 
 jobs:
   m4-field-validation:
-    name: M4 Pro 24GB field validation
+    name: Apple Silicon field validation (self-hosted)
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 45
     env:
