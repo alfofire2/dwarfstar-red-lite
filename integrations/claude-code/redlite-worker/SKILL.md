@@ -32,7 +32,18 @@ TASK
   worker can go on, and if its tool call still hangs the run ends with `DELEGATE STOPPED` (tool call hung). After a
   loop or a hung tool call the command starts the task again once by itself (`--retries`, within the same
   `--timeout`); a `DELEGATE STOPPED` you see is what was left after that. Then the worker's own summary, the files
-  changed, and the run's numbers. If no server is running it starts one (about 15 seconds).
+  changed, and the run's numbers.
+- If no server answers on the port, the command starts one (`redlite serve --qwen4`, detached; it keeps running
+  after the task). It prints one line on stderr, `no server on port P: starting one, waiting up to 600 s`, with the
+  server's log path, then nothing until the model is loaded: 3 to 17 s in 39 starts on the M4 Max 48 GiB during
+  the evaluations, with the model files mostly in the file cache (a first start after a reboot reads them from the
+  SSD; not measured). It waits at most 600 s; if the server exits
+  first or does not answer by then, the command ends with `DELEGATE FAILED` and the log path, so read that log
+  before retrying.
+- The server it starts uses the default build for this Mac and keeps the model loaded. `--build NAME` (a path or a
+  name such as `ista-iq3s`) and `--idle-unload SECONDS` (the model leaves memory after that long without a request
+  and the next request loads it again) change that; `REDLITE_DELEGATE_BUILD` and `REDLITE_DELEGATE_IDLE_UNLOAD` set
+  them once. They do nothing when a server is already running.
 
 ## The brief
 
