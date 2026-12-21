@@ -5,7 +5,7 @@ names its machine and comes from the page it links: [CHANGELOG](../CHANGELOG.md)
 Qwen4 plan [REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md) and its test plan
 [REDLITE_DEV86_QWEN4_TESTPLAN.md](REDLITE_DEV86_QWEN4_TESTPLAN.md). Estimates are not results.
 
-## Released, through 0.9.8 (2026-10-21)
+## Released for Qwen3, through 0.9.8 (2026-10-21)
 
 Qwen3-Next-80B-A3B and Qwen3-Coder-Next on Red Lite's own Metal runtime, with the launcher, Homebrew and the
 release tarball. The 0.9 releases, in short:
@@ -24,7 +24,7 @@ release tarball. The 0.9 releases, in short:
 
 Earlier releases: the CHANGELOG. Speeds by release against llama.cpp and MLX: FINDINGS, section 3.
 
-## On `main`, not released
+## Released in 0.10.0 (2026-12-21)
 
 Qwen4-35B-A3B (dev86, merged on 2026-12-20). Everything below was measured on the M4 Max 48 GiB only.
 
@@ -43,8 +43,8 @@ Qwen4-35B-A3B (dev86, merged on 2026-12-20). Everything below was measured on th
 - **Long contexts, first part:** past 2048 positions the block choice runs on the GPU; 67 tok/s at a 20K-token
   prompt, 78 with the MTP draft, prompt about 730 tok/s. Through pi the hard suite passed 5 of 6 in 287 s, where
   llama.cpp passes 12 of 12 in about 290 s at 100 tok/s, so llama.cpp stays the default.
-- **Packaging:** the next release tarball and formula can carry the Qwen4 tools and the skill; Qwen4's llama.cpp is
-  not packaged. Until a release is cut, Qwen4 needs a checkout.
+- **Packaging:** the release tarball and the Homebrew formula carry the Qwen4 tools and the skill; Qwen4's
+  llama.cpp is not packaged (a checkout builds it, or `REDLITE_QWEN4_LLAMA_SERVER` names one).
 
 ## Next
 

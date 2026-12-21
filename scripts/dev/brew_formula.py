@@ -6,7 +6,7 @@
 
 The repository is its own tap: brew tap alfofire2/redlite https://github.com/alfofire2/dwarfstar-red-lite, then
 brew trust --tap alfofire2/redlite (Homebrew 7 refuses formulae from untrusted taps) and brew install redlite.
-The formula installs the native binaries (Qwen3-Next and, from the release after 0.9.8, Qwen4's redlite-qwen4 and
+The formula installs the native binaries (Qwen3-Next and, from 0.10.0, Qwen4's redlite-qwen4 and
 redlite-qwen4-server), the stdlib-only `redlite` CLI and the redlite-worker skill from the tarball, plus `hf` for
 `redlite download`. Formula/redlite.rb is written only at a release: until then it stays the last release's.
 """
