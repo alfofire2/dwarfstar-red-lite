@@ -981,6 +981,33 @@ CHECK: YES`.
   The prompt past 2048 positions (733 tok/s at 20K, 816 at 6K) is still below llama.cpp's 880 to 915.
 - Speeds are medians of three alternated runs of one prompt per length; nothing on 24 GiB.
 
+## 10. MTP depth 2 (stage 5, second part)
+
+Depth 1 (section 7) drafts one token per pass. Depth 2 runs the block a second time from its own output and the first
+draft, and the trunk verifies both drafts and computes the next position in one three-row pass, keeping three, two or
+one of its rows.
+
+**Estimate, written before the kernels** (2026-12-21, from the numbers of sections 7 and 9, ISTA IQ3_S, 18432 MiB, M4
+Max 48 GiB). A depth-1 pass costs, on code, 1.887 tokens / 84.49 tok/s = 22.3 ms wall: the two-row pass (19.85 ms in
+profile 1), the drafting block step with the head (about 1.2 ms), the head-less block step that rewrites the block's
+K/V at the kept draft's position (about 0.7 ms, on 89 % of the passes) and the host's argmaxes. Profile 2 put the
+second row at +6.1 ms (routed experts 2.69, Gated DeltaNet 1.33, attention 0.73, router and shared expert 0.33, head
+0.29, indexer 0.16); a third row should cost about the same, since none of these is shared between rows except the
+dense weights' reads. Depth 2 adds to a pass: the third row (+6.1), the second drafting step with the head (+1.2) and a
+second rewrite step when both drafts are kept (+0.7 on 77 % of the passes, +0.5): about 22.3 + 7.8 = 30.1 ms. With the
+measured acceptance (`--mtp-measure`, section 7):
+
+| Prompt | Tokens per pass, depth 1 / 2 | Depth 1 measured | Depth 2 estimate |
+|---|---|---:|---:|
+| code, 400 tokens | 1.887 / 2.655 | 84.49 tok/s (22.3 ms per pass) | 2.655 / 30.1 ms = **88 tok/s** (+4 %) |
+| prose, 400 tokens | 1.715 / 2.139 | 77.50 tok/s (22.1 ms) | 2.139 / 29.9 ms = **72 tok/s** (-7 %) |
+| the 1546-token speed prompt | 1.905 / 2.619 | 85.67 tok/s (22.2 ms) | 2.619 / 30.0 ms = **87 tok/s** (+2 %) |
+
+So depth 2 as a fixed setting can win a few percent on code and lose on prose; the third row's cost decides it.
+llama.cpp on UD-Q4_K_XL went from 96.7 to 105.9 tok/s on code (+9.5 %) and from 86.3 to 88.0 on prose between depth 1
+and 2 (the speculation sweep of 2026-12-18, `REDLITE_DEV86_SUBAGENT.md` section 5), with a third row that costs it about as much. Depth 2 stays an option
+(`--mtp-depth 2`) unless the measurement below says otherwise.
+
 ## Scope boundary
 
 - Every number is from the M4 Max 48 GiB, through llama.cpp or Red Lite's native code as each section says. Nothing
