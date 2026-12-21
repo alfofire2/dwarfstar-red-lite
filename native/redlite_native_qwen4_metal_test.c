@@ -322,31 +322,37 @@ out:
 }
 
 /*
- * The MTP verify (dev86, stage C): every token stepped alone gives the reference logits and residuals; then the same
- * tokens go through rl_qwen4_metal_verify2 two at a time, the second either the true next token (kept) or a wrong one
- * (taken back with rl_qwen4_metal_reject_last). Fails unless every row of every pass, and every step after a take-back,
- * is bit-identical to the reference, and both kept and taken-back passes happened. Past the indexer's top-k the pass
- * runs with the GPU's block choice (stage 6: passes there are required), else it does not apply (-1) and a single
- * step stands in. GPU-routed decode only (the pass needs it).
+ * The MTP verify (dev86, stage C; depth 2 in its second part): every token stepped alone gives the reference logits,
+ * residuals and state hashes; then the same tokens go through rl_qwen4_metal_verify depth + 1 at a time, the pass's
+ * first `good` tokens the true ones and the rest wrong (good cycles from depth + 1 down to 1), and the wrong rows are
+ * taken back (rl_qwen4_metal_take_back). Fails unless every kept row of every pass is bit-identical to the reference,
+ * the state after every pass and take-back hashes as the reference's after the same tokens, every take-back count
+ * happened and a take-back of a whole pass is refused. Past the indexer's top-k the pass runs with the GPU's block choice
+ * (stage 6: passes there are required), else it does not apply (-1) and a single step stands in. The last tokens of
+ * the run go through a shorter pass. GPU-routed decode only (the pass needs it).
  */
-static int verify_check(const char *path, const rl_qwen4_fixture *fx, uint32_t cache_mib) {
-    static float ref[STEPS][VOCAB], ref_h[STEPS][W], lg[2 * VOCAB], hh[2 * W], res[W];
+static int verify_check(const char *path, const rl_qwen4_fixture *fx, uint32_t cache_mib, uint32_t depth) {
+    static float ref[STEPS][VOCAB], ref_h[STEPS][W], lg[3 * VOCAB], hh[3 * W], res[W];
+    static uint64_t ref_hash[STEPS];
     char err[512] = "";
     rl_qwen4 *m = NULL;
-    uint32_t passes = 0, rejects = 0, singles = 0, sparse_passes = 0;
+    const uint32_t rows = depth + 1u;
+    uint32_t passes = 0, singles = 0, sparse_passes = 0, kept_count[4] = {0, 0, 0, 0}, backs = 0;
     int rc = 1;
+    CHECK(depth == 1u || depth == 2u, "verify depth %u", depth);
     CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
     CHECK(rl_qwen4_open(path, NULL, STEPS, 4, &m, err, sizeof(err)), "open: %s", err);
     const uint32_t n_top = rl_qwen4_get_info(m)->idx_top_k / fx->kpool;
     if (!rl_qwen4_metal_open(m, cache_mib, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: Metal open: %s\n", err); rl_qwen4_close(m); return 1; }
     rl_qwen4_metal_stats st;
     rl_qwen4_metal_get_stats(m, &st);
-    if (!st.verify) { fprintf(stderr, "qwen4 metal test failed: the MTP verify is off on this backend\n"); goto out; }
-#define VFAIL(...) do { fprintf(stderr, "qwen4 metal test failed: MTP verify: " __VA_ARGS__); fprintf(stderr, "\n"); goto out; } while (0)
+    if (!st.verify || (depth == 2u && !st.verify3)) { fprintf(stderr, "qwen4 metal test failed: the MTP verify of depth %u is off on this backend\n", depth); goto out; }
+#define VFAIL(...) do { fprintf(stderr, "qwen4 metal test failed: MTP verify (depth %u): ", depth); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); goto out; } while (0)
     for (uint32_t i = 0; i < STEPS; ++i) {
         rl_qwen4_trace t;
         memset(&t, 0, sizeof(t)); t.residual = ref_h[i];
         if (!rl_qwen4_metal_step(m, test_token(i), ref[i], &t, err, sizeof(err))) VFAIL("step %u: %s", i, err);
+        ref_hash[i] = rl_qwen4_metal_state_hash(m);
     }
     {
         char e2[512] = "";
@@ -354,8 +360,11 @@ static int verify_check(const char *path, const rl_qwen4_fixture *fx, uint32_t c
     }
     rl_qwen4_metal_reset(m);
     for (uint32_t i = 0; i < STEPS;) {
-        const uint32_t toks[2] = { test_token(i), i + 1u < STEPS && i % 3u != 1u ? test_token(i + 1u) : (test_token(i + 1u) + 1u) % VOCAB };
-        const int v = i + 1u < STEPS ? rl_qwen4_metal_verify2(m, toks, lg, hh, err, sizeof(err)) : -1;
+        const uint32_t n = STEPS - i < rows ? STEPS - i : rows;   /* the run's last tokens: a shorter pass */
+        const uint32_t good = n - passes % n;                   /* true tokens at the front of the pass: n, n - 1, ..., 1 */
+        uint32_t toks[3];
+        for (uint32_t r = 0; r < n; ++r) toks[r] = r < good ? test_token(i + r) : (test_token(i + r) + 1u) % VOCAB;
+        const int v = n >= 2u ? rl_qwen4_metal_verify(m, toks, n, lg, hh, err, sizeof(err)) : -1;
         if (v == 0) VFAIL("pass at %u: %s", i, err);
         if (v < 0) {
             rl_qwen4_trace t;
@@ -365,24 +374,33 @@ static int verify_check(const char *path, const rl_qwen4_fixture *fx, uint32_t c
             singles++; i++;
             continue;
         }
-        if (memcmp(lg, ref[i], sizeof(ref[i])) != 0 || memcmp(hh, ref_h[i], sizeof(ref_h[i])) != 0) VFAIL("row 0 at %u differs from a step (logits %.3e, residual %.3e)", i, rel_diff(lg, ref[i], VOCAB, NULL), rel_diff(hh, ref_h[i], W, NULL));
         passes++;
-        sparse_passes += (i + 2u) / fx->kpool > n_top;
-        if (toks[1] == test_token(i + 1u)) {
-            if (memcmp(lg + VOCAB, ref[i + 1u], sizeof(ref[i])) != 0 || memcmp(hh + W, ref_h[i + 1u], sizeof(ref_h[i])) != 0) VFAIL("row 1 at %u differs from a step (logits %.3e, residual %.3e)", i + 1u, rel_diff(lg + VOCAB, ref[i + 1u], VOCAB, NULL), rel_diff(hh + W, ref_h[i + 1u], W, NULL));
-            i += 2u;
-        } else {
-            if (!rl_qwen4_metal_reject_last(m, err, sizeof(err))) VFAIL("take-back at %u: %s", i, err);
-            rejects++; i++;
+        sparse_passes += (i + n) / fx->kpool > n_top;
+        for (uint32_t r = 0; r < good; ++r)
+            if (memcmp(lg + (size_t)r * VOCAB, ref[i + r], sizeof(ref[i])) != 0 || memcmp(hh + (size_t)r * W, ref_h[i + r], sizeof(ref_h[i])) != 0)
+                VFAIL("row %u of the pass at %u differs from a step (logits %.3e, residual %.3e)", r, i, rel_diff(lg + (size_t)r * VOCAB, ref[i + r], VOCAB, NULL),
+                      rel_diff(hh + (size_t)r * W, ref_h[i + r], W, NULL));
+        if (good < n) {
+            char e2[512] = "";
+            if (rl_qwen4_metal_take_back(m, n, e2, sizeof(e2))) VFAIL("a take-back of the whole pass at %u was accepted", i);
+            if (!rl_qwen4_metal_take_back(m, n - good, err, sizeof(err))) VFAIL("take-back of %u rows at %u: %s", n - good, i, err);
+            backs++;
         }
+        kept_count[good]++;
+        if (rl_qwen4_metal_state_hash(m) != ref_hash[i + good - 1u]) VFAIL("the state after the pass at %u (%u of %u rows kept) differs from the steps'", i, good, n);
+        i += good;
     }
     rl_qwen4_metal_get_stats(m, &st);
-    if (passes < 4u || rejects < 2u || (st.gpu_select ? sparse_passes < 4u || singles > 1u : singles < 2u) || st.verify_passes != passes || st.verify_rejects != rejects)
-        VFAIL("%u passes (%u past the indexer's top-k), %u taken back, %u single steps (GPU block choice %u)", passes, sparse_passes, rejects, singles, st.gpu_select);
+    if (passes < 4u || kept_count[1] < 2u || kept_count[2] < 2u || (depth == 2u && kept_count[3] < 2u) ||
+        (st.gpu_select ? sparse_passes < 5u - depth || singles > 1u : singles < 2u) || st.verify_passes != passes || st.verify_rejects != backs ||
+        (depth == 2u) != (st.verify3_passes > 0u))
+        VFAIL("%u passes (%u past the indexer's top-k; three rows kept in %u, two in %u, one in %u), %u single steps (GPU block choice %u)", passes,
+              sparse_passes, kept_count[3], kept_count[2], kept_count[1], singles, st.gpu_select);
 #undef VFAIL
-    printf("redlite-qwen4 Metal MTP verify test (expert cache %u MiB, experts of width %u, block choice on the %s): OK (%d positions: %u two-token passes,\n"
-           "  %u of them past the indexer's top-k, %u taken back, %u single steps; every row and every later step bit-identical to steps of one token)\n",
-           cache_mib, fx->ffn, st.gpu_select ? "GPU" : "CPU", STEPS, passes, sparse_passes, rejects, singles);
+    printf("redlite-qwen4 Metal MTP verify test, depth %u (expert cache %u MiB, experts of width %u, block choice on the %s): OK (%d positions:\n"
+           "  %u passes of up to %u rows, %u of them past the indexer's top-k; three rows kept in %u, two in %u, one in %u (%u take-backs); %u single steps;\n"
+           "  every kept row and every later step bit-identical to steps of one token, the state hash after every pass equal to the steps')\n",
+           depth, cache_mib, fx->ffn, st.gpu_select ? "GPU" : "CPU", STEPS, passes, rows, sparse_passes, kept_count[3], kept_count[2], kept_count[1], backs, singles);
     rc = 0;
 out:
     rl_qwen4_metal_close(m);
@@ -554,7 +572,8 @@ int main(int argc, char **argv) {
     with_verify.idx_top_k = 32u;
     rl_qwen4_fixture verify_fused = with_verify;   /* 512-column down rows: the fused expert write, as the real files */
     verify_fused.ffn = 512u;
-    const int rc2 = rc || verify_check(path, &with_verify, 64u) || verify_check(path, &verify_fused, 64u) ||
+    const int rc2 = rc || verify_check(path, &with_verify, 64u, 1u) || verify_check(path, &verify_fused, 64u, 1u) ||
+                    verify_check(path, &with_verify, 64u, 2u) || verify_check(path, &verify_fused, 64u, 2u) ||
                     mark_check(path, &fixture, 13u) || mark_check(path, &kpool4, 13u);
     rl_qwen4_fixture_temp_remove(path);
     return rc2;

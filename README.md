@@ -242,7 +242,8 @@ model's own summary, the files it changed and the run's numbers.
   1546-token prompt at about 850 tok/s; llama.cpp on the same file decodes 78 tok/s without its MTP draft and about
   105 with it, and reads a 3440-token prompt at about 1190 tok/s. The native MTP block matches llama.cpp's; with its
   drafts (the greedy text unchanged) the native decode reaches about 85 tok/s on code and 77 on prose (72 without
-  them). Past 2048 positions it decodes about 67 tok/s at a 20K-token prompt, 78 with the MTP draft (was 30), and
+  them). Two drafts per pass (`--mtp-depth 2`, opt-in) add 2 to 3 % on code and on a 22K-token prompt and lose 2 % on
+  prose, so one draft stays the default. Past 2048 positions it decodes about 67 tok/s at a 20K-token prompt, 78 with the MTP draft (was 30), and
   reads such a prompt at about 730 tok/s. Through pi the hard suite took 287 s for 5 of 6 tasks at 71 tok/s decode,
   where llama.cpp takes about 290 s at 100 tok/s (one run each). So llama.cpp stays the default.
 - Plan of the native port and all numbers: `docs/REDLITE_DEV86_QWEN4_PLAN.md`.

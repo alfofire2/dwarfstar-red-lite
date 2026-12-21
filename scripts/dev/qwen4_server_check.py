@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """dev86: real-model check of redlite-qwen4-server (the native Qwen4 server), modeled on server_check.py.
 
-    python3 scripts/dev/qwen4_server_check.py MODEL [--ple TABLE] [--cache-mib 18432] [--mtp] [--max-tokens 64]
+    python3 scripts/dev/qwen4_server_check.py MODEL [--ple TABLE] [--cache-mib 18432] [--mtp [--mtp-depth 2]] [--max-tokens 64]
 
 1. greedy reference: redlite-qwen4 generate MODEL --prompt P --chat --metal --batch 512 (one user turn, thinking off)
 2. redlite-qwen4-server MODEL --port 0: the streamed greedy answer to the same turn (reasoning_effort "off") must equal
@@ -39,7 +39,7 @@ WEATHER = {"type": "function", "function": {"name": "get_weather", "description"
 
 def start(model: str, args, *extra: str):
     cmd = [str(BIN / "redlite-qwen4-server"), model, "--port", "0", "--cache-mib", str(args.cache_mib), "--context", "8192"]
-    cmd += (["--ple", args.ple] if args.ple else []) + (["--mtp"] if args.mtp else []) + list(extra)
+    cmd += (["--ple", args.ple] if args.ple else []) + (["--mtp", "--mtp-depth", str(args.mtp_depth)] if args.mtp else []) + list(extra)
     srv = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     line = srv.stdout.readline()
     import re
@@ -75,6 +75,7 @@ def main() -> int:
     ap.add_argument("--ple")
     ap.add_argument("--cache-mib", type=int, default=18432)
     ap.add_argument("--mtp", action="store_true")
+    ap.add_argument("--mtp-depth", type=int, default=1, choices=(1, 2))
     ap.add_argument("--max-tokens", type=int, default=64)
     args = ap.parse_args()
     results = {}
@@ -165,7 +166,7 @@ def main() -> int:
     for k, v in results.items():
         print(f"{'PASS' if v else 'FAIL'}  {k}")
     ok = all(results.values())
-    print(f"QWEN4 SERVER CHECK: {'YES' if ok else 'NO'}{' (--mtp)' if args.mtp else ''}")
+    print(f"QWEN4 SERVER CHECK: {'YES' if ok else 'NO'}{f' (--mtp --mtp-depth {args.mtp_depth})' if args.mtp else ''}")
     return 0 if ok else 1
 
 

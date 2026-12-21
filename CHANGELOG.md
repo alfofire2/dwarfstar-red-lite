@@ -1,5 +1,43 @@
 # Changelog
 
+## Unreleased
+
+### After 0.10.0: the pages as a newcomer reads them, and a `redlite delegate` fix
+
+- **Fix: a request the server refuses is `DELEGATE FAILED`, not `DELEGATE DONE`.** pi exits 0 when the server
+  refuses or drops the model request, so `redlite delegate` against a server started with `--api-key-file` (it sends
+  no key) printed DONE with no answer and exit code 0. It now ends with `DELEGATE FAILED: the model request failed:
+  401 ...` and exit code 1. Seen and rechecked on the real native Qwen4 server on the M4 Max 48 GiB.
+- `redlite delegate --help` lists the exit codes, which server the command starts and that it sends no key;
+  `redlite serve --qwen4` with no default build on disk lists the builds that are there.
+- README, the sub-agent guide, the skill, INSTALL.md, the formula's caveats and the site: every command checked
+  against the tools, the downloads of each Qwen4 path with their sizes, installing from the tarball without
+  Homebrew (followed literally with the published 0.10.0 files), Homebrew stopping on Command Line Tools older than
+  the system, how to stop a server, `delegate` with the native server (`--context 65536`; checked on the real model:
+  done in 13 s).
+
+### dev86: Qwen4 MTP draft at depth 2 (opt-in)
+
+Implemented and checked on the M4 Max 48 GiB, on ISTA-DASLab's IQ3_S (UD-Q4_K_XL: one short verify and one answer).
+
+- `redlite-qwen4 generate --mtp --mtp-depth 2` and `redlite-qwen4-server --mtp --mtp-depth 2` draft up to two
+  tokens per pass. The second draft comes from the MTP block's own output, while its probability of each draft is
+  `--mtp-pmin` or more (default 0.9). The trunk verifies the pending token and the drafts in one three-row pass.
+- New `rl_qwen4_metal_verify` (two or three rows) and `rl_qwen4_metal_take_back` (one or two rows). A take-back
+  restores the DeltaNet state, the n-gram history, the ring slots and the position.
+- Exact: every kept row and every state after a take-back is bit-identical to single Metal steps. This is checked by
+  `metal-parity --verify --mtp-depth 2` (60 ids, and 2545 ids in `qwen4_metal_check.sh --long`) and by the
+  model-free Metal test in `make native`. In every speed run the text was the same as without drafts.
+- Decode, medians of three runs at 400 tokens (plain / depth 1 / depth 2):
+  - code: 72.07 / 84.35 / 86.70 tok/s;
+  - prose: 72.71 / 76.44 / 74.71;
+  - a 22207-token prompt: 61.76 / 77.38 / 79.03.
+
+  That is +2 to 3 % on code and long prompts and -2 % on prose, so **depth 1 stays the default** in the CLI, the
+  server and `redlite serve --qwen4 --native`.
+- Without the probability gate, depth 2 lost on prose (67.48) and did not gain on code (83.45). See
+  `docs/WHAT_DID_NOT_WORK.md` and `docs/REDLITE_DEV86_QWEN4_PLAN.md`, section 10.
+
 ## 0.10.0 — 2026-12-21
 
 **Qwen4-35B-A3B, and a local sub-agent.** The first release with a second model family. Everything about Qwen4 was
