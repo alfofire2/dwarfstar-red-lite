@@ -57,8 +57,10 @@ def cmd_doctor(args) -> int:
             "cmake": shutil.which("cmake") is not None,
             "xcode_clang": shutil.which("clang") is not None,
             "hf": shutil.which("hf") is not None or shutil.which("huggingface-cli") is not None,
+            "pi": shutil.which("pi") is not None,   # dev86: the coding agent `redlite delegate` drives (optional)
         },
         "engines": status,
+        "worker_skill": worker_skill_status(),
     }
     if args.json:
         print(json.dumps(out, indent=2))
@@ -82,9 +84,24 @@ def cmd_doctor(args) -> int:
         _print_gpu_advice(hw, wired)
         for k, v in out["dependencies"].items():
             print(f"{k:13}: {'OK' if v else 'MISSING'}")
+        width = max(map(len, status))
         for k, v in status.items():
-            print(f"{k:18}: {'READY' if v else 'NOT BUILT'}")
+            print(f"{k:{width}}: {'READY' if v else 'NOT BUILT'}")
+        skill = [f"{where}{'' if state == 'current' else ' (older copy: run redlite setup-claude-code again)'}"
+                 for where, state in out["worker_skill"].items() if state]
+        print(f"worker skill  : {', '.join(skill) if skill else 'not installed (redlite setup-claude-code)'}")
     return 0 if hw.is_apple_silicon else 1
+
+
+def worker_skill_status() -> dict[str, str | None]:
+    """dev86: the redlite-worker skill in ~/.claude (global) and in ./.claude (this project): "current" when it equals
+    this checkout's copy, "outdated" when it differs, None when absent."""
+    source = CLAUDE_SKILL.read_text() if CLAUDE_SKILL.is_file() else None
+    out = {}
+    for where, base in (("global", Path.home()), ("project", Path.cwd())):
+        f = base / ".claude" / "skills" / "redlite-worker" / "SKILL.md"
+        out[where] = None if not f.is_file() else "current" if source is None or f.read_text() == source else "outdated"
+    return out
 
 
 def cmd_pressure(args) -> int:
@@ -261,9 +278,10 @@ def cmd_models(args) -> int:
         print(json.dumps(variants, indent=2))
         return 0
     
-    print("variant      approx GB   quality               default mode")
+    width = max(len(k) for k in VARIANTS)
+    print(f"{'variant':{width}} {'approx GB':>9}   {'quality':20} default mode")
     for v in VARIANTS.values():
-        print(f"{v.key:12} {v.nominal_gb:9.2f}   {v.quality:20} {v.recommended_mode}")
+        print(f"{v.key:{width}} {v.nominal_gb:9.2f}   {v.quality:20} {v.recommended_mode}")
     return 0
 
 
@@ -575,15 +593,22 @@ QWEN4_NATIVE_CONTEXT = 65536
 QWEN4_NATIVE_CACHE_MIB = 18432
 
 
+def qwen4_model_arg(name: str) -> Path:
+    """dev86: the model argument of `redlite serve --qwen4` (and `redlite delegate --build`): a path, or a name
+    (ista-iq3s, swift-q4, qwen4-swift-q4, a build's folder) resolved in the models folder; exits on an unknown name."""
+    model = Path(name).expanduser()
+    if not model.is_file():
+        try:
+            model = resolve_qwen4_model(NATIVE_MODELS_DIR, name)
+        except ValueError as e:
+            _die(str(e))
+    return model
+
+
 def _serve_qwen4(args) -> int:
     """dev86: Qwen4-35B-A3B through the llama.cpp of scripts/bootstrap_qwen4.sh, or with --native through
     redlite-qwen4-server (the native runtime, no third-party engine)."""
-    model = Path(args.model).expanduser() if args.model else None
-    if model and not model.is_file():   # a name: ista-iq3s, swift-q4, qwen4-swift-q4, a build's folder
-        try:
-            model = resolve_qwen4_model(NATIVE_MODELS_DIR, args.model)
-        except ValueError as e:
-            _die(str(e))
+    model = qwen4_model_arg(args.model) if args.model else None
     hw = detect(model.parent if model else NATIVE_MODELS_DIR)
     _require_apple(hw)
     model = model or select_qwen4_model(NATIVE_MODELS_DIR, hw.ram_bytes)
@@ -604,6 +629,9 @@ def _serve_qwen4(args) -> int:
         mtp_on = big and not args.no_mtp
         print(f"[redlite] native Qwen4 server: model {model.name}, context {context}, expert cache {cache} MiB, MTP "
               f"{'on' if mtp_on else 'off'}, thinking on (the client sets reasoning_effort: off, low, high, xhigh)")
+        if args.host not in ("127.0.0.1", "localhost", "::1"):
+            print(f"[redlite] warning: redlite-qwen4-server has no API key option; anyone who reaches {args.host}:"
+                  f"{args.port} can use it (llama.cpp, without --native, takes --engine-args --api-key-file FILE)")
         try:
             return run_qwen4_server(qwen4_native_server_cmd(str(model), args.host, args.port, context, str(ple) if ple else None,
                                                             cache, mtp_on, args.batch, args.extra), args.dry_run)
@@ -659,7 +687,8 @@ def cmd_delegate(args) -> int:
     kw = dict(port=args.port, context=args.context, thinking=None if args.thinking == "default" else args.thinking,
               timeout=args.timeout, session=args.session, start_server=not args.no_start,
               loop_guard=not args.no_loop_guard, context_files=not args.no_context_files, progress=progress,
-              tool_timeout=args.tool_timeout, retries=args.retries)
+              tool_timeout=args.tool_timeout, retries=args.retries, idle_unload=args.idle_unload,
+              build=str(qwen4_model_arg(args.build)) if args.build and not args.no_start else None)
     cwd = Path(args.cwd).expanduser()
     report = worker.delegate_reviewed(task, cwd, rounds=args.review, **kw) if args.review else worker.delegate(task, cwd, **kw)
     print(json.dumps(report, indent=2) if args.json else worker.format_report(report))
@@ -683,6 +712,8 @@ def cmd_serve(args) -> int:
 
 
 def _serve_native(args) -> int:
+    if args.extra:   # run_native_server takes none: they used to be dropped without a word
+        _die("--engine-args is not passed to redlite-server; its options are the ones redlite serve --native lists")
     hw = detect(Path(args.model).parent if args.model else NATIVE_MODELS_DIR)
     _require_apple(hw)
     if args.model:
@@ -758,19 +789,20 @@ def cmd_sweep(args) -> int:
     )
 
 
-def _add_plan_args(p, model_optional: bool = False):
-    p.add_argument("model", nargs="?" if model_optional else None,
-                   help="Path to a Qwen3-Next GGUF" + (" (--native: default, the best one in the models folder)" if model_optional else ""))
-    p.add_argument("--mode", choices=["auto", "metal-resident", "ssd-cpu"], default="auto")
-    p.add_argument("-c", "--context", type=int, default=None)
+def _add_plan_args(p, optional_model_help: str | None = None, context_help: str = "context positions (default: the plan's)"):
+    p.add_argument("model", nargs="?" if optional_model_help else None, help=optional_model_help or "Path to a Qwen3-Next GGUF")
+    p.add_argument("--mode", choices=["auto", "metal-resident", "ssd-cpu"], default="auto",
+                   help="launcher execution mode (default auto: the plan's choice)")
+    p.add_argument("-c", "--context", type=int, default=None, help=context_help)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="redlite", description="Apple-Silicon-only oversized MoE runtime launcher")
+    p = argparse.ArgumentParser(prog="redlite", description="DwarfStar Red Lite: Qwen MoE models on Apple Silicon "
+                                                         "(native runtime and launcher)")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 
-    s = sub.add_parser("doctor", help="Check Apple Silicon hardware, memory and dependencies")
+    s = sub.add_parser("doctor", help="Check Apple Silicon hardware, memory, dependencies, engines and the Qwen4 pieces")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_doctor)
 
@@ -784,7 +816,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_pressure)
 
-    s = sub.add_parser("models", help="List curated Qwen3-Next 80B variants")
+    s = sub.add_parser("models", help="List the curated downloads (Qwen3-Next, Qwen3-Coder-Next, Qwen4, MTP heads)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_models)
 
@@ -793,20 +825,22 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_plan)
 
-    s = sub.add_parser("bootstrap", help="Build pinned Metal + oversized engines")
+    s = sub.add_parser("bootstrap", help="Build the launcher's pinned llama.cpp and oversized-moe-runtime (Qwen4's "
+                                         "llama.cpp: scripts/bootstrap_qwen4.sh)")
     s.add_argument("-j", "--jobs", type=int)
     s.set_defaults(func=cmd_bootstrap)
 
-    s = sub.add_parser("setup-pi", help="Configure the pi coding agent for a local redlite serve --native")
-    s.add_argument("--port", type=int, default=8080)
+    s = sub.add_parser("setup-pi", help="Configure the pi coding agent for a local redlite serve --native (Qwen3) or --qwen4")
+    s.add_argument("--port", type=int, default=8080, help="the server's port (default 8080)")
     # dev65: 64K, the agent window that measured best (hard suite, CF2, M4 Max: 16/18 at 64K, 10/18 at 32K)
     s.add_argument("--context", type=int, default=None,
                    help="the --context the server runs with (default 65536; --qwen4: 262144)")
-    s.add_argument("--qwen4", action="store_true", help="configure the provider for redlite serve --qwen4 instead")
+    s.add_argument("--qwen4", action="store_true",
+                   help="write the provider redlite-qwen4 for redlite serve --qwen4 (with or without --native) instead")
     s.set_defaults(func=cmd_setup_pi)
 
     s = sub.add_parser("download", help="Download a curated GGUF from Hugging Face")
-    s.add_argument("variant", nargs="?", default="24gb")
+    s.add_argument("variant", nargs="?", default="24gb", help="a key or alias (redlite models; default 24gb)")
     s.add_argument("--dir", default=str(NATIVE_MODELS_DIR), help=f"Destination (default: {NATIVE_MODELS_DIR})")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(func=cmd_download)
@@ -863,23 +897,31 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(func=cmd_chat)
 
-    s = sub.add_parser("serve", help="Start OpenAI-compatible HTTP server")
-    _add_plan_args(s, model_optional=True)
-    s.add_argument("--host", default="127.0.0.1")
-    s.add_argument("--port", type=int, default=8080)
+    s = sub.add_parser("serve", help="Start an OpenAI-compatible HTTP server (Qwen3-Next, Qwen3-Coder-Next or Qwen4)")
+    _add_plan_args(s, optional_model_help="Qwen3-Next GGUF path (--native: default, the best one in the models folder). With "
+                                 "--qwen4: a path, a name (ista-iq3s, qwen4-swift-q4) or a build's folder (default: the "
+                                 "best build for this Mac)",
+                   context_help="context positions (default: the plan's; --native 4096; --qwen4 the build's, 262144 for "
+                                "UD-Q4_K_XL; --qwen4 --native 65536)")
+    s.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
+    s.add_argument("--port", type=int, default=8080, help="TCP port (default 8080)")
     s.add_argument("--native", action="store_true",
-                   help="Serve with the native Red Lite runtime (redlite-server) instead of llama-server")
+                   help="Serve with the native Red Lite runtime (redlite-server; with --qwen4, redlite-qwen4-server) "
+                        "instead of llama.cpp")
     s.add_argument("--qwen4", action="store_true",
                    help="Serve Qwen4-35B-A3B (models folder qwen4/) through llama.cpp with thinking, MTP and a long context; "
-                        "with --native through the native runtime (redlite-qwen4-server, no llama.cpp)")
+                        "with --native through the native runtime (redlite-qwen4-server, no llama.cpp). --coder, --kv, "
+                        "--steer*, --parallel, --no-lookup and --exact-routing are Qwen3 options and do not apply")
     s.add_argument("--idle-unload", type=_idle_seconds, default=None, metavar="SECONDS",
-                   help="--qwen4: unload the model after SECONDS without a request (llama-server --sleep-idle-seconds); "
-                        "the next request loads it again")
+                   help="--qwen4 without --native: unload the model after SECONDS without a request (llama-server "
+                        "--sleep-idle-seconds); the next request loads it again")
     s.add_argument("--cache-mib", type=int, default=None,
                    help="--native: routed-expert cache in MiB (default: the model's full-residency cache when RAM >= 40 GiB "
-                        "and it fits, otherwise 4096)")
-    s.add_argument("--batch", type=int, default=None, help="--native: prompt tokens per batched prefill chunk (default: 2048)")
-    s.add_argument("--no-mtp", action="store_true", help="--native: do not use the MTP head for speculative decoding")
+                        "and it fits, otherwise 4096; --qwen4 --native: 18432 from 40 GiB, otherwise 4096)")
+    s.add_argument("--batch", type=int, default=None,
+                   help="--native: prompt tokens per batched prefill chunk (default: 2048; --qwen4 --native: 512)")
+    s.add_argument("--no-mtp", action="store_true",
+                   help="no MTP speculative decoding (--native, and --qwen4 with or without --native)")
     s.add_argument("--no-lookup", action="store_true",
                    help="--native: no prompt lookup speculative decoding (on by default with every expert resident and no MTP)")
     s.add_argument("--exact-routing", action="store_true", help="--native, bounded cache: no cache-aware expert routing")
@@ -895,10 +937,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--parallel", type=int, choices=(1, 2), default=1,
                    help="--native: requests served at the same time (2 needs every expert resident; their decode steps share "
                         "one pass over the weights)")
-    s.add_argument("--quiet-warning", action="store_true")
-    s.add_argument("--force", action="store_true")
-    s.add_argument("--dry-run", action="store_true")
-    s.add_argument("--engine-args", dest="extra", nargs=argparse.REMAINDER, default=[])
+    s.add_argument("--quiet-warning", action="store_true", help="launcher: no warning on a CRITICAL memory margin")
+    s.add_argument("--force", action="store_true", help="launcher: start even when the plan fails the memory budget")
+    s.add_argument("--dry-run", action="store_true", help="print the server command line without starting it")
+    s.add_argument("--engine-args", dest="extra", nargs=argparse.REMAINDER, default=[],
+                   help="the remaining arguments go to the engine: llama-server (launcher, --qwen4) or "
+                        "redlite-qwen4-server (--qwen4 --native: only its own options, redlite-qwen4-server --help); "
+                        "not accepted with --native for Qwen3")
     s.set_defaults(func=cmd_serve)
 
     s = sub.add_parser("setup-claude-code", help="Install the Claude Code skill that delegates code writing to redlite delegate")
@@ -926,6 +971,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--port", type=int, default=int(os.environ.get("REDLITE_PORT", "8080")),
                    help="the server's port (default 8080, or REDLITE_PORT)")
     s.add_argument("--context", type=int, default=131072, help="context of a server this command starts (default 131072)")
+    s.add_argument("--build", default=os.environ.get("REDLITE_DELEGATE_BUILD") or None, metavar="NAME",
+                   help="Qwen4 build of a server this command starts: a path or a name redlite serve --qwen4 takes "
+                        "(default: REDLITE_DELEGATE_BUILD, else the default build for this Mac)")
+    s.add_argument("--idle-unload", type=_idle_seconds, metavar="SECONDS",
+                   default=os.environ.get("REDLITE_DELEGATE_IDLE_UNLOAD") or None,
+                   help="a server this command starts unloads the model after SECONDS without a request "
+                        "(default: REDLITE_DELEGATE_IDLE_UNLOAD, else never)")
     s.add_argument("--no-start", action="store_true", help="fail when no server answers instead of starting one")
     s.add_argument("--no-loop-guard", action="store_true", help="do not stop a run whose reasoning repeats itself")
     s.add_argument("--no-context-files", action="store_true", help="do not load AGENTS.md / CLAUDE.md of the directory")

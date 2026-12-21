@@ -57,6 +57,10 @@ def engine_status() -> dict[str, bool]:
         "metal_llama_cli": any(p.exists() for p in [LLAMA_BIN / "llama-cli", LLAMA_BIN / "llama-completion"]),
         "metal_llama_server": (LLAMA_BIN / "llama-server").exists(),
         "oversized_moe": any(p.exists() for p in [OMR_BIN / "oversized-moe", OMR_BIN / "oversized-moe-run"]),
+        # dev86: where `redlite serve --qwen4` (scripts/bootstrap_qwen4.sh) and `--qwen4 --native` (make native) look
+        "qwen4_llama_server": (QWEN4_LLAMA_BIN / "llama-server").exists(),
+        "native_redlite_qwen4": (REDMETAL_BIN / "redlite-qwen4").exists(),
+        "native_redlite_qwen4_server": (REDMETAL_BIN / "redlite-qwen4-server").exists(),
     }
 
 
