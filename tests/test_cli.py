@@ -165,3 +165,67 @@ class SetupPiTests(unittest.TestCase):
             path.chmod(0o640)
             subprocess.run(cmd, env=env, check=True, capture_output=True)
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)   # existing file: unchanged
+
+
+class DoctorTests(unittest.TestCase):
+    """dev86: redlite doctor reports the Qwen4 pieces and still succeeds when they are missing."""
+
+    def run_doctor(self, home, project, engines, pi, *flags):
+        import io
+        import os
+        from unittest import mock
+        from redlite import cli
+        hw = mock.Mock(is_apple_silicon=True, system="Darwin", machine="arm64", chip="Apple M4 Max", ram_gib=48.0,
+                       ram_bytes=48 << 30, logical_cpus=16, perf_cpus=12, free_disk_gib=100.0)
+        cwd = os.getcwd()
+        try:
+            os.chdir(project)
+            with mock.patch.dict(os.environ, {"HOME": str(home)}), \
+                    mock.patch.object(cli, "detect", return_value=hw), \
+                    mock.patch.object(cli, "snapshot", return_value=None), \
+                    mock.patch.object(cli, "gpu_wired_limit_mib", return_value=0), \
+                    mock.patch.object(cli, "engine_status", return_value=engines), \
+                    mock.patch.object(cli.shutil, "which", side_effect=lambda n: f"/bin/{n}" if n != "pi" or pi else None), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                rc = cli.main(["doctor", *flags])
+        finally:
+            os.chdir(cwd)
+        return rc, out.getvalue()
+
+    def test_qwen4_pieces(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from redlite import cli
+        missing = {"qwen4_llama_server": False, "native_redlite_qwen4": False, "native_redlite_qwen4_server": False}
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project:
+            rc, text = self.run_doctor(home, project, missing, False)
+            self.assertEqual(rc, 0)   # optional pieces missing: not a failure
+            self.assertIn("qwen4_llama_server         : NOT BUILT", text)
+            self.assertIn("native_redlite_qwen4_server: NOT BUILT", text)
+            self.assertIn("pi           : MISSING", text)
+            self.assertIn("worker skill  : not installed (redlite setup-claude-code)", text)
+            for base, body in ((Path(home), cli.CLAUDE_SKILL.read_text()), (Path(project), "an older skill\n")):
+                f = base / ".claude" / "skills" / "redlite-worker" / "SKILL.md"
+                f.parent.mkdir(parents=True)
+                f.write_text(body)
+            rc, text = self.run_doctor(home, project, dict.fromkeys(missing, True), True)
+            self.assertIn("native_redlite_qwen4       : READY", text)
+            self.assertIn("pi           : OK", text)
+            self.assertIn("worker skill  : global, project (older copy: run redlite setup-claude-code again)", text)
+            rc, text = self.run_doctor(home, project, missing, True, "--json")
+            report = json.loads(text)
+            self.assertEqual(report["worker_skill"], {"global": "current", "project": "outdated"})
+            self.assertTrue(report["dependencies"]["pi"])
+            self.assertFalse(report["engines"]["qwen4_llama_server"])
+
+
+class ServeNativeEngineArgsTests(unittest.TestCase):
+    def test_qwen3_native_refuses_engine_args(self):
+        """redlite-server takes no pass-through arguments: they used to be dropped without a word."""
+        import io
+        from unittest import mock
+        from redlite import cli
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit):
+            cli.main(["serve", "--native", "m.gguf", "--dry-run", "--engine-args", "--foo"])
+        self.assertIn("--engine-args is not passed to redlite-server", err.getvalue())

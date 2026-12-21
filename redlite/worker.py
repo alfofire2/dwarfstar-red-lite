@@ -118,22 +118,41 @@ def server_ok(port: int, host: str = "127.0.0.1") -> bool:
         return False
 
 
-def ensure_server(port: int, context: int | None, wait: int = 600) -> bool:
-    """Starts `redlite serve --qwen4` detached when nothing answers on the port; its log goes to the state folder."""
+SERVER_WAIT = 600      # seconds `ensure_server` waits for a server it started to answer /health
+
+
+def server_command(port: int, context: int | None, build: str | None = None, idle_unload: int | None = None) -> list[str]:
+    """The `redlite serve --qwen4` command line of a server `ensure_server` starts: the default build for this Mac
+    unless `build` names one (a path or a name `redlite serve --qwen4` takes), kept loaded unless `idle_unload`."""
+    cmd = [sys.executable, "-m", "redlite.cli", "serve", "--qwen4"] + ([build] if build else []) + ["--port", str(port)]
+    if context:
+        cmd += ["--context", str(context)]
+    if idle_unload:
+        cmd += ["--idle-unload", str(idle_unload)]
+    return cmd
+
+
+def ensure_server(port: int, context: int | None, wait: int = SERVER_WAIT, build: str | None = None,
+                  idle_unload: int | None = None) -> bool:
+    """Starts `redlite serve --qwen4` detached when nothing answers on the port; its log goes to the state folder.
+    Returns False when the server has not answered after `wait` seconds or has exited (its log says why)."""
     if server_ok(port):
         return True
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    log = open(STATE_DIR / f"qwen4-server-{port}.log", "ab")
-    cmd = [sys.executable, "-m", "redlite.cli", "serve", "--qwen4", "--port", str(port)]
-    if context:
-        cmd += ["--context", str(context)]
-    print(f"[redlite] no server on port {port}: starting one (log: {log.name})", file=sys.stderr)
-    subprocess.Popen(cmd, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
-                     env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])})
+    log = STATE_DIR / f"qwen4-server-{port}.log"
+    print(f"[redlite] no server on port {port}: starting one, waiting up to {wait} s for it to load (log: {log})",
+          file=sys.stderr)
+    with open(log, "ab") as out:   # the server keeps its own copy of the descriptor
+        proc = subprocess.Popen(server_command(port, context, build, idle_unload), stdout=out, stderr=out,
+                                stdin=subprocess.DEVNULL, start_new_session=True,
+                                env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])})
     t0 = time.monotonic()
     while time.monotonic() - t0 < wait:
         if server_ok(port):
             return True
+        if proc.poll() is not None:
+            print(f"[redlite] the server exited with code {proc.returncode}; see {log}", file=sys.stderr)
+            return False
         time.sleep(2)
     return False
 
@@ -332,14 +351,17 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
              timeout: float = 3600, session: str | None = None, start_server: bool = True, loop_guard: bool = True,
              context_files: bool = True, append_system: str | None = None, model_id: str = "qwen4-35b-a3b",
              progress=None, exclude_tools: str | None = None, tool_timeout: float = 600, retries: int = 0,
-             log_dir: str | Path | None = None) -> dict:
+             log_dir: str | Path | None = None, build: str | None = None, idle_unload: int | None = None) -> dict:
     """One task for the local model. Returns the report dict (see `format_report`). A run stopped by the loop guard
     or by a hung tool call is started again up to `retries` times within the same `timeout`: at temperature 1.0 a
-    loop is one sampled run's bad luck, and the files it changed stay. Every run's event stream is kept (`logs`)."""
+    loop is one sampled run's bad luck, and the files it changed stay. Every run's event stream is kept (`logs`).
+    `build` and `idle_unload` apply only to a server this call starts (`server_command`)."""
     if not shutil.which("pi"):
         return {"ok": False, "error": "the pi coding agent is not installed (npm install -g @earendil-works/pi-coding-agent)"}
-    if not (server_ok(port) or (start_server and ensure_server(port, context))):
-        return {"ok": False, "error": f"no Qwen4 server on port {port}: start one with `redlite serve --qwen4 --port {port}`"}
+    if not (server_ok(port) or (start_server and ensure_server(port, context, build=build, idle_unload=idle_unload))):
+        started = f" (the one started here did not answer: see {STATE_DIR / f'qwen4-server-{port}.log'})" if start_server else ""
+        return {"ok": False, "error": f"no Qwen4 server on port {port}{started}: start one with "
+                                      f"`redlite serve --qwen4 --port {port}`"}
     cwd = cwd.resolve()
     before_git, before = git_changes(cwd), snapshot(cwd)
     sess = None

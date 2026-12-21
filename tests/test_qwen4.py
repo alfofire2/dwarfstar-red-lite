@@ -170,6 +170,10 @@ class Qwen4Tests(unittest.TestCase):
         self.assertNotIn("--mtp", text)
         with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
             dry_run(48, "--idle-unload", "30")
+        # --engine-args reach redlite-qwen4-server, which refuses an option it does not know (--api-key-file) at start
+        self.assertIn("--cache-mib 18432 --mtp --queue 4", dry_run(48, "--engine-args", "--queue", "4"))
+        self.assertNotIn("no API key", text)
+        self.assertIn("no API key option", dry_run(48, "--host", "0.0.0.0"))
 
     def test_pi_provider_maps_only_the_efforts_the_template_knows(self):
         p = pi_provider_qwen4(8080, 262144)

@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+**Corrections after dev86: the command line says what the code does.**
+- **`redlite delegate --build NAME --idle-unload SECONDS`**: the build and the idle unload of the server `redlite
+  delegate` starts by itself when none answers (`REDLITE_DELEGATE_BUILD` and `REDLITE_DELEGATE_IDLE_UNLOAD` set them
+  once, for a skill or a wrapper). The defaults are unchanged: the default build for the Mac, kept loaded. The build
+  is resolved and checked as `redlite serve --qwen4` does, before anything starts. A started server that exits
+  before it answers now ends the call at once with its log path, instead of after the 600 s wait.
+- **`redlite doctor`** also lists the Qwen4 pieces: the llama.cpp of `scripts/bootstrap_qwen4.sh`, `redlite-qwen4`,
+  `redlite-qwen4-server`, the `pi` command, and whether the `redlite-worker` skill is installed globally or in the
+  current project (and whether that copy is older than the checkout's). A missing piece does not fail the command.
+- **Help texts**: `redlite serve` describes the model argument with `--qwen4` (a path, a name or a build's folder),
+  the context, cache and prefill defaults per path, `--no-mtp` on the llama.cpp path too, and where `--engine-args`
+  go; `redlite models`, `setup-pi`, `doctor`, `bootstrap` and `download` name what they cover. `redlite models`
+  aligns its table for the long Qwen4 keys.
+- **`redlite serve --native --engine-args ...`** (Qwen3) is refused with a message: `redlite-server` never received
+  those arguments, they were dropped without a word. With `--qwen4 --native` they still go to `redlite-qwen4-server`,
+  which accepts only its own options; the launcher warns that this server has no API key option when it is bound
+  beyond 127.0.0.1.
+- **The `redlite-worker` skill** says what happens while `redlite delegate` starts a server (3 to 17 s in the
+  evaluations, at most 600 s, what is printed meanwhile) instead of "about 15 seconds". Run `redlite setup-claude-code`
+  again to update an installed copy.
+- **The field-validation workflow** (`.github/workflows/mac-m4-field-validation.yml`) stays manual and names no
+  machine: the M4 Pro 24 GiB runner it was written for is gone since 2026-12-20. Docs no longer present the M4 Pro
+  as available; its measurements stay as dated observations, and the 24 GiB tests still open are marked as not
+  runnable until another 24 GiB Mac is available.
+- README: the Qwen4 commands need a repository checkout until a release packages them (the 0.9.8 formula and
+  tarball carry the Qwen3 tools only).
+
 **Qwen4-35B-A3B through the launcher (dev86).**
 - **Qwen4 past 2048 positions on the GPU (dev86, stage 6 first part).** The attention's kept blocks past the
   indexer's top-k are chosen on the GPU (`q4_blk_select`: a radix select that keeps the reference's set, ties to the

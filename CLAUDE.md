@@ -37,7 +37,7 @@ make redmetal                   # build .deps/redmetal/libredmetal.dylib (ctypes
 make native                     # build every standalone native executable into .deps/redmetal/ and run selftests
 bash scripts/build_engine.sh    # rebuild just the engine (redlite-engine, redlite-generate, engine offline test)
 bash scripts/build_decoder_stack.sh   # rebuild just one native tool (one script per tool, see scripts/build_*.sh)
-scripts/regress_m4.sh MODEL [--quick] # complete M4 regression suite (45 checks with the llama.cpp oracle + the GPU-routed decode check on >= 40 GiB machines; --quick skips the 48-layer stack and the 1200-token long-context check)
+scripts/regress_m4.sh MODEL [--quick] # complete M4 regression suite (60 checks on a >= 40 GiB Mac with the llama.cpp oracle and the MTP head, pass=60 on 2026-12-19; below 40 GiB or without them some are skipped; --quick skips the 48-layer stack and the 1200-token long-context check)
 make sanitize                   # ASan+UBSan build and run of every model-free native test, the GGUF fuzz and the server protocol tests (macOS or Linux)
 bash scripts/build_server.sh    # redlite-server (OpenAI HTTP on rl_engine) + redlite-server-fake (echo backend for tests/test_native_server.py)
 bash scripts/dev/build_ref_llama.sh   # dev-only oracle linked against the bootstrapped llama.cpp (never used at runtime)
@@ -66,6 +66,8 @@ python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE [--mtp]   # dev86: s
 redlite serve --qwen4 NAME [--idle-unload S]   # dev86: a Qwen4 build by path, alias or folder (ista-iq3s, swift-q4, ISTA-IQ3_S); a build without its n-gram table borrows one (--ple); --idle-unload: llama-server --sleep-idle-seconds S
 redlite download qwen4-ista-iq3s | qwen4-ista-iq3xxs | qwen4-swift-iq3s | qwen4-swift-q4 | qwen4-table   # dev86: part 1 of ISTA-DASLab's / Swift's builds, or the n-gram table alone (11.52 GB)
 redlite delegate --cwd DIR [--session NAME] [--review N] "TASK"   # dev86: one task for the local Qwen4 through pi; exit 0, 124 time limit, 125 loop, 126 hung tool call (docs/REDLITE_DEV86_SUBAGENT.md)
+redlite delegate [--build NAME] [--idle-unload S] ...   # dev86: build and idle unload of a server delegate starts itself (REDLITE_DELEGATE_BUILD, REDLITE_DELEGATE_IDLE_UNLOAD; default build, never unloads)
+redlite doctor   # also the Qwen4 pieces: llama.cpp-qwen4, redlite-qwen4, redlite-qwen4-server, pi, the redlite-worker skill
 redlite setup-claude-code [--project DIR]   # dev86: installs the redlite-worker skill (Claude Code plans and reviews, the local Qwen4 writes)
 python3 scripts/dev/agent_eval.py --qwen4 --port P --server-log LOG --suite hard|xhard --driver pi|delegate|review|claude [--thinking E] [--energy BIN] --json OUT   # dev86: agent suites against redlite serve --qwen4
 python3 scripts/dev/agent_tasks_xhard.py --selftest   # dev86: every xhard fixture fails its hidden check, every reference solution passes it
@@ -130,12 +132,13 @@ build scripts). `scripts/dev/bench_m4.sh MODEL --only llama` measures the pinned
 on the same ids as the native benchmark (`redlite-ref-llama MODEL bench`).
 
 The full list of invocations that constitute "field validation" is the step list in
-`.github/workflows/mac-m4-field-validation.yml` (self-hosted M4 Pro runner, reads
-`REDLITE_MODEL_PATH`). When you add a new native stage, add its parity step there.
+`.github/workflows/mac-m4-field-validation.yml` (manual trigger only, any self-hosted Apple Silicon runner, reads
+`REDLITE_MODEL_PATH`; it was written for the M4 Pro 24 GiB runner, which is gone since 2026-12-20, so it runs only
+once a runner is registered again). When you add a new native stage, add its parity step there.
 
-`REDLITE_SDK` (dev47) selects the SDK for every `xcrun --sdk` build (default `macosx`; on the M4 Pro
-the Command Line Tools ship a MacOSX27 SDK their linker cannot read, so builds there use
-`REDLITE_SDK=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk`).
+`REDLITE_SDK` (dev47) selects the SDK for every `xcrun --sdk` build (default `macosx`). It was needed on the M4 Pro,
+whose Command Line Tools shipped a MacOSX27 SDK their linker could not read (builds there used
+`REDLITE_SDK=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk`); use it on any Mac with the same mismatch.
 Environment variables: `REDLITE_REDMETAL_LIB` overrides the dylib path for the Python
 bridge; `REDLITE_JOBS` sets bootstrap build parallelism; `REDLITE_LLAMA_DIR` points
 `regress_m4.sh` and `scripts/dev/build_ref_llama.sh` at a bootstrapped llama.cpp checkout
@@ -284,9 +287,11 @@ executables, so ABI-visible changes there affect both layers.
   "implemented", "synthetically tested", and "field-validated" **naming the machine**:
   the dev18 record and the 24 GiB memory policy come from an Apple M4 Pro / 24 GiB;
   since 2026-09-08 the local test machine is an Apple M4 Max / 48 GiB (`redlite doctor`
-  prints which one you are on). Never attribute a number to the M4 Pro unless it was
-  measured there, and prefer running `scripts/regress_m4.sh` locally over the GitHub
-  workflows. Do not
+  prints which one you are on). The M4 Pro is no longer available since 2026-12-20: its
+  numbers stay as dated field observations naming it, nothing new can be measured on
+  24 GiB until another such Mac is, and a 24 GiB claim needs a run on one. Never
+  attribute a number to the M4 Pro unless it was measured there, and prefer running
+  `scripts/regress_m4.sh` locally over the GitHub workflows. Do not
   describe a stage as validated, or claim GPU expert streaming / throughput, unless a
   real-model parity run on Apple Silicon has passed. Elapsed times from parity tools are
   not benchmarks.

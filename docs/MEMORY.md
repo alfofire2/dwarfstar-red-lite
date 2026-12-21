@@ -31,8 +31,9 @@ v0.2 distinguishes a model that merely fits from one with comfortable room:
 < 0 GiB             UNSAFE (resident mode rejected)
 ```
 
-A `CRITICAL` plan is allowed because the 17.97 GiB IQ2_XXS profile has been observed
-running on a 24 GiB M4 Pro, but the warning is intentional.
+A `CRITICAL` plan is allowed because the 17.97 GiB IQ2_XXS profile was observed
+running on a 24 GiB M4 Pro (2026-09; that test machine is no longer available since 2026-12-20), but the warning is
+intentional.
 
 ## 24 GiB default
 

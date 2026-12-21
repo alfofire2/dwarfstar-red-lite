@@ -11,7 +11,7 @@ no dependency on third-party engines.
 
 ## 1. State
 
-Branch `dev86/qwen4`, pushed, draft PR 87 to `main` (not merged). `make test` passes (156 tests);
+Branch `dev86/qwen4`, merged into `main` with PR 87 on 2026-12-20. `make test` passed (156 tests at the time);
 `scripts/dev/local_ci.sh` passed on ea4cc85 and again on 3eed559 (2026-12-20, M4 Max; the commit after it changes only this line); the Qwen3-Next regression (A1) passed on e96fad1 (M4 Max 48 GiB).
 
 | Piece | State | Checked how |
@@ -28,9 +28,9 @@ Branch `dev86/qwen4`, pushed, draft PR 87 to `main` (not merged). `make test` pa
 | Tokenizer (`qwen4` pre-tokenizer), `redlite-qwen4 tokenize` / `generate` (H7, tokenizer part) | done | 71 lines in three modes identical to llama.cpp on UD-Q4_K_XL and ISTA IQ3_XXS (M4 Max) |
 | Batched Metal prefill of Qwen4 (`rl_qwen4_metal_prefill`, H5 in part) | implemented; real-model parity on two files, short | synthetic GGUF, chunks of 1 to 40 tokens and a fresh backend whose plans span new slabs: 3.8e-5. Real model, M4 Max, cache 4096 MiB: 60 chat ids in chunks of 16, 24 ids in chunks of 5, 60 in one chunk, each then decoding, on ISTA IQ3_S and UD-Q4_K_XL: worst layer 7.4e-6, logits 5.2e-5, every set equal, a 40-token chat answer identical to the CPU's. Prompt 103.4 tok/s on 1546 tokens of ISTA IQ3_S (llama.cpp: 1101.7 on 3440). The first run failed from the second chunk on: expert slabs not resident (WHAT_DID_NOT_WORK), fixed. Third round, 2026-12-20: MPS GEMM for the products, tiled `attn_fa_b2`, the router on GCD threads: prompt 117.7 -> 651.9 -> 754.1 -> 838.3 tok/s in alternated runs; kept code 849.3 on ISTA IQ3_S, 586.6 on UD-Q4_K_XL (1546 tokens; llama.cpp on ISTA IQ3_S: 1192.9 on 3440 without MTP) |
 | MTP block (`blk.40`) on the CPU and on Metal, and depth-1 speculation (H6 in part): `rl_qwen4_cpu_mtp_step`, `rl_qwen4_metal_mtp_step`, `rl_qwen4_metal_verify2`, `rl_qwen4_metal_reject_last`, `metal-parity --mtp` / `--verify`, `generate --mtp-measure` / `--mtp` | implemented; real-model parity on two files, short; speculation bit-identical on ISTA IQ3_S, every expert resident | M4 Max, 2026-12-20. CPU against llama.cpp: UD-Q4_K_XL 48 and 60 ids, MTP argmax and expert sets equal, logits 5.3e-05; ISTA IQ3_S the same from llama.cpp's `eh_proj` output (its Q4_K product is not float32-exact). Metal against the CPU: ISTA IQ3_S 56 positions (18432 MiB, GPU-routed) and 68 (4096 MiB), UD-Q4_K_XL 56 (4096 MiB), logits 4.5e-05, every set equal. Verify pass against single steps on ISTA IQ3_S, 18432 MiB: 60 and 2200 ids (1230 passes, 410 taken back), every row bit-identical. `--mtp`, three alternated runs, ids equal without it: 80.93 against 70.27 tok/s (speed prompt), 80.10 / 69.92 (code, 88.7 % of drafts kept), 73.41 / 70.03 (prose, 70.9 %); after the argmax change (ef19f98) 85.67 / 72.32, 84.49 / 72.71, 77.50 / 72.52; the block over the prompt in chunks (de6acc7): prompt with `--mtp` 540 -> 819 tok/s; llama.cpp depth 2: 105.2 / 86.4 |
-| Chat template beyond one user turn (H7), `redlite-qwen4-server` and `redlite serve --qwen4 --native` (H8 in part) | implemented; checked on ISTA IQ3_S | template ids equal to llama.cpp's on 10 conversations; `qwen4_server_check.py` YES with and without MTP; two hard-suite tasks pass through pi (PLAN, section 8) |
+| Chat template beyond one user turn (H7), `redlite-qwen4-server` and `redlite serve --qwen4 --native` (H8 in part) | implemented; checked on ISTA IQ3_S | template ids equal to llama.cpp's on 10 conversations; `qwen4_server_check.py` YES with and without MTP; two hard-suite tasks pass through pi (PLAN, section 8), and after stage 6 the whole hard suite 5 of 6 in 287 s (SUBAGENT, section 11) |
 | State checkpoints on disk for Qwen4 | not started | |
-| Anything on 24 GiB | not measured | the M4 Pro was offline |
+| Anything on 24 GiB | not measured, not runnable for now | the M4 Pro 24 GiB test machine is gone since 2026-12-20; another 24 GiB Mac is needed |
 
 Files on disk (`models/qwen4/`, 111 GB on 2026-12-12): UD-Q4_K_XL, UD-Q6_K_XL, UD-IQ3_XXS, the MTP head. The Qwen3 Red Lite
 files (CF2, CG2, F2, G2; 98 GB) were deleted from this Mac on 2026-12-12 after checking that each is on Hugging
@@ -84,7 +84,7 @@ These close the work done so far. None needs new code.
 | A1 | Qwen3 regression, because the shared GGUF reader and quant reference changed | `scripts/regress_m4.sh models/Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2_XXS.gguf` | every check passes as on `main` | run on 2026-12-19 on the M4 Max 48 GiB at e96fad1: pass=60 fail=0 skip=0 |
 | A2 | Long parity on the two other files | `scripts/dev/qwen4_parity.sh FILE --long` for UD-IQ3_XXS and UD-Q6_K_XL | `parity: OK`, 0 expert-set and block-set mismatches | 17 min of CPU each |
 | A3 | Parity deeper into the sparse selection: 8K and 32K positions, where 75 % and 94 % of the blocks are dropped | the parity tool with a longer fixture (`--ref-from` near the end) | same criterion; record how many near-ties and their gaps | 1 to 4 hours of CPU at 2.6 tok/s, or a faster reference first |
-| A4 | The Qwen4 step of `.github/workflows/mac-m4-field-validation.yml` | run the workflow on the M4 Pro | the step's grep passes | the M4 Pro online, repository variables `REDLITE_QWEN4_MODEL_PATH`, `REDLITE_QWEN4_LLAMA_DIR` |
+| A4 | The Qwen4 step of `.github/workflows/mac-m4-field-validation.yml` | run the workflow by hand on a self-hosted Apple Silicon runner | the step's grep passes | a registered runner (the M4 Pro it was written for is gone since 2026-12-20), repository variables `REDLITE_QWEN4_MODEL_PATH`, `REDLITE_QWEN4_LLAMA_DIR` |
 | A5 | The batched-prefill and two-row expert kernels with Q5_K / Q6_K (only the decode executor is covered) | extend `st_experts` in `redmetal_engine_selftest.m` to the batched and pair entry points | within 1e-4 of the CPU decoder | model-free |
 | A6 | ASan + UBSan on the real model, a few tokens | sanitize build of `redlite-qwen4`, `parity` on 9 tokens | no report | 5 min |
 
@@ -244,9 +244,11 @@ the cases colibri documents for a model with recurrent layers.
 | F3 | The DFlash2 drafter (`RadixArk/Qwen4-35B-A3B-Dflash2`, 0.79 GB of safetensors, Apache 2.0) | first whether llama.cpp can use it at all; colibri reports 3.54 accepted tokens per forward on code against the head's 2.06 for Qwen4, and no gain on Qwen3.8 |
 | F4 | MTP at a long context | acceptance and speed at 131K and 251K (88 tok/s measured at 251K with two drafts) |
 
-## 8. 24 GiB (the M4 Pro, when it is online)
+## 8. 24 GiB (not runnable for now)
 
-Before any benchmark: AC power, `pmset` low power mode off, which machine `redlite doctor` prints.
+Every test of this section waits for a 24 GiB Mac: the M4 Pro 24 GiB it was planned on is gone since 2026-12-20,
+so none of G1 to G6 can run until another one is available. Before any benchmark there: AC power, `pmset` low power
+mode off, which machine `redlite doctor` prints.
 
 | # | Test | Measures |
 |---|---|---|
@@ -295,7 +297,7 @@ Ideas are adapted and rewritten; no code is copied without its licence notice.
 | Gather the kept tokens instead of masking the whole cache | Strata | attention cost independent of the context | H2, H9 |
 | The hyper-connection write folded into the next read | Strata | 80 fewer dispatches a token | H4 |
 | The next layer's router predicted for the prefetch | Strata; Red Lite's dev23 prefetch | reads overlap compute with a bounded cache | H3 |
-| Experts stored contiguously and 16 KiB aligned, one read each | Strata | fewer and cheaper misses | H3, on the M4 Pro's SSD |
+| Experts stored contiguously and 16 KiB aligned, one read each | Strata | fewer and cheaper misses | H3, on a 24 GiB Mac's SSD |
 | Direct I/O for the n-gram rows with a small row cache | Strata | keeps a 10.7 GiB table out of the page cache on 24 GiB | G6 |
 | A prompt read in segments, priced as one segment | colibri | the plan does not reserve the whole context for one forward | H5 |
 | Pictures (the vision tower, `mmproj`) | llama.cpp, colibri | screenshots for agents | only if the user wants it; not in scope now |
@@ -324,7 +326,7 @@ from zero and not a fork, and names DwarfStar among the engines of the time.
 3. A1, A2, A5, A6: close what is written.
 4. D1, D2, D4 and E1 to E6 through `redlite serve --qwen4`: what a user gets today at long context and in agents.
 5. H1, then H2 once Metal runs on the M4 Max are allowed.
-6. Section 8 whenever the M4 Pro is back.
+6. Section 8 once a 24 GiB Mac is available (the M4 Pro is gone since 2026-12-20).
 
 ## Scope boundary
 
@@ -332,6 +334,6 @@ from zero and not a fork, and names DwarfStar among the engines of the time.
 - Numbers quoted from colibri or Strata are theirs, on their machines; none was reproduced.
 - Every Red Lite number in section 1 is from the Apple M4 Max 48 GiB.
 - The results in section 1 come from one run per setting unless a row says otherwise; files and settings were
-  measured through llama.cpp. The Metal decode and prefill of Qwen4 match the CPU reference on two files over at
-  most 68 tokens (M4 Max), with one first speed figure; nothing past 2048 positions. The xhard results are
+  measured through llama.cpp unless a row names the native code. The Metal decode and prefill of Qwen4 match the CPU
+  reference on two files over short prompts and on ISTA IQ3_S to 4248 positions (M4 Max). The xhard results are
   summarized in section 1 and tabled in REDLITE_DEV86_SUBAGENT.md, sections 8 and 9.

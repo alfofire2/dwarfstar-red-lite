@@ -1,4 +1,5 @@
 """dev86: `redlite delegate` (redlite/worker.py) without a model, a server or pi: the pieces that read and report."""
+import io
 import json
 import os
 from pathlib import Path
@@ -203,6 +204,97 @@ else:
             r = worker.delegate("task", Path(d), port=1, start_server=False)
         self.assertFalse(r["ok"])
         self.assertTrue("pi coding agent" in r["error"] or "no Qwen4 server" in r["error"])
+
+
+FAKE_PI = """#!/usr/bin/env python3
+import json
+print(json.dumps({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "done"}],
+                                                       "usage": {"input": 1, "output": 1, "cacheRead": 0}}}), flush=True)
+"""
+
+
+class StartedServerTests(unittest.TestCase):
+    """The server `redlite delegate` starts by itself: its command line, checked without starting anything."""
+
+    def test_server_command(self):
+        base = [sys.executable, "-m", "redlite.cli", "serve", "--qwen4"]
+        self.assertEqual(worker.server_command(8080, 131072), base + ["--port", "8080", "--context", "131072"])
+        self.assertEqual(worker.server_command(8090, None, "/m/ISTA.gguf", 600),
+                         base + ["/m/ISTA.gguf", "--port", "8090", "--idle-unload", "600"])
+
+    def delegate_with_fake_server(self, exits: bool = False, **kw):
+        started = []
+        real_popen = subprocess.Popen
+
+        def popen(cmd, *a, **k):
+            if "serve" not in cmd:
+                return real_popen(cmd, *a, **k)    # the fake pi
+            started.append(cmd)
+            return mock.Mock(poll=lambda: 3 if exits else None, returncode=3)
+
+        with tempfile.TemporaryDirectory() as d:
+            bin_dir, work = Path(d) / "bin", Path(d) / "work"
+            bin_dir.mkdir(), work.mkdir()
+            (bin_dir / "pi").write_text(FAKE_PI)
+            (bin_dir / "pi").chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}), \
+                    mock.patch.object(worker, "STATE_DIR", Path(d) / "state"), \
+                    mock.patch.object(worker, "server_ok", side_effect=lambda port, host="127.0.0.1": bool(started) and not exits), \
+                    mock.patch.object(worker.subprocess, "Popen", side_effect=popen), \
+                    mock.patch.object(worker.time, "sleep"), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                r = worker.delegate("task", work, port=8099, timeout=60, log_dir=Path(d) / "logs", **kw)
+        return r, started, err.getvalue()
+
+    def test_build_and_idle_unload_reach_the_started_server(self):
+        r, started, err = self.delegate_with_fake_server()
+        self.assertTrue(r["ok"])
+        self.assertEqual(started[0][4:], ["--qwen4", "--port", "8099", "--context", "131072"])   # defaults unchanged
+        self.assertIn("waiting up to 600 s", err)
+        r, started, _ = self.delegate_with_fake_server(build="/m/ISTA.gguf", idle_unload=900, context=65536)
+        self.assertEqual((r["ok"], r["final"]), (True, "done"))
+        self.assertEqual(started[0][4:], ["--qwen4", "/m/ISTA.gguf", "--port", "8099", "--context", "65536",
+                                          "--idle-unload", "900"])
+
+    def test_a_server_that_exits_fails_at_once(self):
+        r, started, err = self.delegate_with_fake_server(exits=True)
+        self.assertFalse(r["ok"])
+        self.assertIn("qwen4-server-8099.log", r["error"])
+        self.assertIn("exited with code 3", err)
+
+    def test_cli_options_and_environment(self):
+        args = build_parser().parse_args(["delegate", "x"])
+        self.assertEqual((args.build, args.idle_unload), (None, None))
+        env = {"REDLITE_DELEGATE_BUILD": "ista-iq3s", "REDLITE_DELEGATE_IDLE_UNLOAD": "600"}
+        with mock.patch.dict(os.environ, env):
+            args = build_parser().parse_args(["delegate", "x"])
+            self.assertEqual((args.build, args.idle_unload), ("ista-iq3s", 600))
+            args = build_parser().parse_args(["delegate", "--build", "swift-q4", "--idle-unload", "30", "x"])
+            self.assertEqual((args.build, args.idle_unload), ("swift-q4", 30))
+        for bad in ({"REDLITE_DELEGATE_IDLE_UNLOAD": "0"}, {}):
+            with mock.patch.dict(os.environ, bad), mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                    self.assertRaises(SystemExit):
+                build_parser().parse_args(["delegate", "x"] + ([] if bad else ["--idle-unload", "-5"]))
+            self.assertIn("--idle-unload", err.getvalue())
+
+    def test_the_build_is_resolved_as_redlite_serve_resolves_it(self):
+        from redlite import cli
+        with tempfile.TemporaryDirectory() as d:
+            part1 = Path(d) / "qwen4" / "ISTA-IQ3_S" / "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf"
+            part1.parent.mkdir(parents=True)
+            part1.write_bytes(b"x")
+            seen = {}
+            with mock.patch.object(cli, "NATIVE_MODELS_DIR", Path(d)), \
+                    mock.patch.object(worker, "delegate", side_effect=lambda task, cwd, **kw: seen.update(kw) or
+                                      {"ok": True, "error": "x"}), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                self.assertEqual(cli.main(["delegate", "--build", "ISTA-IQ3_S", "--idle-unload", "60", "x"]), 0)
+                self.assertEqual((seen["build"], seen["idle_unload"]), (str(part1), 60))
+                with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit):
+                    cli.main(["delegate", "--build", "no-such-build", "x"])
+                self.assertIn("No Qwen4 model 'no-such-build'", err.getvalue())
+                cli.main(["delegate", "--no-start", "--build", "no-such-build", "x"])   # nothing is started: not checked
+                self.assertIsNone(seen["build"])
 
 
 if __name__ == "__main__":

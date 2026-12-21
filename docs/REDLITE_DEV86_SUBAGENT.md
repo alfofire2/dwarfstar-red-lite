@@ -6,7 +6,9 @@ synthetically tested (fake pi scripts in `tests/test_worker.py`); the retries ha
 (the one xhard run with `--retries 1` stopped no task), and no record shows the tool-call timeout acting in one.
 `redlite delegate` ran the xhard suite twice on five builds (section 8), then four more times on one build with
 other efforts, retries and a self review (section 9), and six more times at effort `low` on four builds (section
-10); the supervised run with Claude Code is not measured. Nothing here was measured on a 24 GiB Mac. Except for section 11, none of it uses
+10); the supervised comparison with Claude Code is not measured (one run of three tasks with it, section 9). Nothing
+here was measured on a 24 GiB Mac, and nothing can be until another one is available: the M4 Pro 24 GiB test machine
+is gone since 2026-12-20. Except for section 11, none of it uses
 Red Lite's own Metal code: the native Qwen4 runtime (`native/redmetal_qwen4.m`) is checked against its CPU reference
 on real models and has its own server, slower than llama.cpp and not the default
 ([REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md)).
@@ -29,10 +31,16 @@ redlite delegate --cwd PROJECT --review 1 --task-file brief.txt     # the model 
 
 One task for Qwen4, run by the pi coding agent (`npm install -g @earendil-works/pi-coding-agent`) in the working
 directory, over the server's OpenAI endpoint (`redlite/worker.py`; nothing in it talks to the model directly). When
-nothing answers `/health` on the port, it starts `redlite serve --qwen4 --port PORT --context CONTEXT` detached,
-logs to `~/.cache/redlite/qwen4-server-PORT.log` and waits up to 600 s for it. That server keeps the model loaded
-until it is stopped; for one that unloads when idle, start it yourself with `--idle-unload SECONDS` (section 9).
-pi runs with a provider written to a temporary directory, without extensions or skills, offline.
+nothing answers `/health` on the port, it starts `redlite serve --qwen4 [BUILD] --port PORT --context CONTEXT
+[--idle-unload SECONDS]` detached, logs to `~/.cache/redlite/qwen4-server-PORT.log`, prints that path and waits up
+to 600 s for it; a server that exits before answering ends the call at once (`DELEGATE FAILED`, the log path). In 39
+starts during the evaluations on the M4 Max 48 GiB, with the model files mostly in the file cache, the server
+answered after 3 to 17 s; a start that reads the files from the SSD is not measured. The started server keeps
+running after the task. By default it uses the default build for this Mac and keeps the model loaded;
+`--build NAME` (a path or any name `redlite serve --qwen4` takes, checked before anything starts) and
+`--idle-unload SECONDS` (section 9) change that, and `REDLITE_DELEGATE_BUILD` and `REDLITE_DELEGATE_IDLE_UNLOAD`
+set them for every call, so that a skill or a wrapper sets them once. Neither touches a server that is already
+running. pi runs with a provider written to a temporary directory, without extensions or skills, offline.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -46,6 +54,8 @@ pi runs with a provider written to a temporary directory, without extensions or 
 | `--review N` | 0 | up to N rounds of self-review in a second conversation |
 | `--port P` | 8080, or `REDLITE_PORT` | the server's port |
 | `--context N` | 131072 | the context of a server this command starts |
+| `--build NAME` | `REDLITE_DELEGATE_BUILD`, else the default build for this Mac | the build of a server this command starts |
+| `--idle-unload S` | `REDLITE_DELEGATE_IDLE_UNLOAD`, else never | a server this command starts unloads the model after S idle seconds |
 | `--no-start` | | fail when no server answers instead of starting one |
 | `--no-loop-guard` | | do not stop a run whose reasoning repeats itself |
 | `--no-context-files` | | do not load the directory's `AGENTS.md` / `CLAUDE.md` |
@@ -122,7 +132,9 @@ SECONDS` gives its memory back after that many seconds without a request and rel
 redlite serve --qwen4 --host 0.0.0.0 --port 8080 --idle-unload 600 --engine-args --api-key-file FILE
 ```
 
-`--engine-args` passes the rest to llama-server; the client sends the key as a bearer token. The Hermes agent is one
+`--engine-args` passes the rest to llama-server; the client sends the key as a bearer token. The key stays in a file
+because a key given on the command line (`--api-key KEY`) is visible to every user of the Mac in the process list.
+The native server (section 11) has no API key option: keep it on 127.0.0.1. The Hermes agent is one
 such caller: its configuration was not changed in this milestone, and no run over the network is recorded here.
 
 ## 3. Which file
@@ -501,7 +513,8 @@ to 70 s after the last request; the same readings asleep; two more requests.
   conversation again. Not measured.
 - `GET /health` answers while the server sleeps and does not wake it (the pinned llama.cpp's server README and
   source), so `redlite delegate` finds a sleeping server and does not start a second one; not exercised in a run.
-  The server `redlite delegate` starts by itself does not pass the option.
+  The server `redlite delegate` starts by itself passes the option only when asked (`redlite delegate
+  --idle-unload SECONDS` or `REDLITE_DELEGATE_IDLE_UNLOAD`, section 1).
 
 ## 10. Effort `low` against `high` on four builds
 
@@ -595,8 +608,13 @@ runs ran at different power levels, and a chart of their energy would compare th
 section 8). The callers above need no change: the endpoint, the model id `qwen4-35b-a3b`, `GET /health`, the four
 efforts (and `none`), `reasoning_content` and the OpenAI `tool_calls` are the same; `redlite delegate` finds the
 running server on its port. On a 48 GiB Mac it starts with a 65536 context, 18432 MiB of expert cache and the MTP
-draft; `--context`, `--cache-mib` and `--no-mtp` change them, and `--idle-unload` and `--engine-args` (llama-server
-options) do not apply.
+draft; `--context`, `--cache-mib`, `--batch` and `--no-mtp` change them. `--idle-unload` is refused (the native server
+keeps the model loaded). `--engine-args` passes the rest to `redlite-qwen4-server`, which takes only its own options
+(`redlite-qwen4-server --help`): the request defaults `--max-tokens`, `--temperature`, `--top-k`, `--top-p`,
+`--min-p`, `--presence-penalty` and `--frequency-penalty`, and `--queue`, `--no-reuse`, `--threads`. Any other
+option, a llama-server one such as `--api-key-file` included, makes it exit at once with its usage (exit code 2),
+so a network recipe meant for llama-server never starts an unprotected native server by mistake. It has no API key
+option: the launcher warns when it is bound beyond 127.0.0.1.
 
 ```bash
 make native                                            # builds .deps/redmetal/redlite-qwen4-server
@@ -636,7 +654,8 @@ the choice when the run should not depend on a third-party engine.
 ## Scope boundary
 
 - Every number is from one Apple M4 Max 48 GiB (macOS 27.0.1) through llama.cpp 3a4d304 on Metal, except section 11. Nothing was run
-  on a 24 GiB Mac (the M4 Pro is offline).
+  on a 24 GiB Mac, and nothing can be until another one is available (the M4 Pro 24 GiB test machine is gone since
+  2026-12-20).
 - The sweeps (reasoning effort, speculation) ran once per setting, and the quick pass ran the hard suite once per
   file. That suite is saturated; none of these runs ranks efforts or files on quality. The xhard runs of efforts,
   retries and self review (section 9) ran once per setting on one build and rank no setting either, and the seven
@@ -674,3 +693,6 @@ the choice when the run should not depend on a third-party engine.
 - `--idle-unload` is tested by its command line only (`tests/test_qwen4.py`). The measurement of section 9 used the
   same llama-server option through `--engine-args`, with the model files in the file cache; a reload from the SSD,
   the cost of a dropped KV cache and a sleeping server found by `redlite delegate` are not measured.
+- `redlite delegate --build` and `--idle-unload` are tested by the command line of the server they start
+  (`tests/test_worker.py`, with a fake pi and no server started); no real run used them yet. The 3 to 17 s start
+  times come from the evaluation scripts' readiness loops, not from a dedicated measurement.

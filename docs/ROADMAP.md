@@ -3,6 +3,11 @@
 Agreed with the project owner on 2026-10-03, updated on 2026-10-06. Updated as steps finish: each step links its milestone document when
 done. Estimates are estimates; only measured numbers go into the results pages.
 
+The state below is that of 0.9.1. Releases 0.9.2 to 0.9.8 are in the [CHANGELOG](../CHANGELOG.md); the unreleased
+Qwen4 work (dev86) has its own state and test plan, [REDLITE_DEV86_QWEN4_TESTPLAN.md](REDLITE_DEV86_QWEN4_TESTPLAN.md).
+The M4 Pro 24 GiB test machine is gone since 2026-12-20: its numbers below stay as dated measurements, and the
+24 GiB steps still open wait for another 24 GiB Mac.
+
 ## Where things stand (0.9.1, 2026-10-08)
 
 - **24 GiB Mac** (M4 Pro), file F2:
@@ -120,10 +125,11 @@ done. Estimates are estimates; only measured numbers go into the results pages.
 - More prefill kernel tuning on the M4 Pro (dev49, dev50: a few percent per step).
 - Chunk-parallel DeltaNet prefill (dev44): at most ~2 % (dev47).
 - IQ3_M; distributed inference across two Macs.
-- Hosted CI: removed on 2026-10-03; `scripts/dev/local_ci.sh` runs the same checks.
+- Hosted CI: removed on 2026-10-03 and restored when the repository went public (`.github/workflows/ci.yml`, model-free
+  checks); `scripts/dev/local_ci.sh` runs the same checks before a merge.
 
 ## Machines
 
 - **M4 Max 48 GiB:** development, every GGUF at full residency.
-- **M4 Pro 24 GiB (`ssh m4pro`):** the target class. Builds need `REDLITE_SDK=…/MacOSX26.5.sdk`.
-  `sudo` is allowed only for `sysctl iogpu.wired_limit_mb` and `pmset -a lowpowermode`.
+- **M4 Pro 24 GiB:** the target class, used for every 24 GiB measurement until 2026-12-20, when it stopped being
+  available. Nothing new can be measured on 24 GiB until another such Mac is.
