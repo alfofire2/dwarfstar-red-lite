@@ -128,7 +128,8 @@ Hosted CI is `.github/workflows/ci.yml` (removed on 2026-10-03, restored when th
 job (portable native subset, sanitizers, tests, ruff) and a macOS job that runs `scripts/dev/local_ci.sh`. Before every
 merge run `scripts/dev/local_ci.sh` (ruff, compileall, `make native` and `make sanitize` with warnings as
 failures, `make test`; macOS or Linux), plus the model checks below for native changes.
-`scripts/package_release.sh` builds the arm64 release tarball (`-mcpu=apple-m1`,
+`scripts/package_release.sh` builds the arm64 release tarball (Qwen3 and Qwen4 binaries, the launcher, the
+`redlite-worker` skill under `python/integrations`; `-mcpu=apple-m1`,
 `REDLITE_MCPU` / `REDLITE_BUILD_OUT` select the CPU and the output directory of the
 build scripts). `scripts/dev/bench_m4.sh MODEL --only llama` measures the pinned llama.cpp
 on the same ids as the native benchmark (`redlite-ref-llama MODEL bench`).
@@ -142,7 +143,8 @@ once a runner is registered again). When you add a new native stage, add its par
 whose Command Line Tools shipped a MacOSX27 SDK their linker could not read (builds there used
 `REDLITE_SDK=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk`); use it on any Mac with the same mismatch.
 Environment variables: `REDLITE_REDMETAL_LIB` overrides the dylib path for the Python
-bridge; `REDLITE_JOBS` sets bootstrap build parallelism; `REDLITE_LLAMA_DIR` points
+bridge; `REDLITE_QWEN4_LLAMA_SERVER` points `redlite serve --qwen4` at a llama-server built at the Qwen4 pin outside
+the checkout (an installed copy; the native tools are found in `.deps/redmetal`, then on PATH); `REDLITE_JOBS` sets bootstrap build parallelism; `REDLITE_LLAMA_DIR` points
 `regress_m4.sh` and `scripts/dev/build_ref_llama.sh` at a bootstrapped llama.cpp checkout
 outside `.deps/` (the M4 workflow reads it from a repository variable of the same name,
 because the runner's workspace checkout is cleaned and never contains `.deps/llama.cpp`).

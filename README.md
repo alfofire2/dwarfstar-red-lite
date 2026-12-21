@@ -164,11 +164,14 @@ a pinned llama.cpp with the settings measured on the M4 Max 48 GiB:
 - The hard agent suite: 12 of 12 in about 290 s per run, where CG2 takes 710 to 984 s.
 - Not measured on 24 GiB, and nothing can be until another 24 GiB Mac is available (the M4 Pro test machine is gone
   since 2026-12-20). Plan of the native port and all numbers: `docs/REDLITE_DEV86_QWEN4_PLAN.md`.
-- **Unreleased: it needs a checkout of this repository.** The 0.9.8 Homebrew formula and release tarball carry only
-  the Qwen3 tools (`redlite-generate`, `redlite-server`, `redlite-engine` and the 0.9.8 launcher, which has no
-  `--qwen4`), and `scripts/package_release.sh` does not package `redlite-qwen4-server` or Qwen4's llama.cpp yet. From
-  a checkout: `scripts/install.sh` (or `./bin/redlite`), `make native` for the native server, then the commands
-  below. `redlite doctor` lists which Qwen4 pieces are in place.
+- **Unreleased: until a release is cut, it needs a checkout of this repository.** The 0.9.8 Homebrew formula and
+  release tarball carry only the Qwen3 tools (`redlite-generate`, `redlite-server`, `redlite-engine` and the 0.9.8
+  launcher, which has no `--qwen4`). The next release can carry Qwen4: `scripts/package_release.sh` now packages
+  `redlite-qwen4`, `redlite-qwen4-server` and the `redlite-worker` skill, and an installed launcher finds them on
+  PATH as it finds `redlite-server`. Qwen4's llama.cpp is not packaged: an installed copy serves with `--native`, or
+  sets `REDLITE_QWEN4_LLAMA_SERVER` to a llama-server built at the commit `scripts/bootstrap_qwen4.sh` pins. From a
+  checkout: `scripts/install.sh` (or `./bin/redlite`), `make native` for the native server, then the commands
+  below. `redlite doctor` lists which Qwen4 pieces it finds.
 - `redlite serve --qwen4 NAME --native` serves it on Red Lite's own runtime instead (`redlite-qwen4-server`: the
   same OpenAI API, reasoning and tool calls; its chat template gives llama.cpp's ids on 10 conversations). Past 2048
   positions it now decodes about 67 tok/s at a 20K-token prompt, 78 with the MTP draft (was 30), and reads such a
@@ -224,7 +227,7 @@ layers: perplexity −0.65 % on text and −1.4 % on code, the same decode speed
 M4 Max), parity checks passed. `redlite chat` prefers it when it is present. With 25K-token prompts it fills the Mac:
 prompt ingestion varied from 401 to 676 tok/s with swapping, IQ3_XXS stayed at 596–638. Above about 13.5K positions
 of context `chat` and `serve` run it without MTP. Details: `docs/REDLITE_DEV64_48GB.md`. A release tarball of
-the three binaries is built by `scripts/package_release.sh`.
+the native binaries is built by `scripts/package_release.sh`.
 
 **Chat defaults.**
 
@@ -733,6 +736,17 @@ Build a binary release tarball (Apple Silicon only; `-mcpu=apple-m1`, macOS ≥ 
 scripts/package_release.sh          # dist/redlite-<version>-macos-arm64.tar.gz + .sha256 (binaries + python/redlite)
 python3 scripts/dev/brew_formula.py <version>   # Formula/redlite.rb for that tarball; commit it after the release
 ```
+
+Release checklist for the first release with Qwen4 (prepared after 0.9.8, not yet cut):
+
+- The tarball carries `bin/redlite-qwen4` and `bin/redlite-qwen4-server` (built with the release's `-mcpu=apple-m1`;
+  their model-free selftests run in the script, no real-model check has used that build) and
+  `python/integrations/claude-code/redlite-worker` for `redlite setup-claude-code`.
+- `brew_formula.py` writes a formula that also installs `python/integrations`, tests `redlite-qwen4-server --help`
+  and the skill, and says in its caveats that Qwen4's llama.cpp is not installed (`REDLITE_QWEN4_LLAMA_SERVER`, or
+  `--native`). `Formula/redlite.rb` stays 0.9.8's until the release: its `install` would fail on the 0.9.8 tarball,
+  which has no `python/integrations`.
+- Bump `VERSION`, `pyproject.toml` and `redlite/__init__.py`, then the tag, as for every release.
 
 Inspect the launch command without executing it:
 

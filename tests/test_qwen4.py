@@ -220,3 +220,74 @@ class Qwen4Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InstalledLayoutTests(unittest.TestCase):
+    """The Qwen4 pieces outside a checkout: the native tools as redlite-server is found (the checkout's .deps/redmetal,
+    then PATH), Qwen4's llama-server through REDLITE_QWEN4_LLAMA_SERVER, the skill next to the packaged launcher."""
+
+    @staticmethod
+    def exe(path: Path) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\n")
+        path.chmod(0o755)
+        return path
+
+    def test_native_qwen4_tools_from_the_checkout_then_path(self):
+        import os
+        with tempfile.TemporaryDirectory() as d:
+            checkout, on_path = Path(d) / "redmetal", Path(d) / "bin"
+            for name in ("redlite-qwen4", "redlite-qwen4-server"):
+                self.exe(on_path / name)
+            env = {"PATH": str(on_path)}
+            with mock.patch.object(runner, "REDMETAL_BIN", checkout), mock.patch.dict(os.environ, env):
+                self.assertEqual(runner.native_qwen4(), on_path / "redlite-qwen4")
+                self.assertEqual(runner.native_qwen4_server(), on_path / "redlite-qwen4-server")
+                self.assertTrue(runner.engine_status()["native_redlite_qwen4_server"])
+                self.exe(checkout / "redlite-qwen4-server")
+                self.assertEqual(runner.native_qwen4_server(), checkout / "redlite-qwen4-server")   # a checkout first
+                cmd = runner.qwen4_native_server_cmd("m.gguf", "127.0.0.1", 8080, 4096)
+                self.assertEqual(cmd[0], str(checkout / "redlite-qwen4-server"))
+            with mock.patch.object(runner, "REDMETAL_BIN", checkout / "none"), mock.patch.dict(os.environ, {"PATH": d}):
+                self.assertRaises(FileNotFoundError, runner.native_qwen4)
+                self.assertFalse(runner.engine_status()["native_redlite_qwen4"])
+
+    def test_qwen4_llama_server_from_the_variable_or_the_checkout_never_path(self):
+        import os
+        with tempfile.TemporaryDirectory() as d:
+            bin_dir = Path(d) / "llama" / "build" / "bin"
+            external = self.exe(Path(d) / "elsewhere" / "llama-server")
+            on_path = self.exe(Path(d) / "path" / "llama-server")
+            clean = {k: v for k, v in os.environ.items() if k != runner.QWEN4_LLAMA_ENV}
+            with mock.patch.object(runner, "QWEN4_LLAMA_BIN", bin_dir), \
+                    mock.patch.dict(os.environ, {**clean, "PATH": str(on_path.parent)}, clear=True):
+                self.assertRaises(FileNotFoundError, runner.qwen4_llama_server)   # a llama-server on PATH is not used
+                self.assertFalse(runner.engine_status()["qwen4_llama_server"])
+                checkout = self.exe(bin_dir / "llama-server")
+                self.assertEqual(runner.qwen4_llama_server(), checkout)
+                with mock.patch.dict(os.environ, {runner.QWEN4_LLAMA_ENV: str(external)}):
+                    self.assertEqual(runner.qwen4_llama_server(), external)
+                    self.assertEqual(runner.qwen4_server_cmd("m.gguf", "127.0.0.1", 8080, 4096)[0], str(external))
+                with mock.patch.dict(os.environ, {runner.QWEN4_LLAMA_ENV: str(Path(d) / "missing")}):
+                    self.assertRaises(FileNotFoundError, runner.qwen4_llama_server)   # set: only it, no fallback
+                    self.assertFalse(runner.engine_status()["qwen4_llama_server"])
+
+    def test_setup_claude_code_from_the_tarball_layout(self):
+        """scripts/package_release.sh puts the skill folder next to the launcher package (python/integrations)."""
+        import os
+        import shutil
+        import subprocess
+        import sys
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as d:
+            py = Path(d) / "python"
+            shutil.copytree(root / "redlite", py / "redlite", ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(root / "integrations" / "claude-code" / "redlite-worker",
+                            py / "integrations" / "claude-code" / "redlite-worker")
+            project = Path(d) / "project"
+            out = subprocess.run([sys.executable, "-m", "redlite.cli", "setup-claude-code", "--project", str(project)],
+                                 cwd=d, env={**os.environ, "PYTHONPATH": str(py)}, capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            installed = project / ".claude" / "skills" / "redlite-worker" / "SKILL.md"
+            self.assertEqual(installed.read_text(),
+                             (root / "integrations" / "claude-code" / "redlite-worker" / "SKILL.md").read_text())

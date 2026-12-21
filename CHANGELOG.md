@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+**The next release can carry Qwen4** (no release cut, the version stays 0.9.8).
+- **Lookup**: `redlite-qwen4` and `redlite-qwen4-server` are found as `redlite-server` is, the checkout's
+  `.deps/redmetal` first, then PATH (Homebrew, the release tarball's `bin/`). Qwen4's llama-server is
+  `REDLITE_QWEN4_LLAMA_SERVER` when set (then only it), else the checkout's `.deps/llama.cpp-qwen4`; never PATH, where
+  a llama.cpp at another commit may not know Qwen4. `redlite doctor` reports what these lookups find.
+- **`scripts/package_release.sh`** builds and packages `redlite-qwen4` and `redlite-qwen4-server` with the release
+  flags (`-mcpu=apple-m1`, macOS 14; their model-free selftests run) and `python/integrations/claude-code/redlite-worker`,
+  where the packaged launcher reads the skill, so `redlite setup-claude-code` works from an installed copy. Qwen4's
+  llama.cpp is not packaged. INSTALL.md says so.
+- **`scripts/dev/brew_formula.py`** writes the next formula: it installs the skill folder, tests
+  `redlite-qwen4-server --help`, and its caveats say how to serve Qwen4. `Formula/redlite.rb` stays 0.9.8's. README:
+  the Qwen4 sentence and a release checklist.
+
 **An API key for the native servers.**
 - **`--api-key-file FILE`** on `redlite-server` and `redlite-qwen4-server`, implemented once in the server core
   (`rl_server_config.api_key`, `rl_server_read_api_key`): every request but `GET /health` must carry `Authorization:

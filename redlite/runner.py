@@ -15,6 +15,7 @@ LLAMA_BIN = DEPS / "llama.cpp" / "build" / "bin"
 OMR_BIN = DEPS / "oversized-moe-runtime" / "build" / "bin"
 REDMETAL_BIN = DEPS / "redmetal"
 QWEN4_LLAMA_BIN = DEPS / "llama.cpp-qwen4" / "build" / "bin"   # dev86: scripts/bootstrap_qwen4.sh
+QWEN4_LLAMA_ENV = "REDLITE_QWEN4_LLAMA_SERVER"                  # an installed copy: llama-server built at that pin
 QWEN4_MODEL_ID = "qwen4-35b-a3b"                                # the id the server reports in /v1/models
 
 
@@ -51,16 +52,40 @@ def native_server() -> Path:
     return _native("redlite-server")
 
 
+def native_qwen4() -> Path:
+    return _native("redlite-qwen4")
+
+
+def native_qwen4_server() -> Path:
+    return _native("redlite-qwen4-server")
+
+
+def qwen4_llama_server() -> Path:
+    """dev86: llama-server at the commit scripts/bootstrap_qwen4.sh pins (third_party/README.md): REDLITE_QWEN4_LLAMA_SERVER
+    when set (and then only it), else the checkout's .deps/llama.cpp-qwen4. Never PATH: llama.cpp at another commit may
+    not know the qwen4exp architecture."""
+    env = os.environ.get(QWEN4_LLAMA_ENV)
+    return _first_existing([Path(env).expanduser()] if env else [QWEN4_LLAMA_BIN / "llama-server"])
+
+
+def _found(lookup) -> bool:
+    try:
+        lookup()
+        return True
+    except FileNotFoundError:
+        return False
+
+
 def engine_status() -> dict[str, bool]:
     return {
-        "native_redlite_generate": (REDMETAL_BIN / "redlite-generate").exists() or shutil.which("redlite-generate") is not None,
+        "native_redlite_generate": _found(native_generate),
         "metal_llama_cli": any(p.exists() for p in [LLAMA_BIN / "llama-cli", LLAMA_BIN / "llama-completion"]),
         "metal_llama_server": (LLAMA_BIN / "llama-server").exists(),
         "oversized_moe": any(p.exists() for p in [OMR_BIN / "oversized-moe", OMR_BIN / "oversized-moe-run"]),
-        # dev86: where `redlite serve --qwen4` (scripts/bootstrap_qwen4.sh) and `--qwen4 --native` (make native) look
-        "qwen4_llama_server": (QWEN4_LLAMA_BIN / "llama-server").exists(),
-        "native_redlite_qwen4": (REDMETAL_BIN / "redlite-qwen4").exists(),
-        "native_redlite_qwen4_server": (REDMETAL_BIN / "redlite-qwen4-server").exists(),
+        # dev86: what `redlite serve --qwen4` and `--qwen4 --native` would run (the lookups above)
+        "qwen4_llama_server": _found(qwen4_llama_server),
+        "native_redlite_qwen4": _found(native_qwen4),
+        "native_redlite_qwen4_server": _found(native_qwen4_server),
     }
 
 
@@ -243,7 +268,7 @@ def qwen4_server_cmd(model: str, host: str, port: int, context: int, mtp: str | 
     One slot: every slot holds its own KV cache, and four of them at 262K ran out of GPU memory. Sampling is Qwen's
     thinking-mode recommendation; a client that sends its own values overrides it.
     """
-    exe = _first_existing([QWEN4_LLAMA_BIN / "llama-server"])
+    exe = qwen4_llama_server()
     cmd = [str(exe), "-m", model, "--alias", QWEN4_MODEL_ID, "--host", host, "--port", str(port),
            "-c", str(context), "-ngl", "999", "--jinja", "--parallel", "1",
            "--temp", "1.0", "--top-p", "0.95", "--top-k", "20"]
@@ -262,7 +287,7 @@ def qwen4_native_server_cmd(model: str, host: str, port: int, context: int, ple:
     """dev86: redlite-qwen4-server, the native Qwen4 runtime behind the OpenAI server core (no llama.cpp). Sampling
     defaults are the llama-server command's (Qwen's thinking-mode values); --mtp is the file's own MTP block, which
     the server drops with a note when the cache cannot hold every expert."""
-    exe = _first_existing([REDMETAL_BIN / "redlite-qwen4-server"])
+    exe = native_qwen4_server()
     cmd = [str(exe), model, "--host", host, "--port", str(port), "--context", str(context), "--cache-mib", str(cache_mib)]
     if ple:
         cmd += ["--ple", ple]

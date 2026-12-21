@@ -17,8 +17,8 @@ from .model_catalog import VARIANTS, resolve_variant
 from .planner import (QWEN4_DIR, QWEN4_MTP_FILE, native_defaults, native_mtp_max_context, native_plan_context, plan_for,
                       qwen4_context, qwen4_table, resolve_qwen4_model, select_coder_model, select_native_model,
                       select_qwen4_model)
-from .runner import (QWEN4_MODEL_ID, ROOT, engine_status, qwen4_native_server_cmd, qwen4_server_cmd, run_bench,
-                     run_completion, run_native_chat, run_native_server, run_qwen4_server, run_server)
+from .runner import (QWEN4_LLAMA_ENV, QWEN4_MODEL_ID, ROOT, engine_status, qwen4_native_server_cmd, qwen4_server_cmd,
+                     run_bench, run_completion, run_native_chat, run_native_server, run_qwen4_server, run_server)
 from .telemetry import snapshot
 from .benchmark import run_sweep
 
@@ -666,7 +666,8 @@ def _serve_qwen4(args) -> int:
             return run_qwen4_server(qwen4_native_server_cmd(str(model), args.host, args.port, context, str(ple) if ple else None,
                                                             cache, mtp_on, args.batch, args.extra, key), args.dry_run)
         except FileNotFoundError:
-            _die("redlite-qwen4-server not built. Run: make native (or bash scripts/build_qwen4_server.sh)")
+            _die("redlite-qwen4-server not found in .deps/redmetal or on PATH. In a checkout: make native (or bash "
+                 "scripts/build_qwen4_server.sh)")
     mtp = NATIVE_MODELS_DIR / QWEN4_DIR / QWEN4_MTP_FILE
     mtp = str(mtp) if mtp.is_file() and not args.no_mtp else None
     if mtp and "UD-Q6_K_XL" in model.name and context > 131072 and hw.ram_bytes / GIB < 60:
@@ -682,7 +683,10 @@ def _serve_qwen4(args) -> int:
                                                  [*args.extra, *(["--api-key-file", key] if key else [])],
                                                  str(ple) if ple else None, args.idle_unload), args.dry_run)
     except FileNotFoundError:
-        _die("llama.cpp for Qwen4 not built. Run: scripts/bootstrap_qwen4.sh")
+        env = os.environ.get(QWEN4_LLAMA_ENV)
+        _die(f"{QWEN4_LLAMA_ENV}={env} is not an executable" if env else
+             "llama.cpp for Qwen4 not found. In a checkout: scripts/bootstrap_qwen4.sh. Otherwise set "
+             f"{QWEN4_LLAMA_ENV} to a llama-server built at the commit that script pins, or serve with --native")
 
 
 CLAUDE_SKILL = ROOT / "integrations" / "claude-code" / "redlite-worker" / "SKILL.md"
