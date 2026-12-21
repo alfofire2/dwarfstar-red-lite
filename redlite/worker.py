@@ -361,7 +361,9 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
     if not (server_ok(port) or (start_server and ensure_server(port, context, build=build, idle_unload=idle_unload))):
         started = f" (the one started here did not answer: see {STATE_DIR / f'qwen4-server-{port}.log'})" if start_server else ""
         return {"ok": False, "error": f"no Qwen4 server on port {port}{started}: start one with "
-                                      f"`redlite serve --qwen4 --port {port}`"}
+                                      f"`redlite serve --qwen4 --port {port}` (without Qwen4's llama.cpp, as in an "
+                                      f"installed copy: `redlite serve --qwen4 NAME --native --port {port}`, then "
+                                      f"delegate with --context 65536)"}
     cwd = cwd.resolve()
     before_git, before = git_changes(cwd), snapshot(cwd)
     sess = None

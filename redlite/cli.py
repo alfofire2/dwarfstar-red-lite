@@ -15,8 +15,8 @@ from . import __version__
 from .hardware import GIB, _sysctl, detect, gpu_wired_limit_mib
 from .model_catalog import VARIANTS, resolve_variant
 from .planner import (QWEN4_DIR, QWEN4_MTP_FILE, native_defaults, native_mtp_max_context, native_plan_context, plan_for,
-                      qwen4_context, qwen4_table, resolve_qwen4_model, select_coder_model, select_native_model,
-                      select_qwen4_model)
+                      qwen4_context, qwen4_models, qwen4_table, resolve_qwen4_model, select_coder_model,
+                      select_native_model, select_qwen4_model)
 from .runner import (QWEN4_LLAMA_ENV, QWEN4_MODEL_ID, ROOT, engine_status, qwen4_native_server_cmd, qwen4_server_cmd,
                      run_bench, run_completion, run_native_chat, run_native_server, run_qwen4_server, run_server)
 from .telemetry import snapshot
@@ -642,6 +642,11 @@ def _serve_qwen4(args) -> int:
     _require_apple(hw)
     model = model or select_qwen4_model(NATIVE_MODELS_DIR, hw.ram_bytes)
     if model is None or not model.is_file():
+        present = qwen4_models(NATIVE_MODELS_DIR)
+        if present:   # the default is an Unsloth build; an ISTA-DASLab or Swift one is served only by name
+            _die(f"No default Qwen4 build for this Mac in {NATIVE_MODELS_DIR / QWEN4_DIR}; name one of those present "
+                 "(redlite serve --qwen4 NAME, redlite delegate --build NAME):\n  " +
+                 "\n  ".join(sorted({f.relative_to(NATIVE_MODELS_DIR / QWEN4_DIR).parts[0] for f in present})))
         _die(f"No Qwen4 model found in {NATIVE_MODELS_DIR / QWEN4_DIR}. Download one: redlite download qwen4 "
              "(48 GiB) or qwen4-24gb, and redlite download qwen4-mtp")
     context = args.context or qwen4_context(model)
@@ -708,6 +713,23 @@ def cmd_setup_claude_code(args) -> int:
     if not shutil.which("pi"):
         print("the worker needs the pi coding agent: npm install -g @earendil-works/pi-coding-agent")
     return 0
+
+
+DELEGATE_EPILOG = """\
+When nothing answers /health on the port, it starts
+  redlite serve --qwen4 [BUILD] --port P --context N [--idle-unload S]
+(llama.cpp, never --native) detached, logs to ~/.cache/redlite/qwen4-server-P.log
+and leaves it running after the task. It sends no API key: a server started
+with --api-key-file refuses its requests.
+
+exit codes:
+  0    DELEGATE DONE: the run ended normally (review the diff: the model's summary is a claim)
+  124  DELEGATE STOPPED: time limit reached
+  125  DELEGATE STOPPED: the loop guard stopped the reasoning
+  126  DELEGATE STOPPED: a tool call hung after its command was killed
+  1    DELEGATE FAILED: no run could start (pi missing, no server)
+  other  pi's own exit code (DELEGATE FAILED: pi exit N)
+A stop leaves the files the model changed in place. Guide: docs/REDLITE_DEV86_SUBAGENT.md"""
 
 
 def cmd_delegate(args) -> int:
@@ -996,16 +1018,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("setup-claude-code", help="Install the Claude Code skill that delegates code writing to redlite delegate")
     s.add_argument("--project", help="install into this project's .claude/ instead of ~/.claude/")
-    s.add_argument("--dry-run", action="store_true")
+    s.add_argument("--dry-run", action="store_true", help="print where the skill would be written, write nothing")
     s.set_defaults(func=cmd_setup_claude_code)
 
-    s = sub.add_parser("delegate", help="Hand one coding task to the local Qwen4 (sub-agent for a planner such as Claude Code)")
+    s = sub.add_parser("delegate", help="Hand one coding task to the local Qwen4 (sub-agent for a planner such as Claude Code)",
+                       formatter_class=argparse.RawDescriptionHelpFormatter, epilog=DELEGATE_EPILOG)
     s.add_argument("task", nargs="*", help="the task, in plain words (or use --task-file)")
     s.add_argument("--task-file", help="read the task from this file (- for stdin)")
     s.add_argument("--cwd", default=".", help="the directory the model works in (default: here)")
     s.add_argument("--thinking", choices=["default", "off", "low", "high", "xhigh"], default="high",
                    help="reasoning effort (default high)")
-    s.add_argument("--timeout", type=float, default=3600, help="seconds before the run is stopped (default 3600)")
+    s.add_argument("--timeout", type=float, default=3600,
+                   help="seconds before the run is stopped, retries included; with --review each conversation (task, "
+                        "review, fix) has this limit of its own (default 3600)")
     s.add_argument("--tool-timeout", type=float, default=600, metavar="SECONDS",
                    help="kill a command the model started that is still running after this long, so the model can "
                         "go on (a server in the foreground, a prompt waiting on input); 0 never (default 600)")
@@ -1018,7 +1043,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "for a fix, up to N times (no stronger model needed; default 0)")
     s.add_argument("--port", type=int, default=int(os.environ.get("REDLITE_PORT", "8080")),
                    help="the server's port (default 8080, or REDLITE_PORT)")
-    s.add_argument("--context", type=int, default=131072, help="context of a server this command starts (default 131072)")
+    s.add_argument("--context", type=int, default=131072,
+                   help="context of a server this command starts, and the window pi is told (default 131072; with a "
+                        "running server that has less, pass its value: 65536 for --qwen4 --native)")
     s.add_argument("--build", default=os.environ.get("REDLITE_DELEGATE_BUILD") or None, metavar="NAME",
                    help="Qwen4 build of a server this command starts: a path or a name redlite serve --qwen4 takes "
                         "(default: REDLITE_DELEGATE_BUILD, else the default build for this Mac)")
