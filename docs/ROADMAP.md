@@ -60,6 +60,10 @@ In the order of the Qwen4 plan:
 5. **The supervised evaluation with a planner:** the xhard suite with Claude Code planning and reviewing (`--driver
    claude`). It ran on three tasks only; its full run was invalid (the planner's account hit its usage limit).
 
+Also open for `redlite delegate`: it sends no API key, so it cannot use a server started with `--api-key-file`, and
+the server it starts by itself is always the llama.cpp one, which an installed copy does not have (until then: start
+`redlite serve --qwen4 ista-iq3s --native` first and pass `--context 65536`).
+
 Also open on Qwen3-Next: faster first ingestion of long prompts (24 minutes at 256K on the M4 Max at 0.9.1; three
 rewrites of the prefill attention since then were measured and not kept, `WHAT_DID_NOT_WORK.md`).
 

@@ -55,7 +55,9 @@ TEMPLATE = '''class Redlite < Formula
         redlite serve --qwen4 ista-iq3s --native
       Without --native (and for a server `redlite delegate` starts), --qwen4 runs llama.cpp at its own pin, not
       installed: build llama-server at the commit of the repository's scripts/bootstrap_qwen4.sh and set
-      REDLITE_QWEN4_LLAMA_SERVER to it. `redlite doctor` lists the Qwen4 pieces it finds.
+      REDLITE_QWEN4_LLAMA_SERVER to it, or start the --native server above first and run
+      `redlite delegate --context 65536 ...` (it uses the server on its port). `redlite doctor` lists the Qwen4
+      pieces it finds.
     EOS
   end
 
