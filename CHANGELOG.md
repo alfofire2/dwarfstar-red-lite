@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### After 0.10.0: the pages as a newcomer reads them, and a `redlite delegate` fix
+
+- **Fix: a request the server refuses is `DELEGATE FAILED`, not `DELEGATE DONE`.** pi exits 0 when the server
+  refuses or drops the model request, so `redlite delegate` against a server started with `--api-key-file` (it sends
+  no key) printed DONE with no answer and exit code 0. It now ends with `DELEGATE FAILED: the model request failed:
+  401 ...` and exit code 1. Seen and rechecked on the real native Qwen4 server on the M4 Max 48 GiB.
+- `redlite delegate --help` lists the exit codes, which server the command starts and that it sends no key;
+  `redlite serve --qwen4` with no default build on disk lists the builds that are there.
+- README, the sub-agent guide, the skill, INSTALL.md, the formula's caveats and the site: every command checked
+  against the tools, the downloads of each Qwen4 path with their sizes, installing from the tarball without
+  Homebrew (followed literally with the published 0.10.0 files), Homebrew stopping on Command Line Tools older than
+  the system, how to stop a server, `delegate` with the native server (`--context 65536`; checked on the real model:
+  done in 13 s).
+
 ### dev86: Qwen4 MTP draft at depth 2 (opt-in)
 
 Implemented and checked on the M4 Max 48 GiB, on ISTA-DASLab's IQ3_S (UD-Q4_K_XL: one short verify and one answer).
@@ -37,6 +51,8 @@ measured on the M4 Max 48 GiB only; nothing for it has been measured on a 24 GiB
   with every expert resident. Slower than llama.cpp, so llama.cpp stays the default.
 - **`redlite delegate`** hands one coding task to the local model through the pi agent, and
   **`redlite setup-claude-code`** installs the skill with which Claude Code plans and reviews while Qwen4 writes.
+  A server that `delegate` starts by itself runs llama.cpp, so on a copy installed from the formula or the tarball
+  set `REDLITE_QWEN4_LLAMA_SERVER`, or start the `--native` server first and pass `--context 65536`.
 - The sections below are the work in the order it was done, newest first.
 
 **Checked for this release on the M4 Max 48 GiB** (2026-12-21, at the merge of the two pull requests below): the
@@ -110,8 +126,7 @@ scope.
   machine: the M4 Pro 24 GiB runner it was written for is gone since 2026-12-20. Docs no longer present the M4 Pro
   as available; its measurements stay as dated observations, and the 24 GiB tests still open are marked as not
   runnable until another 24 GiB Mac is available.
-- README: the Qwen4 commands need a repository checkout until a release packages them (the 0.9.8 formula and
-  tarball carry the Qwen3 tools only).
+- README: what the 0.9.8 formula and tarball lacked for Qwen4 (this release packages it, see the top of this entry).
 
 **Qwen4-35B-A3B through the launcher (dev86).**
 - **Qwen4 past 2048 positions on the GPU (dev86, stage 6 first part).** The attention's kept blocks past the
@@ -155,7 +170,7 @@ scope.
   - M4 Max 48 GiB: 106 tok/s decode with MTP, 880 to 915 tok/s prompt ingestion, three passphrases found in a
     251K-token prompt, the hard agent suite 12 of 12 in about 290 s (CG2 on the native runtime: 12 of 12 in
     710 to 984 s).
-  - Nothing is measured on 24 GiB, and the native runtime does not run Qwen4 yet: the port's plan is in
+  - Nothing is measured on 24 GiB. The native runtime's port, described in the items below, follows the plan in
     `docs/REDLITE_DEV86_QWEN4_PLAN.md`.
 - **`redlite-qwen4`, the native CPU reference of Qwen4** (dev86, stages 1 and 2 of the port): the whole graph in
   portable C (four hyper-connection residual streams, Gated DeltaNet, attention with the learned block selection,

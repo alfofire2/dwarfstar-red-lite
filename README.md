@@ -48,6 +48,9 @@ MacBook Pro.
   and prompt states saved to disk. For Qwen3-Coder-Next it drafts tokens from the conversation and verifies them
   exactly (prompt lookup): agent sessions decode 15–25 % faster with the same output (7–10 % on a 24 GiB Mac with the
   4 GiB expert cache).
+- **Qwen4-35B-A3B as a local coding sub-agent** (from 0.10.0, measured on a 48 GiB Mac only): `redlite serve
+  --qwen4`, and `redlite delegate` with a Claude Code skill, so that a planner plans and reviews while the local model
+  writes. See *Qwen4-35B-A3B* under [Install](#install).
 - **The model's full 262K context:** a 256K-token prompt of real code is read and searched correctly on a 48 GiB
   Mac (24 minutes, 30 GiB); 128K works on a 24 GiB Mac too.
 
@@ -67,8 +70,27 @@ redlite download 24gb && redlite download mtp     # into ~/.redlite/models (REDL
 redlite doctor && redlite chat
 ```
 
-The formula installs prebuilt binaries but has no Homebrew bottle, so Homebrew asks for up-to-date Command Line
-Tools. After a macOS upgrade, update them from Software Update if `brew install` says they are outdated.
+The formula installs prebuilt binaries but has no Homebrew bottle, so Homebrew treats it as a source build and asks
+for Command Line Tools that support your macOS. On 2026-12-21, on an M4 Max with macOS 27.0.1 whose Command Line
+Tools were older than the system, `brew install redlite` fetched the 0.10.0 tarball, verified its checksum, then
+stopped with "Your Command Line Tools (CLT) does not support macOS 27". The fix is Homebrew's: update the Command Line
+Tools from Software Update, or reinstall them with `xcode-select --install`.
+
+**Without Homebrew: the release tarball** (the same binaries and launcher; Python 3.10 or later for the launcher).
+Download `redlite-0.10.0-macos-arm64.tar.gz` and its `.sha256` from the
+[release page](https://github.com/alfofire2/dwarfstar-red-lite/releases/latest), then:
+
+```bash
+shasum -a 256 -c redlite-0.10.0-macos-arm64.tar.gz.sha256
+tar -xzf redlite-0.10.0-macos-arm64.tar.gz
+xattr -dr com.apple.quarantine redlite-0.10.0-macos-arm64   # only if macOS refuses to run a binary
+export PATH="$PWD/redlite-0.10.0-macos-arm64/bin:$PATH"     # the native binaries
+alias redlite="PYTHONPATH=$PWD/redlite-0.10.0-macos-arm64/python python3 -m redlite.cli"   # the launcher
+redlite doctor
+```
+
+To keep the `export` and `alias` lines, put them in `~/.zshrc` with the folder's full path in place of `$PWD`. Models
+go to `~/.redlite/models` (`REDLITE_MODELS` changes it). `INSTALL.md` in the tarball says the same.
 
 **From source:**
 
@@ -150,43 +172,81 @@ redlite serve --native --coder --context 65536 --port 8080   # the best Coder fi
 pi --provider redlite --model qwen3-next-80b-a3b-redlite
 ```
 
-**Qwen4-35B-A3B (dev86, through llama.cpp).** Qwen's December 2026 model (35B, 3B active, thinking, a native
-1M context) is a stronger coding agent than Qwen3-Coder-Next. Red Lite's own Metal code matches its CPU reference
-on two Qwen4 files over short prompts and on ISTA-DASLab's IQ3_S over 2551 tokens. On that file, with every expert
-resident and no MTP, it decodes about 71 tok/s and reads a 1546-token prompt at about 850 tok/s (M4 Max); llama.cpp
-on the same file decodes 78 tok/s without the MTP draft and about 105 with it, and reads a 3440-token prompt at
-about 1190 tok/s. The native MTP block matches llama.cpp's; with its drafts (`redlite-qwen4 generate --metal --mtp`,
-the greedy text unchanged) the native decode reaches about 85 tok/s on code and 77 on prose (72 without them).
-Two drafts per pass (`--mtp-depth 2`, opt-in) add 2 to 3 % on code and on a 22K-token prompt and lose 2 % on prose. So the launcher serves Qwen4 through
-a pinned llama.cpp with the settings measured on the M4 Max 48 GiB:
+**Qwen4-35B-A3B, a local coding sub-agent (from release 0.10.0, dev86).** Qwen's December 2026 model (35B, 3B
+active, thinking, a native 1M context) is a stronger coding agent than Qwen3-Coder-Next. Red Lite serves it behind
+the same OpenAI API and hands it coding tasks for a planner such as Claude Code: the planner plans and reviews, the
+local model writes. Everything about Qwen4 was measured on an M4 Max 48 GiB. Nothing was measured on 24 GiB, and
+nothing can be until another 24 GiB Mac is available (the M4 Pro test machine is gone since 2026-12-20).
 
-- Unsloth's UD-Q4_K_XL with the MTP head: 106 tok/s decode, 880 to 915 tok/s prompt ingestion, a 262,144-token
-  context (three passphrases found in a 251K-token prompt, decode still 88 tok/s there).
-- The hard agent suite: 12 of 12 in about 290 s per run, where CG2 takes 710 to 984 s.
-- Not measured on 24 GiB, and nothing can be until another 24 GiB Mac is available (the M4 Pro test machine is gone
-  since 2026-12-20). Plan of the native port and all numbers: `docs/REDLITE_DEV86_QWEN4_PLAN.md`.
-- **From release 0.10.0.** The Homebrew formula and the release tarball carry the launcher with `--qwen4`,
-  `redlite-qwen4`, `redlite-qwen4-server` and the `redlite-worker` skill. Qwen4's llama.cpp is not packaged: an
-  installed copy serves with `--native`, or sets `REDLITE_QWEN4_LLAMA_SERVER` to a llama-server built at the commit
-  `scripts/bootstrap_qwen4.sh` pins. From a checkout: `scripts/install.sh` (or `./bin/redlite`),
-  `scripts/bootstrap_qwen4.sh` for llama.cpp, `make native` for the native server, then the commands below.
-  `redlite doctor` lists which Qwen4 pieces it finds.
-- `redlite serve --qwen4 NAME --native` serves it on Red Lite's own runtime instead (`redlite-qwen4-server`: the
-  same OpenAI API, reasoning and tool calls; its chat template gives llama.cpp's ids on 10 conversations). Past 2048
-  positions it now decodes about 67 tok/s at a 20K-token prompt, 78 with the MTP draft (was 30), and reads such a
-  prompt at about 730 tok/s; through pi the hard suite took 287 s for 5 of 6 tasks at 71 tok/s decode, where
-  llama.cpp takes about 290 s at 100 tok/s (one run each). llama.cpp stays the default.
+- **Two engines, one API.** `redlite serve --qwen4` runs a pinned llama.cpp: the default, faster, with a
+  262,144-token context. `redlite serve --qwen4 NAME --native` runs Red Lite's own Metal runtime
+  (`redlite-qwen4-server`): no third-party engine, a 65,536-token context, the same reasoning and tool calls (its
+  chat template gives llama.cpp's ids on 10 conversations).
+- **What to download on a 48 GiB Mac.** For llama.cpp: `redlite download qwen4` (Unsloth's UD-Q4_K_XL, both parts,
+  36.2 GB) and `redlite download qwen4-mtp` (the MTP head, 2.0 GB). For `--native`: `redlite download qwen4-ista-iq3s`
+  (ISTA-DASLab's IQ3_S, 16.6 GB, the file the native runtime is measured on). That build comes without its n-gram
+  table and borrows the one of any other build in `models/qwen4/` (the `qwen4` download has one), or take
+  `redlite download qwen4-table` (11.5 GB). Without a name `serve --qwen4` picks UD-Q4_K_XL; any other build is
+  served by name. The other builds and how they compare: `docs/REDLITE_DEV86_SUBAGENT.md`, section 3.
+- **Installed copy or checkout.** Homebrew and the release tarball carry the launcher, `redlite-qwen4`,
+  `redlite-qwen4-server` and the `redlite-worker` skill, but not Qwen4's llama.cpp. An installed copy serves with
+  `--native`, or sets `REDLITE_QWEN4_LLAMA_SERVER` to a llama-server built at the commit `scripts/bootstrap_qwen4.sh`
+  pins. From a checkout: `scripts/install.sh` (or `./bin/redlite`), `scripts/bootstrap_qwen4.sh` for llama.cpp,
+  `make native` for the native server.
+- **Ready?** `redlite doctor` lists the Qwen4 pieces: `qwen4_llama_server` (llama.cpp) and
+  `native_redlite_qwen4_server` (`--native`) should say READY for the engine you use, `pi` OK, and `worker skill`
+  `global` once `redlite setup-claude-code` ran.
 
 ```bash
-scripts/bootstrap_qwen4.sh                 # once: the llama.cpp that knows Qwen4
-redlite download qwen4 && redlite download qwen4-mtp     # 36.2 GB + 2 GB
-redlite serve --qwen4 --port 8080          # thinking on, MTP, 262144 context on a 48 GiB Mac
-redlite serve --qwen4 ista-iq3s --native   # the same API on Red Lite's own Metal runtime (make native first)
-redlite setup-pi --qwen4 --port 8080 && pi --provider redlite-qwen4 --model qwen4-35b-a3b
+scripts/bootstrap_qwen4.sh                 # checkout only, once: the llama.cpp that knows Qwen4
+redlite download qwen4 && redlite download qwen4-mtp     # 36.2 GB + 2.0 GB
+redlite serve --qwen4 --port 8080          # thinking on, MTP, 262144 context on a 48 GiB Mac; Ctrl-C stops it
+# an installed copy, or Red Lite's own runtime (make native first in a checkout):
+#   redlite download qwen4-ista-iq3s && redlite download qwen4-table     # 16.6 GB + 11.5 GB
+#   redlite serve --qwen4 ista-iq3s --native --port 8080
+npm install -g @earendil-works/pi-coding-agent   # once: pi, the coding agent (also what redlite delegate drives)
+redlite setup-pi --qwen4 --port 8080 && pi --provider redlite-qwen4 --model qwen4-35b-a3b   # --context 65536 for --native
 # the local model as a sub-agent that writes code (docs/REDLITE_DEV86_SUBAGENT.md):
 redlite delegate --cwd PROJECT --session NAME "the task, with how to verify it"
 redlite setup-claude-code                  # Claude Code plans and reviews, Qwen4 writes through redlite delegate
 ```
+
+**`redlite delegate`** hands one task to the model through pi and prints a short report: `DELEGATE DONE`, the
+model's own summary, the files it changed and the run's numbers.
+- **The server.** It uses whatever answers `/health` on its port (8080). When nothing does, it starts
+  `redlite serve --qwen4` in the background (llama.cpp, the default build or `--build NAME`, context 131072) and logs
+  to `~/.cache/redlite/qwen4-server-8080.log`. With the model files in the file cache that server answered after 3 to
+  17 s; a first start that reads them from the SSD is not measured. On 2026-12-21,
+  `redlite delegate --cwd DIR --build ista-iq3s --idle-unload 300 "TASK"` started its own server and fixed a failing
+  test file in 13 s.
+- **It stays loaded.** A server `delegate` started keeps running after the task, with the model in memory (24.6 GiB
+  resident for ISTA IQ3_S, 28.5 for UD-Q4_K_XL at a 65536 context), until you stop it or, with `--idle-unload
+  SECONDS`, until it has had no request for that long; the next request then loads it again (1.5 to 1.9 s with the
+  files in the file cache).
+- **Stop a server** with Ctrl-C in its terminal. One in the background, as `delegate` starts it:
+  `kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)`.
+- **From an installed copy** the server `delegate` would start needs Qwen4's llama.cpp and exits at once without it
+  (`DELEGATE FAILED` and the log path). Start `redlite serve --qwen4 ista-iq3s --native` yourself first, and pass
+  `--context 65536` to `delegate` so pi knows the native server's window.
+- **No API key.** `delegate` sends none, so it cannot use a server started with `--api-key-file`: keep the key for a
+  server other machines reach (`docs/REDLITE_DEV86_SUBAGENT.md`, section 2).
+- **Exit codes:** 0 done, 124 time limit, 125 loop guard, 126 a hung tool call, 1 nothing could start (pi missing,
+  no server); `redlite delegate --help` lists every option.
+
+**Measured on the M4 Max 48 GiB:**
+- **llama.cpp, Unsloth's UD-Q4_K_XL with the MTP head:** 106 tok/s decode, 880 to 915 tok/s prompt ingestion, a
+  262,144-token context (three passphrases found in a 251K-token prompt, decode still 88 tok/s there). The hard agent
+  suite: 12 of 12 in about 290 s per run, where CG2 takes 710 to 984 s.
+- **Red Lite's own runtime, ISTA-DASLab's IQ3_S, every expert resident:** it matches its CPU reference on two Qwen4
+  files over short prompts and on this one over 2551 tokens. Without MTP it decodes about 71 tok/s and reads a
+  1546-token prompt at about 850 tok/s; llama.cpp on the same file decodes 78 tok/s without its MTP draft and about
+  105 with it, and reads a 3440-token prompt at about 1190 tok/s. The native MTP block matches llama.cpp's; with its
+  drafts (the greedy text unchanged) the native decode reaches about 85 tok/s on code and 77 on prose (72 without
+  them). Two drafts per pass (`--mtp-depth 2`, opt-in) add 2 to 3 % on code and on a 22K-token prompt and lose 2 % on
+  prose, so one draft stays the default. Past 2048 positions it decodes about 67 tok/s at a 20K-token prompt, 78 with the MTP draft (was 30), and
+  reads such a prompt at about 730 tok/s. Through pi the hard suite took 287 s for 5 of 6 tasks at 71 tok/s decode,
+  where llama.cpp takes about 290 s at 100 tok/s (one run each). So llama.cpp stays the default.
+- Plan of the native port and all numbers: `docs/REDLITE_DEV86_QWEN4_PLAN.md`.
 
 **Steering** (dev52). Turn the model's style or topic with a vector added to its residual stream:
 
@@ -491,6 +551,7 @@ works: say which chip it was and paste the `--stats` line of one answer.
 | Status | Tools |
 |---|---|
 | **Product** | `redlite chat`, `redlite serve --native`, `redlite-generate`, `redlite-server`, `redlite-engine` (`info`, `tokenize`, `logits`, `parity`, `prefill`, `kernel-selftest`) |
+| **Qwen4** (0.10.0) | `redlite serve --qwen4 [--native]`, `redlite delegate`, `redlite setup-claude-code`, `redlite setup-pi --qwen4`, `redlite-qwen4-server`, `redlite-qwen4` (`tokenize`, `generate`, `audit`, `parity`, `greedy`, `metal-parity`, `selftest`) |
 | **Launcher** (0.2 path, M4 Pro-validated) | `redlite doctor / plan / run / serve / bench / sweep / bootstrap / download` |
 | **Regression** | `scripts/regress_m4.sh`; `scripts/dev/quick_parity.sh`, `bench_m4.sh`, `long_positions.sh`, `sanitize_chat.sh`; the stage parity CLIs in `.deps/redmetal/` (`redlite-ffn`, `redlite-deltanet-*`, `redlite-attention*`, `redlite-decoder-stack`, `redlite-native topk-parity`, …). The stage CLIs validated each graph stage (dev9–dev17) and are kept as regression tools; `redlite-engine` supersedes them for inference. |
 | **Legacy** | the Python streaming oracle `redlite-stream`, `redlite-ffn` (Python) and `redlite-topk` (dev1–dev8). It is frozen and kept as a numerical reference; its `--help` says so. |
@@ -655,6 +716,9 @@ redlite serve MODEL.gguf
 redlite bench MODEL.gguf
 redlite sweep MODEL.gguf --contexts 2048,4096,8192
 ```
+
+`redlite --help` lists the rest: `gpu-limit`, `setup-pi`, `serve --native` and `serve --qwen4`, `delegate`,
+`setup-claude-code`; every subcommand takes `--help`.
 
 ### Override the execution path
 

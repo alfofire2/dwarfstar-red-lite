@@ -63,7 +63,7 @@ def looping(text: str, words: int = LOOP_WORDS, copies: int = LOOP_REPEATS) -> b
 def read_pi_events(text: str) -> dict:
     """What `pi --mode json` reports of a run: the answer, turns, tool calls and errors, thinking and its loops."""
     out = {"answer": "", "turns": 0, "tool_calls": 0, "tool_errors": 0, "thinking_chars": 0, "text_chars": 0,
-           "max_repeat": 0, "pi_output_tokens": 0, "pi_input_tokens": 0, "pi_cached_tokens": 0}
+           "max_repeat": 0, "pi_output_tokens": 0, "pi_input_tokens": 0, "pi_cached_tokens": 0, "model_error": ""}
     last_text = ""
     for line in text.splitlines():
         try:
@@ -78,6 +78,9 @@ def read_pi_events(text: str) -> dict:
         if e.get("type") != "message_end" or e.get("message", {}).get("role") != "assistant":
             continue
         out["turns"] += 1
+        # pi exits 0 when the server refused or dropped the request: the last assistant message says so
+        out["model_error"] = ((e["message"].get("errorMessage") or "the request failed")
+                              if e["message"].get("stopReason") == "error" else "")
         usage = e["message"].get("usage", {})
         out["pi_output_tokens"] += usage.get("output", 0)
         out["pi_input_tokens"] += usage.get("input", 0)
@@ -361,7 +364,9 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
     if not (server_ok(port) or (start_server and ensure_server(port, context, build=build, idle_unload=idle_unload))):
         started = f" (the one started here did not answer: see {STATE_DIR / f'qwen4-server-{port}.log'})" if start_server else ""
         return {"ok": False, "error": f"no Qwen4 server on port {port}{started}: start one with "
-                                      f"`redlite serve --qwen4 --port {port}`"}
+                                      f"`redlite serve --qwen4 --port {port}` (without Qwen4's llama.cpp, as in an "
+                                      f"installed copy: `redlite serve --qwen4 NAME --native --port {port}`, then "
+                                      f"delegate with --context 65536)"}
     cwd = cwd.resolve()
     before_git, before = git_changes(cwd), snapshot(cwd)
     sess = None
@@ -390,6 +395,10 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
         prompt = RETRY_NOTE.format(why="its reasoning was looping" if reason == "loop" else "a command never returned") + task
         if progress:
             progress(f"{time.monotonic() - t0:6.0f} s  stopped ({reason}): starting again ({len(retried)} of {retries})")
+    if rc == 0 and report["model_error"]:
+        rc, reason = 1, "the model request failed: " + report["model_error"][:200] + (
+            " (the server asks for an API key and redlite delegate sends none: use a server started without "
+            "--api-key-file)" if report["model_error"].startswith("401") else "")
     report.pop("answer")
     report.update(total)
     report.update({
@@ -459,7 +468,8 @@ def format_report(r: dict) -> str:
                                             "loop": "DELEGATE STOPPED: the model's reasoning was looping",
                                             "tool call hung": "DELEGATE STOPPED: a tool call hung and did not return "
                                                               "after its command was killed"}.get(
-                                                r.get("stopped", ""), f"DELEGATE FAILED: pi exit {r.get('exit')} {r.get('error', '')}")
+                                                r.get("stopped", ""), f"DELEGATE FAILED: {r['error']}" if r.get("model_error")
+                                                else f"DELEGATE FAILED: pi exit {r.get('exit')} {r.get('error', '')}")
     lines = [head, "", "## The local model's report", r.get("final") or "(no text answer)", "",
              f"## Files changed ({len(r['changed'])})"]
     lines += r["changed"][:60] or ["(none)"]

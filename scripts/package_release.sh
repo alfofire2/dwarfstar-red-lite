@@ -99,6 +99,8 @@ Binaries downloaded with a browser carry the quarantine attribute; clear it with
 The model is not included. The reference file is Bartowski's
 \`Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2_XXS.gguf\` from
 https://huggingface.co/bartowski/Qwen_Qwen3-Next-80B-A3B-Instruct-GGUF (put it in \`models/\`).
+With the launcher, \`redlite download\` fetches the curated files into ~/.redlite/models (\`redlite models\` lists
+them); for Qwen4 on the native server: \`redlite download qwen4-ista-iq3s\` and \`redlite download qwen4-table\`.
 
 ## Run
 
@@ -113,11 +115,21 @@ Python launcher (\`redlite chat\`, \`redlite serve --native\`, \`redlite serve -
 
     PYTHONPATH=$NAME/python python3 -m redlite.cli chat     # models in ~/.redlite/models (REDLITE_MODELS)
 
-\`redlite serve --qwen4\` without \`--native\` (and \`redlite delegate\`, which starts it) runs llama.cpp, which is
-not included: build llama-server at the commit \`scripts/bootstrap_qwen4.sh\` of the source repository pins and
-set \`REDLITE_QWEN4_LLAMA_SERVER\` to its path, or serve with \`--native\`. \`redlite doctor\` lists what it finds.
+or, from the folder that holds $NAME (put both lines in ~/.zshrc with the full path to keep them):
+
+    export PATH="\$PWD/$NAME/bin:\$PATH"
+    alias redlite="PYTHONPATH=\$PWD/$NAME/python python3 -m redlite.cli"
+    redlite doctor
+
+\`redlite serve --qwen4\` without \`--native\` runs llama.cpp, which is not included: build llama-server at the
+commit \`scripts/bootstrap_qwen4.sh\` of the source repository pins and set \`REDLITE_QWEN4_LLAMA_SERVER\` to its
+path, or serve with \`--native\`. The server \`redlite delegate\` starts by itself is always the llama.cpp one: without
+it, start \`redlite serve --qwen4 ista-iq3s --native\` first and pass \`--context 65536\` to \`redlite delegate\`.
+\`redlite doctor\` lists what it finds.
 
 Homebrew does all of this: \`brew tap alfofire2/redlite https://github.com/alfofire2/dwarfstar-red-lite\`, \`brew trust --tap alfofire2/redlite\`, \`brew install redlite\`.
+The formula has no bottle, so Homebrew wants Command Line Tools that support your macOS: if it says they are too old,
+update them from Software Update (or \`xcode-select --install\`), or use this tarball.
 EOF
 
 tar -C "$(dirname "$STAGE")" -czf "$OUTDIR/$NAME.tar.gz" "$NAME"

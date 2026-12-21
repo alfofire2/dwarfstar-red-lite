@@ -100,6 +100,27 @@ class Qwen4Tests(unittest.TestCase):
             self.assertIn("UD-Q4_K_XL", select_qwen4_model(d, 48 * GIB).name)   # the default order is unchanged
             self.assertIsNone(select_qwen4_model(d, 24 * GIB))
 
+    def test_without_a_default_build_the_builds_present_are_named(self):
+        """Only an ISTA-DASLab or Swift build on disk: serve --qwen4 with no name says which names to pass."""
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(cli, "NATIVE_MODELS_DIR", Path(d)), \
+                mock.patch.object(cli, "detect", return_value=mock.Mock(is_apple_silicon=True, ram_bytes=48 * GIB)), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            for rel in ("qwen4/ISTA-IQ3_S/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+                        "qwen4/SWIFT-Q4_K_XL/Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf"):
+                (Path(d) / rel).parent.mkdir(parents=True)
+                (Path(d) / rel).write_bytes(b"x")
+            with self.assertRaises(SystemExit):
+                cli.main(["serve", "--qwen4", "--dry-run"])
+        self.assertIn("redlite delegate --build NAME", err.getvalue())
+        self.assertIn("\n  ISTA-IQ3_S\n  SWIFT-Q4_K_XL", err.getvalue())   # names resolve_qwen4_model takes
+
+    def test_delegate_help_lists_the_exit_codes(self):
+        text = cli.build_parser()._subparsers._group_actions[0].choices["delegate"].format_help()
+        for line in ("124  DELEGATE STOPPED: time limit", "125  DELEGATE STOPPED", "126  DELEGATE STOPPED",
+                     "1    DELEGATE FAILED", "never --native", "--api-key-file"):
+            self.assertIn(line, text)
+
     def test_server_command(self):
         with mock.patch.object(runner, "_first_existing", return_value=Path("/x/llama-server")):
             cmd = runner.qwen4_server_cmd("m.gguf", "127.0.0.1", 8080, 262144, "mtp.gguf", ["--foo"])
