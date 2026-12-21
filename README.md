@@ -77,15 +77,15 @@ stopped with "Your Command Line Tools (CLT) does not support macOS 27". The fix 
 Tools from Software Update, or reinstall them with `xcode-select --install`.
 
 **Without Homebrew: the release tarball** (the same binaries and launcher; Python 3.10 or later for the launcher).
-Download `redlite-0.10.0-macos-arm64.tar.gz` and its `.sha256` from the
+Download `redlite-0.10.1-macos-arm64.tar.gz` and its `.sha256` from the
 [release page](https://github.com/alfofire2/dwarfstar-red-lite/releases/latest), then:
 
 ```bash
-shasum -a 256 -c redlite-0.10.0-macos-arm64.tar.gz.sha256
-tar -xzf redlite-0.10.0-macos-arm64.tar.gz
-xattr -dr com.apple.quarantine redlite-0.10.0-macos-arm64   # only if macOS refuses to run a binary
-export PATH="$PWD/redlite-0.10.0-macos-arm64/bin:$PATH"     # the native binaries
-alias redlite="PYTHONPATH=$PWD/redlite-0.10.0-macos-arm64/python python3 -m redlite.cli"   # the launcher
+shasum -a 256 -c redlite-0.10.1-macos-arm64.tar.gz.sha256
+tar -xzf redlite-0.10.1-macos-arm64.tar.gz
+xattr -dr com.apple.quarantine redlite-0.10.1-macos-arm64   # only if macOS refuses to run a binary
+export PATH="$PWD/redlite-0.10.1-macos-arm64/bin:$PATH"     # the native binaries
+alias redlite="PYTHONPATH=$PWD/redlite-0.10.1-macos-arm64/python python3 -m redlite.cli"   # the launcher
 redlite doctor
 ```
 

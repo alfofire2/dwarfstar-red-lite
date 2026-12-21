@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.10.1 — 2026-12-21
+
+**A `redlite delegate` fix, clearer install pages, and an opt-in second MTP draft for Qwen4.** A patch release on
+0.10.0: the same models and defaults. Everything about Qwen4 was measured on the M4 Max 48 GiB only.
 
 ### After 0.10.0: the pages as a newcomer reads them, and a `redlite delegate` fix
 

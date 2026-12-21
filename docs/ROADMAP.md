@@ -46,12 +46,23 @@ Qwen4-35B-A3B (dev86, merged on 2026-12-20). Everything below was measured on th
 - **Packaging:** the release tarball and the Homebrew formula carry the Qwen4 tools and the skill; Qwen4's
   llama.cpp is not packaged (a checkout builds it, or `REDLITE_QWEN4_LLAMA_SERVER` names one).
 
+## Released in 0.10.1 (2026-12-21)
+
+A patch release, measured on the M4 Max 48 GiB only.
+
+- **`redlite delegate`** reports `DELEGATE FAILED` (exit code 1) when the server refuses the model request; 0.10.0
+  reported DONE.
+- **The MTP draft at depth 2**, exact and opt-in (`--mtp-depth 2`): 86.7 tok/s on code against 84.4 at depth 1,
+  74.7 against 76.4 on prose, so depth 1 stays the default.
+- **Install pages:** the downloads of each Qwen4 path with their sizes, the tarball without Homebrew, how to stop a
+  server.
+
 ## Next
 
 In the order of the Qwen4 plan:
 
-1. **MTP at depth 2** in the native runtime (a three-row pass; the measured drafts put it at about 2.65 tokens per
-   pass on code). llama.cpp gains 41 % on code at depth 2.
+1. **A cheaper three-row pass for MTP at depth 2.** Depth 2 is in 0.10.1 as an opt-in because it gains only 2 to
+   3 % on code: the third row costs about 6.2 ms of a 20.1 ms pass. llama.cpp gains 41 % on code at depth 2.
 2. **The remaining decode and prefill kernel work:** the native decode is about 72 tok/s without drafts against
    llama.cpp's 78, and the prompt 733 to 850 tok/s against 880 to 1193.
 3. **State checkpoints on disk for Qwen4** (`--state-dir`, as the Qwen3 server has since dev43): a restarted server
