@@ -4,7 +4,7 @@
 
 ### dev86: Qwen4 MTP draft at depth 2 (opt-in)
 
-Implemented and checked on the M4 Max 48 GiB with ISTA-DASLab's IQ3_S only.
+Implemented and checked on the M4 Max 48 GiB, on ISTA-DASLab's IQ3_S (UD-Q4_K_XL: one short verify and one answer).
 
 - `redlite-qwen4 generate --mtp --mtp-depth 2` and `redlite-qwen4-server --mtp --mtp-depth 2` draft up to two
   tokens per pass. The second draft comes from the MTP block's own output, while its probability of each draft is

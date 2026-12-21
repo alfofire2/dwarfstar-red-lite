@@ -1049,6 +1049,9 @@ and 2 (the speculation sweep of 2026-12-18, `REDLITE_DEV86_SUBAGENT.md` section 
   the indexer's 2048 from position 2049, it gave 1272 passes, 424 each keeping three, two and one rows (848
   take-backs). All 2544 rows and 1272 states were bit-identical.
 - The check's `--mtp --mtp-depth 2` answer was the Metal decode's text.
+- UD-Q4_K_XL part 1 alone (its own n-gram table, 23552 MiB, every expert resident) at dca7f44: the verify on the 60
+  chat ids gave the same 29 passes, every row and state bit-identical. 200 tokens of the code prompt with
+  `--mtp --mtp-depth 2` gave the plain decode's ids (92 passes, 35 of three rows).
 - `qwen4_server_check.py --mtp --mtp-depth 2` gave YES (greedy stream, reuse and rewind against cold, tool round trip,
   SIGINT), and so did `--mtp-depth 1`.
 - The model-free Metal test (`make native`) runs depth 2 on two fixtures:
@@ -1097,9 +1100,9 @@ launcher. `qwen4_server_check.py --mtp --mtp-depth 2` checks it in the server.
 
 ### Scope boundary (MTP depth 2)
 
-- Implemented and checked on the M4 Max 48 GiB with ISTA IQ3_S only. Covered: every kept row and every take-back
+- Implemented and checked on the M4 Max 48 GiB, on ISTA IQ3_S. Covered: every kept row and every take-back
   state bit for bit against single steps, on 60 ids and in the `--long` check past 2048 positions, plus the model-free
-  test. UD-Q4_K_XL was not run at depth 2.
+  test. UD-Q4_K_XL ran only the 60-id verify and one 200-token answer; it had no speed runs.
 - The speeds are medians of three runs of one prompt per kind. The differences between depth 1 and depth 2 (2 to
   3 %) are of the order of the run-to-run spread on prose. Nothing was measured on 24 GiB.
 - Not done:

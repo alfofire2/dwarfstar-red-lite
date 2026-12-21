@@ -208,7 +208,8 @@
   "verify_60_chat_ids": "metal-parity --verify --mtp-depth 2: 29 passes, three rows kept in 10, two in 10, one in 9 (19 take-backs), 59 rows and 29 states bit-identical",
   "model_free": "redlite-qwen4-metal-test, two fixtures: 19 passes each (three kept in 7, two in 6, one in 6, 3 past the top-k), every row and state hash equal",
   "verify_2545_ids": "qwen4_metal_check.sh --long at ee498f0: 1272 passes past the indexer's top-k from position 2049, three, two and one rows kept in 424 each (848 take-backs), 2544 rows and 1272 states bit-identical; every line of the check OK",
-  "server": "qwen4_server_check.py --mtp --mtp-depth 2: YES; --mtp-depth 1: YES"
+  "server": "qwen4_server_check.py --mtp --mtp-depth 2: YES; --mtp-depth 1: YES",
+  "ud_q4_k_xl": "UD-Q4_K_XL part 1, 23552 MiB, at dca7f44: verify on the 60 chat ids, 29 passes, every row and state bit-identical; 200 tokens of code with --mtp --mtp-depth 2 equal to the plain decode (92 passes, 35 of three rows)"
  },
  "default": "depth 1 stays the default (CLI, server, redlite serve --qwen4 --native): depth 2 +2.8 % code, +2.1 % at 22207 tokens, -2.3 % prose"
 }
