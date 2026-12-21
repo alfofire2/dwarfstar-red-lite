@@ -11,6 +11,7 @@ records stay) or the M4 Max 48 GiB (development machine). "Tested synthetically"
 |---|---|
 | [../README.md](../README.md) | The guide: install, FAQ, what runs, measured performance per Mac, correctness, limits, coding agents |
 | [FINDINGS.md](FINDINGS.md) | **Read first.** What we learned, with charts: where a token's time goes, speed by release vs llama.cpp, exact MTP speculation, 24 GiB cache options, long context, correctness, a better 2-bit file, coding agents |
+| [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md) | Qwen4-35B-A3B as a local coding sub-agent (0.10.0): a quick start, then `redlite serve --qwen4`, `redlite delegate`, the Claude Code skill and every measurement |
 | [WHAT_DID_NOT_WORK.md](WHAT_DID_NOT_WORK.md) | Every reverted attempt, correctness trap and unreached target, with the measurement that decided it |
 | [ROADMAP.md](ROADMAP.md) | What is released (through 0.10.0, Qwen4 included), what comes next, what cannot be done without a 24 GiB Mac, what is out of scope (2026-12-21) |
 | [../CHANGELOG.md](../CHANGELOG.md) | Every release from 0.10.0 back to 0.2.0 with its dev milestones |
@@ -18,7 +19,7 @@ records stay) or the M4 Max 48 GiB (development machine). "Tested synthetically"
 The project site, [redlite.alfonsodaniello.it](https://redlite.alfonsodaniello.it/), renders these pages with a
 search (`scripts/dev/build_site.py`).
 
-## Milestones of 0.5 to 0.9
+## Milestones of 0.5 to 0.10
 
 | Milestone | Document |
 |---|---|

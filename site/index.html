@@ -51,7 +51,7 @@
     {"@type": "Question", "name": "Which Mac do I need?",
      "acceptedAnswer": {"@type": "Answer", "text": "An Apple Silicon Mac with 24 GB of memory or more. It was tested on an M4 Pro 24 GiB and an M4 Max 48 GiB. The binaries are built for M1 and later, but M1, M2 and M3 have not been tested yet."}},
     {"@type": "Question", "name": "Does it run Qwen4?",
-     "acceptedAnswer": {"@type": "Answer", "text": "Yes, from release 0.10.0. redlite serve --qwen4 serves Qwen4-35B-A3B through a pinned llama.cpp (about 105 tokens per second on code on an M4 Max 48 GB), and redlite delegate hands it coding tasks as a sub-agent. Red Lite's own Qwen4 runtime is experimental and slower than llama.cpp. Nothing for Qwen4 has been measured on a 24 GB Mac."}}
+     "acceptedAnswer": {"@type": "Answer", "text": "Yes, from release 0.10.0. redlite serve --qwen4 serves Qwen4-35B-A3B through a pinned llama.cpp (about 105 tokens per second on code on an M4 Max 48 GB), and redlite delegate hands it coding tasks as a sub-agent. Red Lite's own Qwen4 runtime is experimental and slower than llama.cpp; it is the one Homebrew and the release tarball can serve, since Qwen4's llama.cpp is not packaged. Nothing for Qwen4 has been measured on a 24 GB Mac."}}
   ]
 }
 </script>
@@ -477,8 +477,10 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
     <div class="wrap">
       <p class="eyebrow"><b>Run it</b></p>
       <h2 id="run">Run Red Lite in three steps.</h2>
-      <p class="intro">Homebrew installs prebuilt binaries; the model comes from Hugging Face. From source: see the
-        <a href="docs/guide.html#install">README</a>.</p>
+      <p class="intro">Homebrew installs prebuilt binaries; the model comes from Hugging Face. From source, or with the
+        release tarball and no Homebrew: see the <a href="docs/guide.html#install">README</a>. If
+        <code>brew install</code> stops because your Command Line Tools do not support your macOS, update them from
+        Software Update or use the tarball.</p>
       <div class="steps">
         <div class="step"><p class="lbl"><b>STEP 1</b> · INSTALL</p>
           <div class="term"><div class="term-bar"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i><span>zsh</span></div>
@@ -586,6 +588,10 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
             the MTP draft, a 262K context, about 105 tok/s on code. <code>redlite delegate</code> hands one task to the
             local model through the pi coding agent, with a loop guard, a tool-call timeout, retries and a report.
             <code>redlite setup-claude-code</code> installs a skill: Claude Code plans and reviews, Qwen4 writes.</p>
+          <p>Homebrew and the release tarball carry Red Lite's own Qwen4 server, not Qwen4's llama.cpp: an installed
+            copy serves with <code>redlite serve --qwen4 ista-iq3s --native</code>; the llama.cpp path needs a source
+            checkout. A server that <code>redlite delegate</code> starts stays loaded until you stop it, or until
+            <code>--idle-unload</code> seconds without a request.</p>
           <div class="logos"><span>Claude Code</span><span>pi</span><span>any OpenAI-compatible client</span></div>
           <p class="endpoints"><b>redlite delegate</b> · loop guard · tool-call timeout · retries</p>
           <p>On ten hard tasks graded by hidden tests, run twice on five builds, every build passed <strong>7 to 9 of
@@ -635,8 +641,9 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
       <details><summary>Does it run Qwen4?</summary>
         <p>Yes, from release 0.10.0. <code>redlite serve --qwen4</code> serves Qwen4-35B-A3B through
           a pinned llama.cpp (about 105 tok/s on code on an M4 Max 48 GB), and <code>redlite delegate</code> hands it
-          coding tasks as a sub-agent. Red Lite's own Qwen4 runtime is experimental and slower than llama.cpp. Nothing
-          for Qwen4 has been measured on a 24 GB Mac.</p></details>
+          coding tasks as a sub-agent. Red Lite's own Qwen4 runtime is experimental and slower than llama.cpp; it is
+          the one Homebrew and the release tarball can serve, since Qwen4's llama.cpp is not packaged. Nothing for
+          Qwen4 has been measured on a 24 GB Mac.</p></details>
     </div>
   </section>
 
