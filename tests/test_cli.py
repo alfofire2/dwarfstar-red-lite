@@ -146,6 +146,34 @@ class SetupPiTests(unittest.TestCase):
             self.assertEqual(red["models"][0]["contextWindow"], 16384)
             self.assertEqual(red["models"][0]["samplingParams"], {"temperature": 0.3})   # dev63: no agent loops at 0.3
 
+    def test_api_key_file_and_host(self):
+        """pi reads the key from the file at request time: models.json holds the command, not the key."""
+        import json
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            key = Path(d) / "my key"
+            key.write_text("placeholder-key\n")
+            env = {**os.environ, "PI_CODING_AGENT_DIR": d}
+            out = subprocess.run([sys.executable, "-m", "redlite.cli", "setup-pi", "--qwen4", "--host", "mac.local",
+                                  "--api-key-file", str(key)], env=env, capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            text = (Path(d) / "models.json").read_text()
+            self.assertNotIn("placeholder-key", text)
+            red = json.loads(text)["providers"]["redlite-qwen4"]
+            self.assertEqual(red["baseUrl"], "http://mac.local:8080/v1")
+            self.assertEqual(red["apiKey"], f"!head -n 1 '{key.resolve()}'")
+            self.assertEqual(subprocess.run(red["apiKey"][1:], shell=True, capture_output=True, text=True).stdout.strip(),
+                             "placeholder-key")
+            self.assertIn("--api-key-file", out.stdout)
+            out = subprocess.run([sys.executable, "-m", "redlite.cli", "setup-pi", "--api-key-file", str(Path(d) / "no")],
+                                 env=env, capture_output=True, text=True)
+            self.assertEqual(out.returncode, 2)
+            self.assertIn("API key file not found", out.stderr)
+
     def test_permissions_are_kept_or_private(self):
         import os
         import stat

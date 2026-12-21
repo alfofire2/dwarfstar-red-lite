@@ -9,9 +9,13 @@
 # -mcpu=native). The Metal kernels are compiled from source at run time on the target GPU.
 # Output (default DIR = dist/):
 #   redlite-<version>-macos-arm64.tar.gz          bin/redlite-generate, bin/redlite-server, bin/redlite-engine,
+#                                                 bin/redlite-qwen4, bin/redlite-qwen4-server (Qwen4-35B-A3B),
+#                                                 python/redlite (the launcher), python/integrations/claude-code/
+#                                                 redlite-worker (the skill `redlite setup-claude-code` installs),
 #                                                 INSTALL.md, LICENSE, NOTICE.md, VERSION, BUILDINFO
 #   redlite-<version>-macos-arm64.tar.gz.sha256   `shasum -a 256` line, checked with `shasum -a 256 -c`
-# The model file is never packaged.
+# The model files are never packaged, and neither is the llama.cpp `redlite serve --qwen4` runs without --native
+# (third-party, at its own pin: scripts/bootstrap_qwen4.sh; an installed copy finds it through REDLITE_QWEN4_LLAMA_SERVER).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -43,17 +47,23 @@ if [[ "$BUILD" == 1 ]]; then
   echo "== building with -mcpu=$MCPU, macOS >= $MACOSX_DEPLOYMENT_TARGET, into $BUILD_DIR =="
   REDLITE_MCPU="$MCPU" REDLITE_BUILD_OUT="$BUILD_DIR" bash "$ROOT/scripts/build_engine.sh"
   REDLITE_MCPU="$MCPU" REDLITE_BUILD_OUT="$BUILD_DIR" bash "$ROOT/scripts/build_server.sh"
+  REDLITE_MCPU="$MCPU" REDLITE_BUILD_OUT="$BUILD_DIR" bash "$ROOT/scripts/build_qwen4.sh"          # also runs its selftests
+  REDLITE_MCPU="$MCPU" REDLITE_BUILD_OUT="$BUILD_DIR" bash "$ROOT/scripts/build_qwen4_server.sh"
 fi
-for b in redlite-generate redlite-server redlite-engine; do
+for b in redlite-generate redlite-server redlite-engine redlite-qwen4 redlite-qwen4-server; do
   [[ -x "$BUILD_DIR/$b" ]] || { echo "missing $BUILD_DIR/$b (run without --no-build)" >&2; exit 1; }
   cp "$BUILD_DIR/$b" "$STAGE/bin/$b"
 done
 "$STAGE/bin/redlite-generate" --help >/dev/null
 "$STAGE/bin/redlite-server" --help >/dev/null
+"$STAGE/bin/redlite-qwen4-server" --help >/dev/null
+"$STAGE/bin/redlite-qwen4" selftest >/dev/null
 
 cp "$ROOT/LICENSE" "$ROOT/NOTICE.md" "$ROOT/VERSION" "$STAGE/"
 # dev57: the Python launcher (pure stdlib) travels with the binaries, for Homebrew and tarball users
 mkdir -p "$STAGE/python" && cp -R "$ROOT/redlite" "$STAGE/python/" && find "$STAGE/python" -name __pycache__ -prune -exec rm -rf {} +
+# the launcher reads the skill from ROOT/integrations, ROOT being the folder that holds the redlite package
+mkdir -p "$STAGE/python/integrations/claude-code" && cp -R "$ROOT/integrations/claude-code/redlite-worker" "$STAGE/python/integrations/claude-code/"
 COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 git -C "$ROOT" diff --quiet 2>/dev/null || COMMIT="$COMMIT+dirty"
 {
@@ -69,7 +79,8 @@ git -C "$ROOT" diff --quiet 2>/dev/null || COMMIT="$COMMIT+dirty"
 cat >"$STAGE/INSTALL.md" <<EOF
 # Red Lite $VERSION native runtime (macOS arm64)
 
-Binaries of the native Red Lite runtime for Qwen3-Next-80B-A3B GGUF files on Apple Silicon
+Binaries of the native Red Lite runtime for Qwen3-Next-80B-A3B (\`redlite-generate\`, \`redlite-server\`,
+\`redlite-engine\`) and Qwen4-35B-A3B (\`redlite-qwen4\`, \`redlite-qwen4-server\`) GGUF files on Apple Silicon
 (C / Objective-C / Metal, no Python and no llama.cpp at run time). Built with
 \`-mcpu=$MCPU\` for macOS $MACOSX_DEPLOYMENT_TARGET or later; the Metal kernels are compiled on your GPU at start-up. See BUILDINFO for the
 commit and the build machine.
@@ -94,11 +105,17 @@ https://huggingface.co/bartowski/Qwen_Qwen3-Next-80B-A3B-Instruct-GGUF (put it i
     redlite-generate MODEL.gguf --prompt "Hello" --cache-mib 4096       # 24 GiB Macs: 4 GiB expert cache
     redlite-generate MODEL.gguf --prompt "Hello" --cache-mib 22528      # >= 40 GiB: every expert resident
     redlite-server MODEL.gguf --port 8080 --cache-mib 4096              # OpenAI /v1/chat/completions (SSE)
+    redlite-qwen4-server QWEN4.gguf --port 8080 --api-key-file FILE     # Qwen4, the same API (key: FILE's first line)
 
-\`redlite-generate --help\` and \`redlite-server --help\` list every option. The Python launcher
-(\`redlite chat\`, \`redlite serve --native\`, Python 3.10 or later) is in \`python/\`; with the binaries on PATH:
+\`redlite-generate --help\`, \`redlite-server --help\` and \`redlite-qwen4-server --help\` list every option. The
+Python launcher (\`redlite chat\`, \`redlite serve --native\`, \`redlite serve --qwen4 --native\`, \`redlite delegate\`,
+\`redlite setup-claude-code\`; Python 3.10 or later) is in \`python/\`; with the binaries on PATH:
 
     PYTHONPATH=$NAME/python python3 -m redlite.cli chat     # models in ~/.redlite/models (REDLITE_MODELS)
+
+\`redlite serve --qwen4\` without \`--native\` (and \`redlite delegate\`, which starts it) runs llama.cpp, which is
+not included: build llama-server at the commit \`scripts/bootstrap_qwen4.sh\` of the source repository pins and
+set \`REDLITE_QWEN4_LLAMA_SERVER\` to its path, or serve with \`--native\`. \`redlite doctor\` lists what it finds.
 
 Homebrew does all of this: \`brew tap alfofire2/redlite https://github.com/alfofire2/dwarfstar-red-lite\`, \`brew trust --tap alfofire2/redlite\`, \`brew install redlite\`.
 EOF

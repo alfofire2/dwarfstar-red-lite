@@ -63,6 +63,8 @@ redlite serve --qwen4 NAME --native   # dev86: starts redlite-qwen4-server inste
 .deps/redmetal/redlite-qwen4 tokenize MODEL --chat-json FILE   # dev86: one OpenAI request body per line -> the ids the server core renders
 python3 scripts/dev/qwen4_chat_check.py MODEL [--ple TABLE] [--port P]   # dev86: the server core's Qwen4 template vs llama.cpp's /apply-template + /tokenize, 10 conversations
 python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE [--mtp]   # dev86: server greedy == generate --chat --metal, reuse and rewind == cold, tool round trip, SIGINT
+redlite serve [--native | --qwen4 [--native]] --api-key-file FILE   # every request but GET /health needs "Authorization: Bearer KEY" (KEY: FILE's first line); required for --qwen4 --native beyond loopback; redlite-server and redlite-qwen4-server take --api-key-file themselves
+redlite setup-pi [--qwen4] [--host H] [--api-key-file FILE]   # pi provider; with a key file its apiKey is "!head -n 1 FILE" (the key never enters models.json)
 redlite serve --qwen4 NAME [--idle-unload S]   # dev86: a Qwen4 build by path, alias or folder (ista-iq3s, swift-q4, ISTA-IQ3_S); a build without its n-gram table borrows one (--ple); --idle-unload: llama-server --sleep-idle-seconds S
 redlite download qwen4-ista-iq3s | qwen4-ista-iq3xxs | qwen4-swift-iq3s | qwen4-swift-q4 | qwen4-table   # dev86: part 1 of ISTA-DASLab's / Swift's builds, or the n-gram table alone (11.52 GB)
 redlite delegate --cwd DIR [--session NAME] [--review N] "TASK"   # dev86: one task for the local Qwen4 through pi; exit 0, 124 time limit, 125 loop, 126 hung tool call (docs/REDLITE_DEV86_SUBAGENT.md)
@@ -126,7 +128,8 @@ Hosted CI is `.github/workflows/ci.yml` (removed on 2026-10-03, restored when th
 job (portable native subset, sanitizers, tests, ruff) and a macOS job that runs `scripts/dev/local_ci.sh`. Before every
 merge run `scripts/dev/local_ci.sh` (ruff, compileall, `make native` and `make sanitize` with warnings as
 failures, `make test`; macOS or Linux), plus the model checks below for native changes.
-`scripts/package_release.sh` builds the arm64 release tarball (`-mcpu=apple-m1`,
+`scripts/package_release.sh` builds the arm64 release tarball (Qwen3 and Qwen4 binaries, the launcher, the
+`redlite-worker` skill under `python/integrations`; `-mcpu=apple-m1`,
 `REDLITE_MCPU` / `REDLITE_BUILD_OUT` select the CPU and the output directory of the
 build scripts). `scripts/dev/bench_m4.sh MODEL --only llama` measures the pinned llama.cpp
 on the same ids as the native benchmark (`redlite-ref-llama MODEL bench`).
@@ -140,7 +143,8 @@ once a runner is registered again). When you add a new native stage, add its par
 whose Command Line Tools shipped a MacOSX27 SDK their linker could not read (builds there used
 `REDLITE_SDK=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk`); use it on any Mac with the same mismatch.
 Environment variables: `REDLITE_REDMETAL_LIB` overrides the dylib path for the Python
-bridge; `REDLITE_JOBS` sets bootstrap build parallelism; `REDLITE_LLAMA_DIR` points
+bridge; `REDLITE_QWEN4_LLAMA_SERVER` points `redlite serve --qwen4` at a llama-server built at the Qwen4 pin outside
+the checkout (an installed copy; the native tools are found in `.deps/redmetal`, then on PATH); `REDLITE_JOBS` sets bootstrap build parallelism; `REDLITE_LLAMA_DIR` points
 `regress_m4.sh` and `scripts/dev/build_ref_llama.sh` at a bootstrapped llama.cpp checkout
 outside `.deps/` (the M4 workflow reads it from a repository variable of the same name,
 because the runner's workspace checkout is cleaned and never contains `.deps/llama.cpp`).

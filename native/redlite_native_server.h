@@ -8,7 +8,8 @@
  * redlite-server-fake binds a deterministic echo backend so the protocol can be
  * tested anywhere without a model.
  *
- * Endpoints: GET /health, GET /v1/models, POST /v1/chat/completions (stream true/false).
+ * Endpoints: GET /health, GET /v1/models, POST /v1/chat/completions (stream true/false). With an API key
+ * (rl_server_config.api_key, --api-key-file) every request but GET /health needs "Authorization: Bearer KEY".
  * dev59: OpenAI tool calling. `tools`, assistant `tool_calls` and `tool` messages are rendered exactly as the
  * model's own chat template does (RL_TOOLS_JSON: Qwen3-Next Instruct, RL_TOOLS_XML: Qwen3-Coder), and the calls the
  * model writes come back as `tool_calls` with finish_reason "tool_calls".
@@ -108,9 +109,18 @@ typedef struct {
     int read_timeout_s;         /* per-connection receive timeout (default 30) */
     uint32_t queue_max;         /* chat requests waiting behind the running ones before 503 (default 16) */
     uint32_t workers;           /* dev56: generations run at the same time (default 1; the backend must be re-entrant) */
+    const char *api_key;        /* NULL: no authentication. Otherwise every request but GET /health must carry
+                                 * "Authorization: Bearer KEY" (compared in constant time) or gets 401 unread */
 } rl_server_config;
 
+#define RL_SERVER_MAX_API_KEY 512u
+
 void rl_server_config_default(rl_server_config *cfg);
+
+/* --api-key-file: the key is the first line of path, blanks and CR trimmed; it must be 1..RL_SERVER_MAX_API_KEY visible
+ * ASCII bytes. Returns 1 with key NUL-terminated (key_cap > RL_SERVER_MAX_API_KEY); 0 with a message in error that never
+ * holds the key when the file cannot be read or the line is empty, too long or holds another byte. */
+int rl_server_read_api_key(const char *path, char *key, size_t key_cap, char *error, size_t error_cap);
 
 /* Serve until *stop becomes non-zero (e.g. set by a SIGINT handler). Returns 1 on clean shutdown. */
 int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,

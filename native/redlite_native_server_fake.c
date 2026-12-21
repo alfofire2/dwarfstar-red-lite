@@ -133,6 +133,7 @@ int main(int argc, char **argv) {
     rl_server_config_default(&cfg);
     fake_ctx ctx = {0};
     pthread_mutex_init(&ctx.mu, NULL);
+    static char api_key[RL_SERVER_MAX_API_KEY + 1u];
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--selftest") == 0) {
             char error[512] = {0};
@@ -141,7 +142,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (strcmp(argv[i], "--help") == 0) {
-            printf("Usage: redlite-server-fake [--host H] [--port P] [--token-delay-ms N] [--queue N] [--workers N] [--tool-format json|xml|qwen4] [--selftest]\n");
+            printf("Usage: redlite-server-fake [--host H] [--port P] [--token-delay-ms N] [--queue N] [--workers N] [--tool-format json|xml|qwen4] [--api-key-file FILE] [--selftest]\n");
             return 0;
         }
         if (i + 1 >= argc) { fprintf(stderr, "missing value for %s\n", argv[i]); return 2; }
@@ -150,6 +151,11 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--token-delay-ms") == 0) ctx.token_delay_ms = (unsigned)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--queue") == 0) cfg.queue_max = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--workers") == 0) cfg.workers = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--api-key-file") == 0) {
+            char error[512] = {0};
+            if (!rl_server_read_api_key(argv[++i], api_key, sizeof(api_key), error, sizeof(error))) { fprintf(stderr, "%s\n", error); return 2; }
+            cfg.api_key = api_key;
+        }
         else if (strcmp(argv[i], "--tool-format") == 0) { ++i; ctx.tool_format = strcmp(argv[i], "xml") == 0 ? RL_TOOLS_XML : strcmp(argv[i], "qwen4") == 0 ? RL_TOOLS_QWEN4 : RL_TOOLS_JSON; }
         else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
     }

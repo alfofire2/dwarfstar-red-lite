@@ -6,8 +6,9 @@
 
 The repository is its own tap: brew tap alfofire2/redlite https://github.com/alfofire2/dwarfstar-red-lite, then
 brew trust --tap alfofire2/redlite (Homebrew 7 refuses formulae from untrusted taps) and brew install redlite.
-The formula installs the three native binaries and the stdlib-only `redlite` CLI from the tarball, plus `hf`
-for `redlite download`.
+The formula installs the native binaries (Qwen3-Next and, from the release after 0.9.8, Qwen4's redlite-qwen4 and
+redlite-qwen4-server), the stdlib-only `redlite` CLI and the redlite-worker skill from the tarball, plus `hf` for
+`redlite download`. Formula/redlite.rb is written only at a release: until then it stays the last release's.
 """
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REPO = "alfofire2/dwarfstar-red-lite"
 
 TEMPLATE = '''class Redlite < Formula
-  desc "Native Metal runtime for Qwen3-Next-80B-A3B on Apple Silicon Macs"
+  desc "Native Metal runtime for Qwen3-Next-80B-A3B and Qwen4-35B-A3B on Apple Silicon Macs"
   homepage "https://github.com/{repo}"
   url "{url}"
   version "{version}"
@@ -35,6 +36,7 @@ TEMPLATE = '''class Redlite < Formula
   def install
     bin.install Dir["bin/redlite-*"]
     libexec.install "python/redlite"
+    libexec.install "python/integrations"   # the skill `redlite setup-claude-code` installs (read next to the package)
     (bin/"redlite").write <<~EOS
       #!/bin/sh
       PYTHONPATH="#{{libexec}}" exec "#{{Formula["python@3.13"].opt_bin}}/python3.13" -m redlite.cli "$@"
@@ -48,12 +50,20 @@ TEMPLATE = '''class Redlite < Formula
         redlite download mtp         # 2.4 GB, the MTP head (faster decode, same output)
         redlite chat
       On a 24 GiB Mac, `redlite doctor` prints the GPU limit that keeps every expert resident.
+      Qwen4-35B-A3B on Red Lite's own runtime (measured on a 48 GiB Mac only):
+        redlite download qwen4-ista-iq3s && redlite download qwen4-table
+        redlite serve --qwen4 ista-iq3s --native
+      Without --native (and for a server `redlite delegate` starts), --qwen4 runs llama.cpp at its own pin, not
+      installed: build llama-server at the commit of the repository's scripts/bootstrap_qwen4.sh and set
+      REDLITE_QWEN4_LLAMA_SERVER to it. `redlite doctor` lists the Qwen4 pieces it finds.
     EOS
   end
 
   test do
     assert_match version.to_s, shell_output("#{{bin}}/redlite --version")
     assert_match "redlite-generate", shell_output("#{{bin}}/redlite-generate --help 2>&1")
+    assert_match "redlite-qwen4-server", shell_output("#{{bin}}/redlite-qwen4-server --help 2>&1")
+    assert_predicate libexec/"integrations/claude-code/redlite-worker/SKILL.md", :exist?
   end
 end
 '''

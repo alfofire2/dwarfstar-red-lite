@@ -40,16 +40,17 @@ class FakeServer:
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         line = self.proc.stdout.readline()
+        self.banner = line
         m = re.search(r"http://127\.0\.0\.1:(\d+)", line)
         if not m:
             self.proc.kill()
             raise RuntimeError(f"server did not start: {line!r} {self.proc.stderr.read()}")
         self.port = int(m.group(1))
 
-    def request(self, method: str, path: str, body=None, raw: bytes | None = None):
+    def request(self, method: str, path: str, body=None, raw: bytes | None = None, headers: dict | None = None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         payload = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
-        headers = {"Content-Type": "application/json"} if payload is not None else {}
+        headers = {**({"Content-Type": "application/json"} if payload is not None else {}), **(headers or {})}
         conn.request(method, path, body=payload, headers=headers)
         resp = conn.getresponse()
         data = resp.read()
@@ -67,6 +68,22 @@ class FakeServer:
         self.proc.stdout.close()
         self.proc.stderr.close()
         return self.proc.returncode
+
+
+def fake_binary(tmp: Path) -> Path:
+    """The echo-backend server: REDLITE_SERVER_FAKE_BIN (e.g. the sanitizer build of scripts/sanitize_offline.sh), else
+    compiled into tmp."""
+    prebuilt = os.environ.get("REDLITE_SERVER_FAKE_BIN")
+    if prebuilt:
+        return Path(prebuilt)
+    binary = tmp / "redlite-server-fake"
+    subprocess.run(
+        [_compiler(), "-O1", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
+         f"-I{NATIVE}", str(NATIVE / "redlite_native_server.c"), str(NATIVE / "redlite_native_server_fake.c"),
+         "-lm", "-pthread", "-o", str(binary)],
+        check=True, capture_output=True,
+    )
+    return binary
 
 
 def parse_sse(data: bytes) -> tuple[list[dict], bool]:
@@ -92,18 +109,7 @@ class NativeServerProtocolTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        prebuilt = os.environ.get("REDLITE_SERVER_FAKE_BIN")  # e.g. the sanitizer build from scripts/sanitize_offline.sh
-        if prebuilt:
-            cls.binary = Path(prebuilt)
-            cls.server = FakeServer(cls.binary)
-            return
-        cls.binary = Path(cls.tmp.name) / "redlite-server-fake"
-        subprocess.run(
-            [_compiler(), "-O1", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
-             f"-I{NATIVE}", str(NATIVE / "redlite_native_server.c"), str(NATIVE / "redlite_native_server_fake.c"),
-             "-lm", "-pthread", "-o", str(cls.binary)],
-            check=True, capture_output=True,
-        )
+        cls.binary = fake_binary(Path(cls.tmp.name))
         cls.server = FakeServer(cls.binary)
 
     @classmethod
@@ -422,6 +428,162 @@ class NativeServerProtocolTests(unittest.TestCase):
         err = srv.proc.stderr.read()
         self.assertEqual(srv.stop(), 0)
         self.assertIn("shut down cleanly", err)
+
+KEY = "test-key-0123456789abcdef"   # a placeholder written to a temporary file, never a real key
+
+
+@unittest.skipUnless(_compiler(), "no C compiler available")
+class NativeServerApiKeyTests(unittest.TestCase):
+    """--api-key-file: every request but GET /health needs "Authorization: Bearer KEY"; anything else gets 401."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.dir = Path(cls.tmp.name)
+        cls.binary = fake_binary(cls.dir)
+        cls.key_file = cls.dir / "key"
+        cls.key_file.write_text(f"  {KEY} \r\nsecond line ignored\n")   # first line, blanks and CR trimmed
+        cls.server = FakeServer(cls.binary, "--api-key-file", str(cls.key_file))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.stop()
+        cls.tmp.cleanup()
+
+    def raw(self, data: bytes, pieces: int = 1) -> tuple[int, bytes]:
+        """Sends data (in `pieces` writes with pauses: a header split across reads) and returns (status, body)."""
+        with socket.create_connection(("127.0.0.1", self.server.port), timeout=10) as s:
+            step = -(-len(data) // pieces)
+            for i in range(0, len(data), step):
+                s.sendall(data[i:i + step])
+                if pieces > 1:
+                    time.sleep(0.05)
+            out = b""
+            while chunk := s.recv(65536):
+                out += chunk
+        head, _, body = out.partition(b"\r\n\r\n")
+        return int(head.split(b" ")[1]), body
+
+    def chat(self, auth: str | None, stream: bool = False):
+        return self.server.request("POST", "/v1/chat/completions", user("hi", stream=stream),
+                                   headers={"Authorization": auth} if auth is not None else None)
+
+    def assert_refused(self, resp, data):
+        self.assertEqual(resp.status, 401)
+        self.assertEqual(resp.getheader("WWW-Authenticate"), "Bearer")
+        err = json.loads(data)["error"]
+        self.assertEqual(err["code"], "invalid_api_key")
+        self.assertNotIn(KEY, data.decode())
+
+    def test_banner_says_a_key_is_required(self):
+        self.assertIn("API key required", self.server.banner)
+        self.assertNotIn(KEY, self.server.banner)
+
+    def test_right_key_non_streaming_and_streaming(self):
+        resp, data = self.chat(f"Bearer {KEY}")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(json.loads(data)["choices"][0]["message"]["content"], "Echo: hi")
+        resp, data = self.chat(f"bearer   {KEY}  ", stream=True)   # the scheme is case-insensitive
+        self.assertEqual(resp.status, 200)
+        events, done = parse_sse(data)
+        self.assertTrue(done)
+        self.assertEqual("".join(e["choices"][0]["delta"].get("content") or "" for e in events if e.get("choices")), "Echo: hi")
+
+    def test_missing_or_wrong_key_is_refused_streaming_or_not(self):
+        for stream in (False, True):
+            for auth in (None, "", "Bearer", "Bearer ", f"Basic {KEY}", f"Token {KEY}", KEY, f"Bearer{KEY}",
+                         "Bearer wrong", f"Bearer {KEY[:-1]}", f"Bearer {KEY}x", f"Bearer x{KEY}", f"Bearer {KEY[:1]}",
+                         f"Bearer {KEY.upper()}", f"Bearer {KEY} {KEY}"):
+                with self.subTest(auth=auth, stream=stream):
+                    self.assert_refused(*self.chat(auth, stream))
+
+    def test_health_needs_no_key_and_models_does(self):
+        resp, data = self.server.request("GET", "/health")
+        self.assertEqual((resp.status, json.loads(data)), (200, {"status": "ok"}))
+        self.assertEqual(self.server.request("GET", "/v1/health")[0].status, 200)
+        self.assert_refused(*self.server.request("POST", "/health", raw=b"{}"))
+        self.assert_refused(*self.server.request("GET", "/v1/models"))
+        self.assert_refused(*self.server.request("GET", "/nowhere"))
+        resp, data = self.server.request("GET", "/v1/models", headers={"Authorization": f"Bearer {KEY}"})
+        self.assertEqual(resp.status, 200)
+
+    def test_raw_header_edge_cases(self):
+        body = json.dumps(user("raw")).encode()
+
+        def post(*headers: bytes) -> bytes:
+            return (b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n" + b"".join(h + b"\r\n" for h in headers)
+                    + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+        good = f"Authorization: Bearer {KEY}".encode()
+        self.assertEqual(self.raw(post(good))[0], 200)
+        self.assertEqual(self.raw(post(good), pieces=7)[0], 200)            # the header split across reads
+        self.assertEqual(self.raw(post(good.lower()))[0], 200)              # header names are case-insensitive
+        self.assertEqual(self.raw(post(good, good))[0], 401)                # two Authorization headers
+        self.assertEqual(self.raw(post(b"Authorization: Bear"))[0], 401)    # truncated value
+        self.assertEqual(self.raw(post(b"Authorization:"))[0], 401)
+        self.assertEqual(self.raw(post(b"Authorization: Bearer " + KEY.encode() + b"\x00"))[0], 400)   # NUL: malformed
+        self.assertEqual(self.raw(post(b"Authorization: Bearer " + b"k" * 60000))[0], 401)   # long, under the 64 KiB limit
+        try:   # over it: 413 and the connection closed unread (the client may see the reset first)
+            self.assertEqual(self.raw(post(b"Authorization: Bearer " + b"k" * 70000))[0], 413)
+        except ConnectionResetError:
+            pass
+        # a request cut off inside the Authorization line never completes its headers: the server times out or the
+        # client closes, and the server goes on
+        with socket.create_connection(("127.0.0.1", self.server.port), timeout=10) as s:
+            s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nAuthorization: Bearer " + KEY.encode()[:5])
+        self.assertEqual(self.chat(f"Bearer {KEY}")[0].status, 200)
+
+    def test_unauthenticated_body_is_dropped_and_answered_401(self):
+        big = json.dumps(user("x" * (1 << 20))).encode()   # 1 MiB: the 401 must reach the client, not a reset
+        status, data = self.raw(b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
+                                + f"Content-Length: {len(big)}\r\n\r\n".encode() + big)
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(data)["error"]["code"], "invalid_api_key")
+        # refused before anything else is looked at: a bad Content-Length or a chunked body is still a 401
+        self.assertEqual(self.raw(b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: x\r\n\r\n")[0], 401)
+        self.assertEqual(self.raw(b"POST /v1/chat/completions HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")[0], 401)
+
+    def test_qwen4_format_shares_the_check(self):
+        srv = FakeServer(self.binary, "--tool-format", "qwen4", "--api-key-file", str(self.key_file))
+        try:
+            resp, _ = srv.request("POST", "/v1/chat/completions", user("hi"), headers={"Authorization": f"Bearer {KEY}"})
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(srv.request("POST", "/v1/chat/completions", user("hi"))[0].status, 401)
+        finally:
+            srv.stop()
+
+    def test_bad_key_files_stop_the_server_without_showing_the_key(self):
+        cases = {"empty": "", "blank": "  \t\r\n" + KEY + "\n", "long": "k" * 513, "space": "ab cd",
+                 "control": "ab\x01cd"}
+        for name, text in cases.items():
+            with self.subTest(name=name):
+                f = self.dir / name
+                f.write_text(text)
+                out = subprocess.run([str(self.binary), "--port", "0", "--api-key-file", str(f)],
+                                     capture_output=True, text=True, timeout=10)
+                self.assertEqual(out.returncode, 2, out.stdout)
+                self.assertIn("API key file", out.stderr)
+                self.assertNotIn(text.strip() or "\x00", out.stderr)
+        f = self.dir / "max"
+        f.write_text("k" * 512)
+        srv = FakeServer(self.binary, "--api-key-file", str(f))
+        try:
+            self.assertEqual(srv.request("GET", "/v1/models", headers={"Authorization": "Bearer " + "k" * 512})[0].status, 200)
+        finally:
+            srv.stop()
+        out = subprocess.run([str(self.binary), "--port", "0", "--api-key-file", str(self.dir / "missing")],
+                             capture_output=True, text=True, timeout=10)
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("cannot read the API key file", out.stderr)
+
+    def test_no_key_file_means_no_check(self):
+        srv = FakeServer(self.binary)
+        try:
+            self.assertNotIn("API key", srv.banner)
+            self.assertEqual(srv.request("POST", "/v1/chat/completions", user("hi"))[0].status, 200)
+            self.assertEqual(srv.request("POST", "/v1/chat/completions", user("hi"),
+                                         headers={"Authorization": "Bearer anything"})[0].status, 200)
+        finally:
+            srv.stop()
 
 
 if __name__ == "__main__":

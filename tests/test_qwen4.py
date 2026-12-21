@@ -170,10 +170,43 @@ class Qwen4Tests(unittest.TestCase):
         self.assertNotIn("--mtp", text)
         with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
             dry_run(48, "--idle-unload", "30")
-        # --engine-args reach redlite-qwen4-server, which refuses an option it does not know (--api-key-file) at start
+        # --engine-args reach redlite-qwen4-server, which refuses an option it does not know at start
         self.assertIn("--cache-mib 18432 --mtp --queue 4", dry_run(48, "--engine-args", "--queue", "4"))
-        self.assertNotIn("no API key", text)
-        self.assertIn("no API key option", dry_run(48, "--host", "0.0.0.0"))
+        self.assertNotIn("--api-key-file", text)
+
+    def test_native_server_beyond_loopback_needs_a_key_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            key = Path(d) / "key"
+            key.write_text("placeholder\n")
+
+            def dry_run(*extra):
+                with mock.patch.object(cli, "NATIVE_MODELS_DIR", Path(d)), \
+                        mock.patch.object(cli, "detect", return_value=mock.Mock(is_apple_silicon=True, ram_bytes=48 * GIB)), \
+                        mock.patch.object(runner, "_first_existing", side_effect=lambda paths: paths[0]), \
+                        mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                    model = Path(d) / "m.gguf"
+                    model.write_bytes(b"x")
+                    self.assertEqual(cli.main(["serve", "--qwen4", str(model), "--dry-run", *extra]), 0)
+                return out.getvalue()
+
+            for host in ("0.0.0.0", "192.168.1.5", "::", "mac.local"):
+                with self.subTest(host=host), mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                        self.assertRaises(SystemExit):
+                    dry_run("--native", "--host", host)
+                self.assertIn("--api-key-file FILE", err.getvalue())
+            for host in ("127.0.0.1", "localhost", "::1", "127.0.0.2"):
+                self.assertIn("redlite-qwen4-server", dry_run("--native", "--host", host))
+            text = dry_run("--native", "--host", "0.0.0.0", "--api-key-file", str(key))
+            self.assertIn(f"--api-key-file {key.resolve()}", text)
+            self.assertNotIn("placeholder", text)   # the path goes to the server, never the key
+            # the key file through --engine-args still counts (the recipe written for llama-server)
+            self.assertIn(f"--api-key-file {key}", dry_run("--native", "--host", "0.0.0.0", "--engine-args", "--api-key-file", str(key)))
+            # llama-server (no --native) takes the same option, and --engine-args keeps working
+            self.assertIn(f"--api-key-file {key.resolve()}", dry_run("--host", "0.0.0.0", "--api-key-file", str(key)))
+            self.assertIn(f"--api-key-file {key}", dry_run("--host", "0.0.0.0", "--engine-args", "--api-key-file", str(key)))
+            with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit):
+                dry_run("--native", "--api-key-file", str(Path(d) / "missing"))
+            self.assertIn("API key file not found", err.getvalue())
 
     def test_pi_provider_maps_only_the_efforts_the_template_knows(self):
         p = pi_provider_qwen4(8080, 262144)
@@ -187,3 +220,74 @@ class Qwen4Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InstalledLayoutTests(unittest.TestCase):
+    """The Qwen4 pieces outside a checkout: the native tools as redlite-server is found (the checkout's .deps/redmetal,
+    then PATH), Qwen4's llama-server through REDLITE_QWEN4_LLAMA_SERVER, the skill next to the packaged launcher."""
+
+    @staticmethod
+    def exe(path: Path) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\n")
+        path.chmod(0o755)
+        return path
+
+    def test_native_qwen4_tools_from_the_checkout_then_path(self):
+        import os
+        with tempfile.TemporaryDirectory() as d:
+            checkout, on_path = Path(d) / "redmetal", Path(d) / "bin"
+            for name in ("redlite-qwen4", "redlite-qwen4-server"):
+                self.exe(on_path / name)
+            env = {"PATH": str(on_path)}
+            with mock.patch.object(runner, "REDMETAL_BIN", checkout), mock.patch.dict(os.environ, env):
+                self.assertEqual(runner.native_qwen4(), on_path / "redlite-qwen4")
+                self.assertEqual(runner.native_qwen4_server(), on_path / "redlite-qwen4-server")
+                self.assertTrue(runner.engine_status()["native_redlite_qwen4_server"])
+                self.exe(checkout / "redlite-qwen4-server")
+                self.assertEqual(runner.native_qwen4_server(), checkout / "redlite-qwen4-server")   # a checkout first
+                cmd = runner.qwen4_native_server_cmd("m.gguf", "127.0.0.1", 8080, 4096)
+                self.assertEqual(cmd[0], str(checkout / "redlite-qwen4-server"))
+            with mock.patch.object(runner, "REDMETAL_BIN", checkout / "none"), mock.patch.dict(os.environ, {"PATH": d}):
+                self.assertRaises(FileNotFoundError, runner.native_qwen4)
+                self.assertFalse(runner.engine_status()["native_redlite_qwen4"])
+
+    def test_qwen4_llama_server_from_the_variable_or_the_checkout_never_path(self):
+        import os
+        with tempfile.TemporaryDirectory() as d:
+            bin_dir = Path(d) / "llama" / "build" / "bin"
+            external = self.exe(Path(d) / "elsewhere" / "llama-server")
+            on_path = self.exe(Path(d) / "path" / "llama-server")
+            clean = {k: v for k, v in os.environ.items() if k != runner.QWEN4_LLAMA_ENV}
+            with mock.patch.object(runner, "QWEN4_LLAMA_BIN", bin_dir), \
+                    mock.patch.dict(os.environ, {**clean, "PATH": str(on_path.parent)}, clear=True):
+                self.assertRaises(FileNotFoundError, runner.qwen4_llama_server)   # a llama-server on PATH is not used
+                self.assertFalse(runner.engine_status()["qwen4_llama_server"])
+                checkout = self.exe(bin_dir / "llama-server")
+                self.assertEqual(runner.qwen4_llama_server(), checkout)
+                with mock.patch.dict(os.environ, {runner.QWEN4_LLAMA_ENV: str(external)}):
+                    self.assertEqual(runner.qwen4_llama_server(), external)
+                    self.assertEqual(runner.qwen4_server_cmd("m.gguf", "127.0.0.1", 8080, 4096)[0], str(external))
+                with mock.patch.dict(os.environ, {runner.QWEN4_LLAMA_ENV: str(Path(d) / "missing")}):
+                    self.assertRaises(FileNotFoundError, runner.qwen4_llama_server)   # set: only it, no fallback
+                    self.assertFalse(runner.engine_status()["qwen4_llama_server"])
+
+    def test_setup_claude_code_from_the_tarball_layout(self):
+        """scripts/package_release.sh puts the skill folder next to the launcher package (python/integrations)."""
+        import os
+        import shutil
+        import subprocess
+        import sys
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as d:
+            py = Path(d) / "python"
+            shutil.copytree(root / "redlite", py / "redlite", ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(root / "integrations" / "claude-code" / "redlite-worker",
+                            py / "integrations" / "claude-code" / "redlite-worker")
+            project = Path(d) / "project"
+            out = subprocess.run([sys.executable, "-m", "redlite.cli", "setup-claude-code", "--project", str(project)],
+                                 cwd=d, env={**os.environ, "PYTHONPATH": str(py)}, capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            installed = project / ".claude" / "skills" / "redlite-worker" / "SKILL.md"
+            self.assertEqual(installed.read_text(),
+                             (root / "integrations" / "claude-code" / "redlite-worker" / "SKILL.md").read_text())

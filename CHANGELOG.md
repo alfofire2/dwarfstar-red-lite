@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+**The roadmap of today.** `docs/ROADMAP.md` is rewritten for 2026-12-21: what is released through 0.9.8, what is on
+`main` unreleased (Qwen4: the launcher, the sub-agent, the native runtime, the MTP draft, the native server, long
+contexts), what comes next in the Qwen4 plan's order, what cannot be done without a 24 GiB Mac, and what is out of
+scope.
+
+**The next release can carry Qwen4** (no release cut, the version stays 0.9.8).
+- **Lookup**: `redlite-qwen4` and `redlite-qwen4-server` are found as `redlite-server` is, the checkout's
+  `.deps/redmetal` first, then PATH (Homebrew, the release tarball's `bin/`). Qwen4's llama-server is
+  `REDLITE_QWEN4_LLAMA_SERVER` when set (then only it), else the checkout's `.deps/llama.cpp-qwen4`; never PATH, where
+  a llama.cpp at another commit may not know Qwen4. `redlite doctor` reports what these lookups find.
+- **`scripts/package_release.sh`** builds and packages `redlite-qwen4` and `redlite-qwen4-server` with the release
+  flags (`-mcpu=apple-m1`, macOS 14; their model-free selftests run) and `python/integrations/claude-code/redlite-worker`,
+  where the packaged launcher reads the skill, so `redlite setup-claude-code` works from an installed copy. Qwen4's
+  llama.cpp is not packaged. INSTALL.md says so.
+- **`scripts/dev/brew_formula.py`** writes the next formula: it installs the skill folder, tests
+  `redlite-qwen4-server --help`, and its caveats say how to serve Qwen4. `Formula/redlite.rb` stays 0.9.8's. README:
+  the Qwen4 sentence and a release checklist.
+
+**An API key for the native servers.**
+- **`--api-key-file FILE`** on `redlite-server` and `redlite-qwen4-server`, implemented once in the server core
+  (`rl_server_config.api_key`, `rl_server_read_api_key`): every request but `GET /health` must carry `Authorization:
+  Bearer KEY`, KEY the first line of FILE (blanks trimmed, 1 to 512 visible ASCII bytes). A missing, malformed,
+  repeated or wrong header gets 401 with an OpenAI error (`code` `invalid_api_key`, `WWW-Authenticate: Bearer`) before
+  the body is read into memory or parsed; the key is compared in time that depends only on its length, never logged
+  and never echoed. An empty, unreadable or malformed key file stops the server at start, before the model loads.
+  There is no `--api-key KEY` (the process list would show it). A NUL byte in the request headers is now refused with
+  400 at once instead of waiting for the read timeout. The core warns when it is bound beyond loopback without a key.
+- **`redlite serve --api-key-file FILE`** passes the file to `redlite-server` (`--native`), `redlite-qwen4-server`
+  (`--qwen4 --native`) and llama-server (`--qwen4`, and the launcher's Metal path; the ssd-cpu engine has no key
+  option and is refused); `--engine-args --api-key-file FILE` keeps working. `redlite serve --qwen4 --native` bound
+  beyond loopback without a key file is now an error instead of a warning.
+- **`redlite setup-pi --host H --api-key-file FILE`**: the provider points at another machine and its `apiKey` is the
+  command `!head -n 1 FILE`, which pi runs at request time, so `models.json` never holds the key. The network recipe
+  of `docs/REDLITE_DEV86_SUBAGENT.md` (section 2) says how clients send the key.
+- Model-free tests against the echo backend: no header, wrong scheme, wrong key, a prefix of the key and the key
+  with more after it, two headers, a truncated or NUL-carrying header, a 60 KB header, a header split across reads,
+  a 1 MiB unauthenticated body, `/health` without a key, streaming and non-streaming, the Qwen4 format, bad key files.
+
 **Corrections after dev86: the command line says what the code does.**
 - **`redlite delegate --build NAME --idle-unload SECONDS`**: the build and the idle unload of the server `redlite
   delegate` starts by itself when none answers (`REDLITE_DELEGATE_BUILD` and `REDLITE_DELEGATE_IDLE_UNLOAD` set them
@@ -17,8 +55,7 @@
   aligns its table for the long Qwen4 keys.
 - **`redlite serve --native --engine-args ...`** (Qwen3) is refused with a message: `redlite-server` never received
   those arguments, they were dropped without a word. With `--qwen4 --native` they still go to `redlite-qwen4-server`,
-  which accepts only its own options; the launcher warns that this server has no API key option when it is bound
-  beyond 127.0.0.1.
+  which accepts only its own options.
 - **The `redlite-worker` skill** says what happens while `redlite delegate` starts a server (3 to 17 s in the
   evaluations, at most 600 s, what is printed meanwhile) instead of "about 15 seconds". Run `redlite setup-claude-code`
   again to update an installed copy.

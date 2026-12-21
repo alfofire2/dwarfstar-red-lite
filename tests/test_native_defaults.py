@@ -135,6 +135,15 @@ class NativeServeCliTests(unittest.TestCase):
                 self.assertEqual(main(["serve", str(model), "--native", "--dry-run", *extra]), 0)
             return out.getvalue()
 
+    def test_serve_native_passes_the_api_key_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            key = Path(tmp) / "key"
+            key.write_text("placeholder\n")
+            text = self._run(48, "--host", "0.0.0.0", "--api-key-file", str(key))
+        self.assertIn(f"--api-key-file {key.resolve()}", text)
+        self.assertNotIn("placeholder", text)
+        self.assertNotIn("--api-key-file", self._run(48))
+
     def test_serve_native_builds_the_redlite_server_command(self):
         text = self._run(48, "--port", "9000", "-c", "8192", "--batch", "256")
         self.assertIn("/x/redlite-server", text)
