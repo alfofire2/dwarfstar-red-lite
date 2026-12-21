@@ -170,10 +170,43 @@ class Qwen4Tests(unittest.TestCase):
         self.assertNotIn("--mtp", text)
         with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
             dry_run(48, "--idle-unload", "30")
-        # --engine-args reach redlite-qwen4-server, which refuses an option it does not know (--api-key-file) at start
+        # --engine-args reach redlite-qwen4-server, which refuses an option it does not know at start
         self.assertIn("--cache-mib 18432 --mtp --queue 4", dry_run(48, "--engine-args", "--queue", "4"))
-        self.assertNotIn("no API key", text)
-        self.assertIn("no API key option", dry_run(48, "--host", "0.0.0.0"))
+        self.assertNotIn("--api-key-file", text)
+
+    def test_native_server_beyond_loopback_needs_a_key_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            key = Path(d) / "key"
+            key.write_text("placeholder\n")
+
+            def dry_run(*extra):
+                with mock.patch.object(cli, "NATIVE_MODELS_DIR", Path(d)), \
+                        mock.patch.object(cli, "detect", return_value=mock.Mock(is_apple_silicon=True, ram_bytes=48 * GIB)), \
+                        mock.patch.object(runner, "_first_existing", side_effect=lambda paths: paths[0]), \
+                        mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                    model = Path(d) / "m.gguf"
+                    model.write_bytes(b"x")
+                    self.assertEqual(cli.main(["serve", "--qwen4", str(model), "--dry-run", *extra]), 0)
+                return out.getvalue()
+
+            for host in ("0.0.0.0", "192.168.1.5", "::", "mac.local"):
+                with self.subTest(host=host), mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                        self.assertRaises(SystemExit):
+                    dry_run("--native", "--host", host)
+                self.assertIn("--api-key-file FILE", err.getvalue())
+            for host in ("127.0.0.1", "localhost", "::1", "127.0.0.2"):
+                self.assertIn("redlite-qwen4-server", dry_run("--native", "--host", host))
+            text = dry_run("--native", "--host", "0.0.0.0", "--api-key-file", str(key))
+            self.assertIn(f"--api-key-file {key.resolve()}", text)
+            self.assertNotIn("placeholder", text)   # the path goes to the server, never the key
+            # the key file through --engine-args still counts (the recipe written for llama-server)
+            self.assertIn(f"--api-key-file {key}", dry_run("--native", "--host", "0.0.0.0", "--engine-args", "--api-key-file", str(key)))
+            # llama-server (no --native) takes the same option, and --engine-args keeps working
+            self.assertIn(f"--api-key-file {key.resolve()}", dry_run("--host", "0.0.0.0", "--api-key-file", str(key)))
+            self.assertIn(f"--api-key-file {key}", dry_run("--host", "0.0.0.0", "--engine-args", "--api-key-file", str(key)))
+            with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit):
+                dry_run("--native", "--api-key-file", str(Path(d) / "missing"))
+            self.assertIn("API key file not found", err.getvalue())
 
     def test_pi_provider_maps_only_the_efforts_the_template_knows(self):
         p = pi_provider_qwen4(8080, 262144)

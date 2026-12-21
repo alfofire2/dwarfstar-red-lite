@@ -129,13 +129,23 @@ SECONDS` gives its memory back after that many seconds without a request and rel
 **An agent on another machine.** The server listens on 127.0.0.1 unless told otherwise. For the network:
 
 ```bash
-redlite serve --qwen4 --host 0.0.0.0 --port 8080 --idle-unload 600 --engine-args --api-key-file FILE
+redlite serve --qwen4 --host 0.0.0.0 --port 8080 --idle-unload 600 --api-key-file ~/.config/redlite/api_key
+redlite serve --qwen4 --native --host 0.0.0.0 --port 8080 --api-key-file ~/.config/redlite/api_key
 ```
 
-`--engine-args` passes the rest to llama-server; the client sends the key as a bearer token. The key stays in a file
-because a key given on the command line (`--api-key KEY`) is visible to every user of the Mac in the process list.
-The native server (section 11) has no API key option: keep it on 127.0.0.1. The Hermes agent is one
-such caller: its configuration was not changed in this milestone, and no run over the network is recorded here.
+Write the key on one line (visible ASCII, up to 512 bytes; the native server reads the first line, llama-server takes
+every line as a key) and make the file readable by you only. It stays in a file because a key given on the command
+line (`--api-key KEY`) is visible to every user of the Mac in the process list. `--api-key-file` goes to llama-server, or to the native server, which then answers 401 to every request
+but `GET /health` that lacks `Authorization: Bearer KEY`; `--engine-args --api-key-file FILE`, the older form of the
+llama-server recipe, still works. The native server bound beyond 127.0.0.1 without a key file does not start.
+
+The client sends the key as a bearer token: an OpenAI SDK takes it as its API key (`OPENAI_API_KEY`, or `api_key=`)
+and sends `Authorization: Bearer KEY` itself. For pi on the other machine, `redlite setup-pi --qwen4
+--host MAC --api-key-file FILE` writes a provider whose `apiKey` is the command `!head -n 1 FILE`: pi reads the key at
+request time and `models.json` never holds it (FILE is a copy of the key file on that machine). `redlite delegate`
+talks to a server on 127.0.0.1 without a key: start the server it uses without `--api-key-file`, or let it start one.
+The Hermes agent is one such caller: its configuration was not changed in this milestone, and no run over the network
+is recorded here.
 
 ## 3. Which file
 
@@ -611,10 +621,10 @@ running server on its port. On a 48 GiB Mac it starts with a 65536 context, 1843
 draft; `--context`, `--cache-mib`, `--batch` and `--no-mtp` change them. `--idle-unload` is refused (the native server
 keeps the model loaded). `--engine-args` passes the rest to `redlite-qwen4-server`, which takes only its own options
 (`redlite-qwen4-server --help`): the request defaults `--max-tokens`, `--temperature`, `--top-k`, `--top-p`,
-`--min-p`, `--presence-penalty` and `--frequency-penalty`, and `--queue`, `--no-reuse`, `--threads`. Any other
-option, a llama-server one such as `--api-key-file` included, makes it exit at once with its usage (exit code 2),
-so a network recipe meant for llama-server never starts an unprotected native server by mistake. It has no API key
-option: the launcher warns when it is bound beyond 127.0.0.1.
+`--min-p`, `--presence-penalty` and `--frequency-penalty`, and `--queue`, `--no-reuse`, `--threads`, `--api-key-file`.
+Any other option, a llama-server one included, makes it exit at once with its usage (exit code 2). The API key works
+as in section 2: `--api-key-file FILE` (or the same through `--engine-args`) makes every request but `GET /health` need
+`Authorization: Bearer KEY`, and the launcher refuses to bind it beyond 127.0.0.1 without one.
 
 ```bash
 make native                                            # builds .deps/redmetal/redlite-qwen4-server

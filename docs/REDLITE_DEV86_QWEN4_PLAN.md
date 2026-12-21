@@ -99,8 +99,9 @@ pi --provider redlite-qwen4 --model qwen4-35b-a3b
   72 s (one run each, 80 requests, ingestion 934 tok/s, decode 101 tok/s). Within a session a request re-reads only
   the new tokens; a new session re-reads pi's 5.8K-token system prompt.
 - **Any OpenAI client** can use `http://127.0.0.1:8080/v1` with the model id `qwen4-35b-a3b`. For another machine
-  add `--host 0.0.0.0 --engine-args --api-key-file FILE`: a key given on the command line (`--api-key KEY`) is
-  visible to every user of the Mac in the process list, a key in a file is not.
+  add `--host 0.0.0.0 --api-key-file FILE` (after this milestone: `redlite serve` passes it to llama-server or to the
+  native server; it was `--engine-args --api-key-file FILE`, which still works): a key given on the command line
+  (`--api-key KEY`) is visible to every user of the Mac in the process list, a key in a file is not.
 
 ## 5. Stages of the native port
 

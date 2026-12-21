@@ -63,6 +63,8 @@ redlite serve --qwen4 NAME --native   # dev86: starts redlite-qwen4-server inste
 .deps/redmetal/redlite-qwen4 tokenize MODEL --chat-json FILE   # dev86: one OpenAI request body per line -> the ids the server core renders
 python3 scripts/dev/qwen4_chat_check.py MODEL [--ple TABLE] [--port P]   # dev86: the server core's Qwen4 template vs llama.cpp's /apply-template + /tokenize, 10 conversations
 python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE [--mtp]   # dev86: server greedy == generate --chat --metal, reuse and rewind == cold, tool round trip, SIGINT
+redlite serve [--native | --qwen4 [--native]] --api-key-file FILE   # every request but GET /health needs "Authorization: Bearer KEY" (KEY: FILE's first line); required for --qwen4 --native beyond loopback; redlite-server and redlite-qwen4-server take --api-key-file themselves
+redlite setup-pi [--qwen4] [--host H] [--api-key-file FILE]   # pi provider; with a key file its apiKey is "!head -n 1 FILE" (the key never enters models.json)
 redlite serve --qwen4 NAME [--idle-unload S]   # dev86: a Qwen4 build by path, alias or folder (ista-iq3s, swift-q4, ISTA-IQ3_S); a build without its n-gram table borrows one (--ple); --idle-unload: llama-server --sleep-idle-seconds S
 redlite download qwen4-ista-iq3s | qwen4-ista-iq3xxs | qwen4-swift-iq3s | qwen4-swift-q4 | qwen4-table   # dev86: part 1 of ISTA-DASLab's / Swift's builds, or the n-gram table alone (11.52 GB)
 redlite delegate --cwd DIR [--session NAME] [--review N] "TASK"   # dev86: one task for the local Qwen4 through pi; exit 0, 124 time limit, 125 loop, 126 hung tool call (docs/REDLITE_DEV86_SUBAGENT.md)

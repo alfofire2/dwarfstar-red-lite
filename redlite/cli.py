@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import platform
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -30,6 +32,25 @@ DEFAULT_NATIVE_MODEL = NATIVE_MODELS_DIR / "Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2
 def _die(msg: str, code: int = 2) -> None:
     print(f"redlite: {msg}", file=sys.stderr)
     raise SystemExit(code)
+
+
+def _loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _api_key_file(args) -> str | None:
+    """serve --api-key-file: checked here so a wrong path fails before a model loads; the server reads the key."""
+    if not getattr(args, "api_key_file", None):
+        return None
+    f = Path(args.api_key_file).expanduser()
+    if not f.is_file():
+        _die(f"API key file not found: {f}")
+    return str(f.resolve())
 
 
 def _require_apple(hw) -> None:
@@ -218,7 +239,15 @@ def cmd_setup_pi(args) -> int:
             config = json.loads(path.read_text())
         except json.JSONDecodeError as e:
             _die(f"{path} is not valid JSON ({e}); fix or move it, then run redlite setup-pi again")
-    config.setdefault("providers", {})[name] = (pi_provider_qwen4 if qwen4 else pi_provider)(args.port, context)
+    entry = (pi_provider_qwen4 if qwen4 else pi_provider)(args.port, context, args.host)
+    key_note = ""
+    if args.api_key_file:   # pi runs the command at request time and trims its output: the key never enters models.json
+        key = Path(args.api_key_file).expanduser().resolve()
+        if not key.is_file():
+            _die(f"API key file not found: {key}")
+        entry["apiKey"] = "!head -n 1 " + shlex.quote(str(key))
+        key_note = f" --api-key-file {shlex.quote(str(key))}"
+    config.setdefault("providers", {})[name] = entry
     agent_dir.mkdir(parents=True, exist_ok=True)
     # models.json may hold other providers' API keys: keep the file's permissions, and create it private (0600)
     mode = path.stat().st_mode & 0o777 if path.is_file() else 0o600
@@ -229,14 +258,14 @@ def cmd_setup_pi(args) -> int:
         f.write(json.dumps(config, indent=2) + "\n")
     os.chmod(tmp, mode)   # the umask may have narrowed it
     tmp.replace(path)
+    where = f"server http://{args.host}:{args.port}, context {context}{', API key from ' + args.api_key_file if key_note else ''}"
     if qwen4:
-        print(f"pi provider \"{name}\" written to {path} (server http://127.0.0.1:{args.port}, context {context}, thinking on)")
-        print(f"start the server:  redlite serve --qwen4 --context {context} --port {args.port}")
+        print(f"pi provider \"{name}\" written to {path} ({where}, thinking on)")
+        print(f"start the server:  redlite serve --qwen4 --context {context} --port {args.port}{key_note}")
         print(f"then:              pi --provider {name} --model {QWEN4_MODEL_ID}")
         return 0
-    print(f"pi provider \"redlite\" written to {path} (server http://127.0.0.1:{args.port}, context {context}, "
-          f"temperature {AGENT_TEMPERATURE})")
-    print(f"start the server:  redlite serve --native --coder --context {context} --port {args.port}")
+    print(f"pi provider \"redlite\" written to {path} ({where}, temperature {AGENT_TEMPERATURE})")
+    print(f"start the server:  redlite serve --native --coder --context {context} --port {args.port}{key_note}")
     print(f"then:              pi --provider redlite --model {SERVER_MODEL_ID}")
     return 0
 
@@ -620,6 +649,7 @@ def _serve_qwen4(args) -> int:
     if ple is None and "-00001-of-00002" in model.name and not model.with_name(model.name.replace("-00001-of-00002", "-00002-of-00002")).is_file():
         _die(f"{model.name} has no second part (the n-gram table) next to it, and no other Qwen4 build in "
              f"{NATIVE_MODELS_DIR / QWEN4_DIR} has one to lend. Download one: redlite download qwen4-table")
+    key = _api_key_file(args)
     if getattr(args, "native", False):
         if args.idle_unload:
             _die("--idle-unload is a llama-server option; the native Qwen4 server keeps the model loaded")
@@ -629,12 +659,12 @@ def _serve_qwen4(args) -> int:
         mtp_on = big and not args.no_mtp
         print(f"[redlite] native Qwen4 server: model {model.name}, context {context}, expert cache {cache} MiB, MTP "
               f"{'on' if mtp_on else 'off'}, thinking on (the client sets reasoning_effort: off, low, high, xhigh)")
-        if args.host not in ("127.0.0.1", "localhost", "::1"):
-            print(f"[redlite] warning: redlite-qwen4-server has no API key option; anyone who reaches {args.host}:"
-                  f"{args.port} can use it (llama.cpp, without --native, takes --engine-args --api-key-file FILE)")
+        if not _loopback(args.host) and not key and "--api-key-file" not in args.extra:
+            _die(f"redlite-qwen4-server on {args.host} would answer anyone who reaches it: add --api-key-file FILE (the "
+                 "key is the file's first line; clients send it as Authorization: Bearer KEY), or keep --host 127.0.0.1")
         try:
             return run_qwen4_server(qwen4_native_server_cmd(str(model), args.host, args.port, context, str(ple) if ple else None,
-                                                            cache, mtp_on, args.batch, args.extra), args.dry_run)
+                                                            cache, mtp_on, args.batch, args.extra, key), args.dry_run)
         except FileNotFoundError:
             _die("redlite-qwen4-server not built. Run: make native (or bash scripts/build_qwen4_server.sh)")
     mtp = NATIVE_MODELS_DIR / QWEN4_DIR / QWEN4_MTP_FILE
@@ -648,7 +678,8 @@ def _serve_qwen4(args) -> int:
     if hw.ram_bytes / GIB < 40:
         print("[redlite] note: Qwen4 is measured on a 48 GiB Mac only; on this Mac start with a short context")
     try:
-        return run_qwen4_server(qwen4_server_cmd(str(model), args.host, args.port, context, mtp, args.extra,
+        return run_qwen4_server(qwen4_server_cmd(str(model), args.host, args.port, context, mtp,
+                                                 [*args.extra, *(["--api-key-file", key] if key else [])],
                                                  str(ple) if ple else None, args.idle_unload), args.dry_run)
     except FileNotFoundError:
         _die("llama.cpp for Qwen4 not built. Run: scripts/bootstrap_qwen4.sh")
@@ -702,18 +733,23 @@ def cmd_serve(args) -> int:
         return _serve_native(args)
     if not args.model:
         _die("redlite serve needs a model path (redlite serve --native picks one from the models folder)")
+    key = _api_key_file(args)
     _, plan = _make_plan(args)
     _print_plan(plan)
     if not plan.safe and not args.force:
         _die("Plan rejected by safety budget. Use --force only if you accept macOS memory pressure/OOM risk.", 3)
+    if key and plan.mode != "metal-resident":
+        _die("--api-key-file: the ssd-cpu engine (oversized-moe) has no API key option")
     if plan.status == "CRITICAL" and not args.quiet_warning:
         print("[redlite] warning: CRITICAL resident margin; server concurrency should remain 1 on 24 GiB.")
-    return run_server(args.model, plan, args.host, args.port, args.extra, args.dry_run)
+    return run_server(args.model, plan, args.host, args.port, [*args.extra, *(["--api-key-file", key] if key else [])],
+                      args.dry_run)
 
 
 def _serve_native(args) -> int:
     if args.extra:   # run_native_server takes none: they used to be dropped without a word
         _die("--engine-args is not passed to redlite-server; its options are the ones redlite serve --native lists")
+    key = _api_key_file(args)
     hw = detect(Path(args.model).parent if args.model else NATIVE_MODELS_DIR)
     _require_apple(hw)
     if args.model:
@@ -745,7 +781,7 @@ def _serve_native(args) -> int:
         return run_native_server(
             str(model), args.host, args.port, context, cache_mib,
             batch=batch, dry_run=args.dry_run, mtp=mtp, mtp_max_context=native_mtp_max_context(hw.ram_bytes),
-            steer=_steer_args(args), parallel=args.parallel, lookup=lookup,
+            steer=_steer_args(args), parallel=args.parallel, lookup=lookup, api_key_file=key,
         )
     except FileNotFoundError:
         _die("Native Red Lite server not built. Run: make native")
@@ -832,6 +868,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("setup-pi", help="Configure the pi coding agent for a local redlite serve --native (Qwen3) or --qwen4")
     s.add_argument("--port", type=int, default=8080, help="the server's port (default 8080)")
+    s.add_argument("--host", default="127.0.0.1", help="the server's address (default 127.0.0.1; another Mac's name or "
+                                                       "address when pi runs elsewhere)")
+    s.add_argument("--api-key-file", default=None, metavar="FILE",
+                   help="the server's key file (redlite serve --api-key-file): pi reads its first line at request time "
+                        "(\"apiKey\": \"!head -n 1 FILE\"), the key itself is not written to models.json")
     # dev65: 64K, the agent window that measured best (hard suite, CF2, M4 Max: 16/18 at 64K, 10/18 at 32K)
     s.add_argument("--context", type=int, default=None,
                    help="the --context the server runs with (default 65536; --qwen4: 262144)")
@@ -905,6 +946,9 @@ def build_parser() -> argparse.ArgumentParser:
                                 "UD-Q4_K_XL; --qwen4 --native 65536)")
     s.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
     s.add_argument("--port", type=int, default=8080, help="TCP port (default 8080)")
+    s.add_argument("--api-key-file", default=None, metavar="FILE",
+                   help="require \"Authorization: Bearer KEY\" on every request but GET /health, KEY the first line of "
+                        "FILE (native servers and llama-server; needed for --qwen4 --native beyond 127.0.0.1)")
     s.add_argument("--native", action="store_true",
                    help="Serve with the native Red Lite runtime (redlite-server; with --qwen4, redlite-qwen4-server) "
                         "instead of llama.cpp")

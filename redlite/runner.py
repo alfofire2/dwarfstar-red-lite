@@ -151,6 +151,7 @@ def run_native_server(
     steer: list[str] | None = None,
     parallel: int = 1,
     lookup: bool = False,
+    api_key_file: str | None = None,
 ) -> int:
     cmd = [
         str(native_server()), model,
@@ -171,6 +172,8 @@ def run_native_server(
         cmd.extend(["--parallel", str(parallel)])
     if lookup:
         cmd.append("--lookup")
+    if api_key_file:
+        cmd.extend(["--api-key-file", api_key_file])
     print("[redlite]", " ".join(_quote(x) for x in cmd))
     if dry_run:
         return 0
@@ -255,7 +258,7 @@ def qwen4_server_cmd(model: str, host: str, port: int, context: int, mtp: str | 
 
 def qwen4_native_server_cmd(model: str, host: str, port: int, context: int, ple: str | None = None,
                             cache_mib: int = 18432, mtp: bool = True, batch: int | None = None,
-                            extra: list[str] | None = None) -> list[str]:
+                            extra: list[str] | None = None, api_key_file: str | None = None) -> list[str]:
     """dev86: redlite-qwen4-server, the native Qwen4 runtime behind the OpenAI server core (no llama.cpp). Sampling
     defaults are the llama-server command's (Qwen's thinking-mode values); --mtp is the file's own MTP block, which
     the server drops with a note when the cache cannot hold every expert."""
@@ -267,6 +270,8 @@ def qwen4_native_server_cmd(model: str, host: str, port: int, context: int, ple:
         cmd += ["--batch", str(batch)]
     if mtp:
         cmd += ["--mtp"]
+    if api_key_file:
+        cmd += ["--api-key-file", api_key_file]
     return cmd + (extra or [])
 
 
