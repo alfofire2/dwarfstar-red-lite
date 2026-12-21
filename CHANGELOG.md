@@ -20,6 +20,10 @@ Qwen3 regression suite 60 of 60, the Qwen4 Metal checks against the CPU referenc
 with and without the MTP draft, the API key on the real native server (401 without it, the answer with it), and one
 real `redlite delegate` run that started its own server with `--build` and `--idle-unload` and fixed a failing test
 file in 13 s.
+The release tarball's own binaries (`-mcpu=apple-m1`), run from an unpacked copy outside the checkout: Qwen4 Metal
+decode against the CPU reference on 60 tokens and the MTP verify pass, the same greedy text as the checkout's build
+for Qwen4 with drafts and for Qwen3-Next, and the packaged launcher starting the packaged `redlite-qwen4-server`
+with a key.
 
 **The roadmap of today.** `docs/ROADMAP.md` is rewritten for 2026-12-21: what is released through 0.9.8, what is on
 `main` unreleased (Qwen4: the launcher, the sub-agent, the native runtime, the MTP draft, the native server, long
