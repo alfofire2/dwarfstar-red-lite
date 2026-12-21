@@ -1,0 +1,214 @@
+{
+ "id": "dev86-qwen4-mtp-depth2",
+ "machine": "Apple M4 Max 48 GiB",
+ "os": "macOS 27.0.1",
+ "engine": "Red Lite native Qwen4 Metal backend (native/redmetal_qwen4.m), MTP speculation at depth 1 and 2",
+ "model": "Qwen4-35B-A3B, ISTA-DASLab GSQ-RCO IQ3_S part 1 with UD-Q4_K_XL part 2 as --ple",
+ "source": "docs/REDLITE_DEV86_QWEN4_PLAN.md, section 10",
+ "date": "2026-12-21",
+ "commit": "cd1eec2",
+ "power": "100 W charger, battery 75 to 80 %",
+ "estimate_before_kernels": {
+  "code_tok_s": 88,
+  "prose_tok_s": 72,
+  "speed_prompt_tok_s": 87,
+  "pass_ms": 30.1,
+  "note": "ungated depth 2, written in 0b9b990 before the kernels"
+ },
+ "speed": {
+  "command": "redlite-qwen4 generate MODEL --ple TABLE --chat --metal --batch 512 --cache-mib 18432 --threads 12 --max-tokens 400 [--mtp [--mtp-depth 2 [--mtp-pmin P]]] --prompt TEXT",
+  "prompts": {
+   "code": "qwen4_bench.py CODE_PROMPT (54 tokens with the template)",
+   "prose": "qwen4_bench.py PROSE_PROMPT (57 tokens)",
+   "prompt_22207": "70,000 bytes of the repository's milestone documents from dev10 on, 22207 tokens with the template"
+  },
+  "protocol": "three alternated rounds (plain, depth 1, depth 2 per prompt), 40 s apart; the ungated depth 2 in three more rounds right after",
+  "ids_equal": true,
+  "code_400": {
+   "plain": {
+    "decode_tok_s": [
+     73.17,
+     72.07,
+     71.37
+    ],
+    "decode_median": 72.07,
+    "prompt_tok_s": [
+     104.05,
+     46.0,
+     42.86
+    ]
+   },
+   "depth_1": {
+    "decode_tok_s": [
+     83.58,
+     84.35,
+     84.45
+    ],
+    "decode_median": 84.35,
+    "prompt_tok_s": [
+     133.44,
+     44.26,
+     43.58
+    ]
+   },
+   "depth_2_pmin_0.9": {
+    "decode_tok_s": [
+     86.46,
+     86.7,
+     93.38
+    ],
+    "decode_median": 86.7,
+    "prompt_tok_s": [
+     140.34,
+     42.29,
+     44.76
+    ]
+   },
+   "depth_2_pmin_0": {
+    "decode_tok_s": [
+     73.24,
+     83.45,
+     85.11
+    ],
+    "decode_median": 83.45,
+    "prompt_tok_s": [
+     41.42,
+     40.56,
+     39.24
+    ]
+   }
+  },
+  "prose_400": {
+   "plain": {
+    "decode_tok_s": [
+     74.49,
+     72.71,
+     57.33
+    ],
+    "decode_median": 72.71,
+    "prompt_tok_s": [
+     139.02,
+     47.98,
+     129.05
+    ]
+   },
+   "depth_1": {
+    "decode_tok_s": [
+     76.44,
+     77.32,
+     72.05
+    ],
+    "decode_median": 76.44,
+    "prompt_tok_s": [
+     126.1,
+     43.37,
+     180.02
+    ]
+   },
+   "depth_2_pmin_0.9": {
+    "decode_tok_s": [
+     82.07,
+     74.71,
+     74.48
+    ],
+    "decode_median": 74.71,
+    "prompt_tok_s": [
+     146.11,
+     42.33,
+     46.89
+    ]
+   },
+   "depth_2_pmin_0": {
+    "decode_tok_s": [
+     64.66,
+     67.86,
+     67.48
+    ],
+    "decode_median": 67.48,
+    "prompt_tok_s": [
+     42.33,
+     40.85,
+     40.62
+    ]
+   }
+  },
+  "prompt_22207_400": {
+   "plain": {
+    "decode_tok_s": [
+     61.76,
+     66.52,
+     61.61
+    ],
+    "decode_median": 61.76,
+    "prompt_tok_s": [
+     445.2,
+     787.05,
+     481.72
+    ]
+   },
+   "depth_1": {
+    "decode_tok_s": [
+     77.38,
+     77.51,
+     75.98
+    ],
+    "decode_median": 77.38,
+    "prompt_tok_s": [
+     743.68,
+     742.05,
+     742.77
+    ]
+   },
+   "depth_2_pmin_0.9": {
+    "decode_tok_s": [
+     79.03,
+     79.46,
+     78.42
+    ],
+    "decode_median": 79.03,
+    "prompt_tok_s": [
+     750.14,
+     743.39,
+     740.61
+    ]
+   }
+  }
+ },
+ "tokens_per_pass": {
+  "code": {
+   "depth_1": 1.887,
+   "depth_2": 2.375,
+   "depth_2_passes": 168,
+   "depth_2_three_row_passes": 92,
+   "depth_2_both_kept": 90,
+   "depth_2_ungated": 2.591
+  },
+  "prose": {
+   "depth_1": 1.709,
+   "depth_2": 1.86,
+   "depth_2_passes": 215,
+   "depth_2_three_row_passes": 42,
+   "depth_2_both_kept": 34,
+   "depth_2_ungated": 2.078
+  },
+  "prompt_22207": {
+   "depth_1": 1.852,
+   "depth_2": 2.247,
+   "depth_2_passes": 178,
+   "depth_2_three_row_passes": 73,
+   "depth_2_both_kept": 69
+  }
+ },
+ "profile_1_code_200": {
+  "two_row_pass_ms": 20.101,
+  "three_row_pass_ms": 26.282,
+  "note": "RL_QWEN4_PROFILE=1, wall per verify pass, ungated depth 2; the MTP block steps are outside it (1.3 ms each)"
+ },
+ "exactness": {
+  "verify_60_chat_ids": "metal-parity --verify --mtp-depth 2: 29 passes, three rows kept in 10, two in 10, one in 9 (19 take-backs), 59 rows and 29 states bit-identical",
+  "model_free": "redlite-qwen4-metal-test, two fixtures: 19 passes each (three kept in 7, two in 6, one in 6, 3 past the top-k), every row and state hash equal",
+  "verify_2545_ids": "qwen4_metal_check.sh --long at ee498f0: 1272 passes past the indexer's top-k from position 2049, three, two and one rows kept in 424 each (848 take-backs), 2544 rows and 1272 states bit-identical; every line of the check OK",
+  "server": "qwen4_server_check.py --mtp --mtp-depth 2: YES; --mtp-depth 1: YES"
+ },
+ "default": "depth 1 stays the default (CLI, server, redlite serve --qwen4 --native): depth 2 +2.8 % code, +2.1 % at 22207 tokens, -2.3 % prose"
+}

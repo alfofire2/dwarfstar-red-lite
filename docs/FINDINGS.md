@@ -466,6 +466,10 @@ code (0.362 against 0.415 J) and barely moved on prose (0.437 against 0.430 J).
   to 19 % less GPU energy per token.
 - llama.cpp's n-gram lookup on top of the MTP head gave nothing. The launcher keeps depth 2.
 - One sweep, one run per setting, on UD-Q4_K_XL only.
+- Red Lite's own Metal runtime does not get the same gain from depth 2 (ISTA IQ3_S, medians of three runs, depth 1
+  against depth 2): code 84.35 against 86.70 tok/s, prose 76.44 against 74.71, a 22K-token prompt 77.38 against 79.03.
+  Its third row costs almost a third of a pass, so depth 2 is opt-in there (`--mtp-depth 2`;
+  `benchmarks/m4max-dev86-qwen4-mtp-depth2.json`).
 
 **The agent suite written for the 2-bit model no longer separates anything.** At every reasoning effort UD-Q4_K_XL
 passed the six hard tasks (`low` in 167 s, `xhigh` in 522 s), and at `low` three of the four other builds that ran

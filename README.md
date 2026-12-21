@@ -156,7 +156,8 @@ on two Qwen4 files over short prompts and on ISTA-DASLab's IQ3_S over 2551 token
 resident and no MTP, it decodes about 71 tok/s and reads a 1546-token prompt at about 850 tok/s (M4 Max); llama.cpp
 on the same file decodes 78 tok/s without the MTP draft and about 105 with it, and reads a 3440-token prompt at
 about 1190 tok/s. The native MTP block matches llama.cpp's; with its drafts (`redlite-qwen4 generate --metal --mtp`,
-the greedy text unchanged) the native decode reaches about 85 tok/s on code and 77 on prose (72 without them). So the launcher serves Qwen4 through
+the greedy text unchanged) the native decode reaches about 85 tok/s on code and 77 on prose (72 without them).
+Two drafts per pass (`--mtp-depth 2`, opt-in) add 2 to 3 % on code and on a 22K-token prompt and lose 2 % on prose. So the launcher serves Qwen4 through
 a pinned llama.cpp with the settings measured on the M4 Max 48 GiB:
 
 - Unsloth's UD-Q4_K_XL with the MTP head: 106 tok/s decode, 880 to 915 tok/s prompt ingestion, a 262,144-token

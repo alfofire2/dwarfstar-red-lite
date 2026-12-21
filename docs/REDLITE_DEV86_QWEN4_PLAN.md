@@ -1008,6 +1008,105 @@ llama.cpp on UD-Q4_K_XL went from 96.7 to 105.9 tok/s on code (+9.5 %) and from 
 and 2 (the speculation sweep of 2026-12-18, `REDLITE_DEV86_SUBAGENT.md` section 5), with a third row that costs it about as much. Depth 2 stays an option
 (`--mtp-depth 2`) unless the measurement below says otherwise.
 
+**Design (implemented, cd1eec2 and ee498f0).**
+
+- `rl_qwen4_metal_verify(m, tokens, n, logits, h_out)` runs n = 2 or 3 rows in one command buffer; each row is
+  bit-identical to a single decode step. `rl_qwen4_metal_verify2` is the n = 2 case.
+- The DeltaNet conv and recurrent kernels write the state after the first row to one snapshot buffer and the state
+  after the second row to a second one. The pass also saves the n-gram history before each later row and the PLE ring
+  slots it overwrites.
+- `rl_qwen4_metal_take_back(m, rows)` takes back the last one or two rows of the last pass:
+  - it swaps in the snapshot of the last kept row;
+  - it restores the n-gram history and the ring slots;
+  - it moves the position back.
+
+  The attention K/V and the indexer's pooled keys of the rows taken back are rewritten by the next pass at the same
+  positions, as with depth 1. `rl_qwen4_metal_reject_last` is `take_back(1)`.
+- `rl_qwen4_metal_state_hash` hashes what a take-back restores (DeltaNet states, n-gram ring and history, position,
+  ring slot). The checks compare it with the hash after single steps of the same ids.
+- Three-row products are separate kernels (`q4v3_*`, and the third vector of `q4_rows_wide2` / `q4_sh_gu2`).
+  - A function constant on the two-row kernels that only adds a dead third dot changed their first row's last bits.
+  - Q5_K's three-row kernel differs from a step even with the third dot in a loop of its own. Q5_K three-row products
+    therefore run the two-row kernel plus a step's kernel for the third row.
+
+  Both are in `docs/WHAT_DID_NOT_WORK.md`.
+- `generate --mtp --mtp-depth 2` (and the server's `--mtp-depth 2`) runs a pass like this:
+  1. The block steps the pending token u at position P from the trunk's residual and drafts d1.
+  2. If the block's softmax probability of d1 is at least `--mtp-pmin` (default 0.9), it steps again from its own
+     output and d1 at P + 1 and drafts d2.
+  3. If d2's probability is also at least `--mtp-pmin`, the trunk runs [u, d1, d2]; otherwise [u, d1], as at depth 1.
+  4. Each draft is kept while it equals the argmax (in the server: the token sampled) of the row before it. The rows
+     after the first rejected draft are taken back.
+  5. For each kept draft, the block's K/V at its position is rewritten from the trunk's residual before it.
+
+  The gate (llama.cpp's `p_min`, from the second draft on) only changes speed, never the ids.
+
+**Exactness (M4 Max 48 GiB, ISTA IQ3_S, 18432 MiB, 2026-12-21).**
+
+- `metal-parity --verify --mtp-depth 2` on the 60 chat ids gave 29 passes: three rows kept in 10, two in 10 and one
+  in 9 (19 take-backs). All 59 rows and 29 states compared were bit-identical to single Metal steps.
+- `qwen4_metal_check.sh --long` (at ee498f0, every line OK) also runs the depth-2 verify over the 2545 long ids. Past
+  the indexer's 2048 from position 2049, it gave 1272 passes, 424 each keeping three, two and one rows (848
+  take-backs). All 2544 rows and 1272 states were bit-identical.
+- The check's `--mtp --mtp-depth 2` answer was the Metal decode's text.
+- `qwen4_server_check.py --mtp --mtp-depth 2` gave YES (greedy stream, reuse and rewind against cold, tool round trip,
+  SIGINT), and so did `--mtp-depth 1`.
+- The model-free Metal test (`make native`) runs depth 2 on two fixtures:
+  - 19 passes each, three kept in 7, two in 6, one in 6, 3 of them past the top-k;
+  - every row and every state hash equal;
+  - it also passes with `RL_QWEN4_GPU_SELECT=0`, `RL_QWEN4_ATTN_GATHER=0` and `RL_QWEN4_PREFILL_GATHER=0`.
+- In every speed run below, depth 1 and depth 2 wrote the same 400 tokens as the plain decode.
+
+**Measured** (M4 Max 48 GiB, 100 W charger, battery 75 to 80 %, 2026-12-21, commit cd1eec2).
+
+Each run is `generate --chat --metal --batch 512 --cache-mib 18432 --threads 12 --max-tokens 400`. The prompts are
+`qwen4_bench.py` CODE_PROMPT and PROSE_PROMPT, and a 22207-token prompt (70,000 bytes of the repository's milestone
+documents from dev10 on, with the chat template). Three alternated rounds, 40 s apart; decode tok/s:
+
+| Prompt | Plain | Depth 1 | Depth 2 (`--mtp-pmin 0.9`) | Depth 2, no gate (`--mtp-pmin 0`) |
+|---|---|---|---|---|
+| code | 73.17, 72.07, 71.37: **72.07** | 83.58, 84.35, 84.45: **84.35** | 86.46, 86.70, 93.38: **86.70** (+2.8 %) | 73.24, 83.45, 85.11: **83.45** |
+| prose | 74.49, 72.71, 57.33: **72.71** | 76.44, 77.32, 72.05: **76.44** | 82.07, 74.71, 74.48: **74.71** (-2.3 %) | 64.66, 67.86, 67.48: **67.48** |
+| 22207 tokens | 61.76, 66.52, 61.61: **61.76** | 77.38, 77.51, 75.98: **77.38** | 79.03, 79.46, 78.42: **79.03** (+2.1 %) | not run |
+
+Tokens per pass and kept drafts:
+
+| Prompt | Depth 1 | Depth 2 |
+|---|---|---|
+| code | 1.887 (88.7 % kept) | 2.375 (168 passes, 92 of three rows; both drafts kept in 90) |
+| prose | 1.709 | 1.860 (215 passes, 42 of three rows) |
+| 22207 tokens | 1.852 | 2.247 (178 passes, 73 of three rows) |
+
+The ungated runs are three more rounds right after the others (14:59 to 15:04).
+
+- The estimate (+4 % code, -7 % prose for an ungated depth 2) was close. Profile 1 (200 tokens of code) gave a
+  two-row pass at 20.1 ms and a three-row pass at 26.3 ms, so the third row costs 6.2 ms.
+- Without the gate, a third row on every pass loses on prose (67.48 against 76.44) and does not gain on code.
+- With the gate, about half the passes on code and a fifth on prose run three rows. The gain is +2 to 3 % where drafts
+  are easy (code, the long prompt) and a 2 % loss on prose. On prose, the second block step that the gate then throws
+  away costs 1.3 ms per pass.
+- A simulation over the ungated runs' per-pass probabilities (`RL_QWEN4_MTP_TRACE`) put the best gates at about
+  +5 % on code and +1 % on prose. No gate made depth 2 clearly faster on both.
+- llama.cpp's +9.5 % from depth 2 comes from a cheaper third row relative to its pass. On this runtime the third row
+  is almost a third of a pass.
+
+**Default.** Depth 1 stays the default everywhere: `generate --mtp`, `redlite-qwen4-server --mtp`, and
+`redlite serve --qwen4 --native`, which passes `--mtp`. The gain is a few percent on two prompts, against a loss on
+the third. Depth 2 is an option: `--mtp-depth 2 [--mtp-pmin P]`, and `--engine-args --mtp-depth 2` through the
+launcher. `qwen4_server_check.py --mtp --mtp-depth 2` checks it in the server.
+
+### Scope boundary (MTP depth 2)
+
+- Implemented and checked on the M4 Max 48 GiB with ISTA IQ3_S only. Covered: every kept row and every take-back
+  state bit for bit against single steps, on 60 ids and in the `--long` check past 2048 positions, plus the model-free
+  test. UD-Q4_K_XL was not run at depth 2.
+- The speeds are medians of three runs of one prompt per kind. The differences between depth 1 and depth 2 (2 to
+  3 %) are of the order of the run-to-run spread on prose. Nothing was measured on 24 GiB.
+- Not done:
+  - depth 3;
+  - a gate computed on the GPU (the probabilities are computed on the CPU over the 248,320 logits);
+  - a cheaper third row.
+
 ## Scope boundary
 
 - Every number is from the M4 Max 48 GiB, through llama.cpp or Red Lite's native code as each section says. Nothing
