@@ -727,7 +727,7 @@ make test
 ```
 
 `scripts/dev/local_ci.sh` runs the model-free checks (ruff, `make native`, `make sanitize`,
-`make test`) on macOS or Linux; there is no hosted CI. Everything that needs
+`make test`) on macOS or Linux; the hosted CI (`.github/workflows/ci.yml`) runs the same on every push and pull request. Everything that needs
 Metal or the model runs locally with `scripts/regress_m4.sh MODEL`.
 
 Build a binary release tarball (Apple Silicon only; `-mcpu=apple-m1`, macOS ≥ 14):
