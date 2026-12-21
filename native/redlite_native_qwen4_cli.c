@@ -90,6 +90,7 @@ static uint32_t parse_tokens(const char *s, uint32_t *out, uint32_t cap) {
 /* the first index of the largest value, as `if (x[i] > x[best]) best = i` gives it (NaNs never win, a NaN at 0 does),
  * in two passes: a max over 8 independent lanes the compiler vectorizes, then the first index equal to it (dev86:
  * 0.40 -> 0.03 ms over the 248320 logits; the MTP loop takes three per pass) */
+#ifdef RL_QWEN4_METAL
 /* the softmax probability of x[top] (top: the argmax), for the depth-2 gate only (a speed heuristic, never the
  * output): logits more than 16 below the top are left out (each under 1.2e-7 of it) */
 static float top_prob(const float *x, uint32_t n, uint32_t top) {
@@ -98,6 +99,7 @@ static float top_prob(const float *x, uint32_t n, uint32_t top) {
     for (uint32_t i = 0; i < n; ++i) if (x[i] > lo) sum += expf(x[i] - mx);
     return 1.0f / sum;
 }
+#endif
 
 static uint32_t argmax(const float *x, uint32_t n) {
     if (!n) return 0;
@@ -218,7 +220,7 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
 #define STEP(tok, lg) (metal ? rl_qwen4_metal_step(m, (tok), (lg), NULL, err, cap) : rl_qwen4_cpu_step(m, (tok), (lg), NULL, err, cap))
 #define PREFILL(ids, c, lg) rl_qwen4_metal_prefill(m, (ids), (c), (lg), NULL, err, cap)
 #else
-    (void)cache_mib;
+    (void)cache_mib; (void)depth; (void)pmin;
     if (ok && metal) { snprintf(err, cap, "this redlite-qwen4 was built without the Metal backend (macOS only)"); ok = 0; }
 #define STEP(tok, lg) rl_qwen4_cpu_step(m, (tok), (lg), NULL, err, cap)
 #define PREFILL(ids, c, lg) 0

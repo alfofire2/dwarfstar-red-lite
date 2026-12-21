@@ -2775,13 +2775,17 @@ int rl_qwen4_metal_reject_last(rl_qwen4 *m, char *error, size_t cap) {
     return rl_qwen4_metal_take_back(m, 1u, error, cap);
 }
 
-/* FNV-1a over 64-bit words in four lanes (a bit-for-bit comparison, not a checksum to keep) */
+/* FNV-1a over 64-bit words in four lanes (a bit-for-bit comparison, not a checksum to keep); p may be unaligned */
 static uint64_t q4m_hash(uint64_t h, const void *p, size_t bytes) {
-    const uint64_t *w = (const uint64_t *)p, prime = 0x100000001b3ull;
-    uint64_t a = h, b = h ^ 1u, c = h ^ 2u, d = h ^ 3u;
+    const uint8_t *q = (const uint8_t *)p;
+    const uint64_t prime = 0x100000001b3ull;
+    uint64_t a = h, b = h ^ 1u, c = h ^ 2u, d = h ^ 3u, w[4];
     size_t i = 0, n = bytes / 8u;
-    for (; i + 4u <= n; i += 4u) { a = (a ^ w[i]) * prime; b = (b ^ w[i + 1u]) * prime; c = (c ^ w[i + 2u]) * prime; d = (d ^ w[i + 3u]) * prime; }
-    for (; i < n; ++i) a = (a ^ w[i]) * prime;
+    for (; i + 4u <= n; i += 4u) {
+        memcpy(w, q + i * 8u, sizeof(w));
+        a = (a ^ w[0]) * prime; b = (b ^ w[1]) * prime; c = (c ^ w[2]) * prime; d = (d ^ w[3]) * prime;
+    }
+    for (; i < n; ++i) { memcpy(w, q + i * 8u, 8u); a = (a ^ w[0]) * prime; }
     for (size_t j = n * 8u; j < bytes; ++j) a = (a ^ ((const uint8_t *)p)[j]) * prime;
     return ((a * prime ^ b) * prime ^ c) * prime ^ d;
 }
