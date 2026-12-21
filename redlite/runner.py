@@ -286,7 +286,8 @@ def qwen4_native_server_cmd(model: str, host: str, port: int, context: int, ple:
                             extra: list[str] | None = None, api_key_file: str | None = None) -> list[str]:
     """dev86: redlite-qwen4-server, the native Qwen4 runtime behind the OpenAI server core (no llama.cpp). Sampling
     defaults are the llama-server command's (Qwen's thinking-mode values); --mtp is the file's own MTP block, which
-    the server drops with a note when the cache cannot hold every expert."""
+    the server drops with a note when the cache cannot hold every expert. One draft per pass; --engine-args --mtp-depth 2
+    drafts two while the block is sure of them."""
     exe = native_qwen4_server()
     cmd = [str(exe), model, "--host", host, "--port", str(port), "--context", str(context), "--cache-mib", str(cache_mib)]
     if ple:
