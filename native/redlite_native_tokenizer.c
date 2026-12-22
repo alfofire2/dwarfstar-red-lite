@@ -432,6 +432,10 @@ int32_t rl_tokenizer_encode_spans(const rl_tokenizer *t, const char *text, const
         total += (size_t)n;
         i = j;
     }
+    if (out && total > out_cap) {   /* the ids past out_cap were counted, not written: the caller must not read them */
+        if (error && error_cap) snprintf(error, error_cap, "the prompt has more tokens (%zu) than the buffer holds (%zu)", total, out_cap);
+        return -1;
+    }
     return (int32_t)total;
 }
 

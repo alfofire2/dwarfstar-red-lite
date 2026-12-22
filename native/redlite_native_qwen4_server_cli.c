@@ -125,8 +125,9 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
     char *prompt = rl_server_prompt_spans(req, RL_TOOLS_QWEN4, &spans, &span_count);
     if (!prompt) { snprintf(error, cap, "out of memory"); return 0; }
     const size_t plen = strlen(prompt);
-    uint32_t *ids = (uint32_t *)malloc((plen + 1u) * sizeof(uint32_t));   /* a token covers at least one byte */
-    const int32_t needed = ids ? rl_tokenizer_encode_spans(c->tk, prompt, spans, span_count, ids, plen + 1u, error, cap) : -1;
+    const size_t ids_cap = 2u * plen + 1u;   /* a valid byte gives at most one id, an invalid one at most two */
+    uint32_t *ids = (uint32_t *)malloc(ids_cap * sizeof(uint32_t));
+    const int32_t needed = ids ? rl_tokenizer_encode_spans(c->tk, prompt, spans, span_count, ids, ids_cap, error, cap) : -1;
     free(prompt); free(spans);
     if (needed <= 0) { free(ids); if (!error[0]) snprintf(error, cap, "out of memory"); return 0; }
     result->prompt_tokens = (uint32_t)needed;
