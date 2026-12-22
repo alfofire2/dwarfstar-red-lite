@@ -20,6 +20,14 @@ reference ids); no real-model run of the server was done for these changes.
   did not set, and presence penalty 1.5 when it set no temperature either (a request with `temperature: 0` stays
   greedy); the thinking values (1.0, 0.95, 20) apply otherwise. `--temperature`, `--top-p`, `--top-k` and
   `--presence-penalty` replace the matching preset value. Tested on the fake backend (`--qwen4-preset`).
+- **Anthropic Messages endpoint.** Both native servers answer `POST /v1/messages` (also with a query string such as
+  `?beta=true`) next to `/v1/chat/completions`, so an Anthropic SDK client or Claude Code can point
+  `ANTHROPIC_BASE_URL` at them. The body (system text blocks, `tool_use` / `tool_result`, `thinking`, `input_schema`
+  tools, `stop_sequences`) is mapped onto the same request the OpenAI route uses; the answer is a `message` or the
+  `message_start` ... `message_stop` event stream, with `thinking`, `text` and `tool_use` blocks. `x-api-key: KEY` is
+  accepted as well as `Authorization: Bearer KEY` on every route. No images, no `/v1/messages/count_tokens` (404).
+  Details in `docs/REDLITE_DEV87_SERVER.md` section 4. Tested on the fake backend only (11 tests); not tried with
+  Claude Code or a real model.
 - **A prompt that does not fit the context answers `"code": "context_length_exceeded"`** (still HTTP 400) on both
   servers, which clients use to compact their history; other 400s keep a null code.
 

@@ -8,8 +8,9 @@
  * redlite-server-fake binds a deterministic echo backend so the protocol can be
  * tested anywhere without a model.
  *
- * Endpoints: GET /health, GET /v1/models, POST /v1/chat/completions (stream true/false). With an API key
- * (rl_server_config.api_key, --api-key-file) every request but GET /health needs "Authorization: Bearer KEY".
+ * Endpoints: GET /health, GET /v1/models, POST /v1/chat/completions (stream true/false), dev87: POST /v1/messages
+ * (Anthropic Messages, stream true/false). With an API key (rl_server_config.api_key, --api-key-file) every request but
+ * GET /health needs "Authorization: Bearer KEY" or "x-api-key: KEY".
  * dev59: OpenAI tool calling. `tools`, assistant `tool_calls` and `tool` messages are rendered exactly as the
  * model's own chat template does (RL_TOOLS_JSON: Qwen3-Next Instruct, RL_TOOLS_XML: Qwen3-Coder), and the calls the
  * model writes come back as `tool_calls` with finish_reason "tool_calls".
@@ -75,6 +76,7 @@ typedef struct {
     int tool_choice_none;
     char reasoning_effort[16];   /* dev86: "reasoning_effort" as sent ("" absent, "?" longer than 15 bytes) */
     int enable_thinking;         /* dev86: chat_template_kwargs.enable_thinking: -1 absent, 0, 1 */
+    int anthropic;               /* dev87: the request came in as POST /v1/messages: the answer is Anthropic-shaped */
 } rl_chat_request;
 
 typedef struct {
@@ -145,6 +147,9 @@ int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
  * client-facing message. rl_chat_request_free releases the strings. */
 int rl_chat_request_parse(const char *body, size_t len, rl_chat_request *out, char *error, size_t error_cap);
 void rl_chat_request_free(rl_chat_request *req);
+/* dev87: the same for an Anthropic Messages body (system, content blocks, tool_use / tool_result, input_schema tools), mapped
+ * onto the same rl_chat_request so the renderers and backends see no difference. */
+int rl_messages_request_parse(const char *body, size_t len, rl_chat_request *out, char *error, size_t error_cap);
 
 /* The prompt, rendered as the model's chat template does (generation prompt included). Without tools and tool
  * messages both formats are plain ChatML: every message as <|im_start|>role\ncontent<|im_end|>\n, then
