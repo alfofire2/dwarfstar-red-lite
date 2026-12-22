@@ -127,8 +127,11 @@ FILE *rl_statecache_create(const rl_statecache *c, const rl_statekey *k, const u
                            char *path, size_t path_cap) {
     rl_statecache_path(c, k, ids, n, path, path_cap);
     snprintf(tmp, tmp_cap, "%s.%d.tmp", path, (int)getpid());
-    FILE *f = fopen(tmp, "wb");
-    if (!f) return NULL;
+    /* a checkpoint holds the prompt's ids: the owner alone reads it (rename keeps the mode), and O_EXCL refuses a name that exists, a planted link included */
+    unlink(tmp);
+    const int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    FILE *f = fd >= 0 ? fdopen(fd, "wb") : NULL;
+    if (!f) { if (fd >= 0) { close(fd); unlink(tmp); } return NULL; }
     rl_state_header h;
     memset(&h, 0, sizeof(h));
     memcpy(h.magic, k->magic, 8);

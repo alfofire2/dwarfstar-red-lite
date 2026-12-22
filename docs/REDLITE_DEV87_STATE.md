@@ -81,6 +81,13 @@ the restored state would not be the cold one; that needs a float16 cache first (
 - `qwen4_metal_check.sh MODEL` at `REDLITE_QWEN4_CACHE_MIB=18432`: every line OK (decode, four prefill sizes, greedy chat, MTP verify at depth 1 and 2, `--mtp` and `--mtp-depth 2` text).
 - `make test` (206 pass). The Qwen3 server's `--state-dir` path now runs on the shared store code: `server_check.py --state-restart` on the IQ2_XXS file, `SERVER STATE CHECK: YES` (4096 of 4212 tokens restored, identical answer).
 
+## Privacy of the directory
+
+A checkpoint holds the ids of the prompt it was taken from (the conversation's text) and the state computed from them.
+The files are created with mode 0600 (the Qwen3 server's too, since the store is shared), and the Qwen4 server warns at
+start when the directory belongs to another user or is writable by group or others. Keep `--state-dir` in a directory of
+your own.
+
 ## Scope boundary
 
 - Checkpoints are written only by a prefill that starts from nothing or from a restored checkpoint, as dev43; a long
