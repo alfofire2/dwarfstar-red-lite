@@ -193,6 +193,15 @@ uint64_t rl_qwen4_metal_state_hash(rl_qwen4 *m);
  * Rewind fails without a mark, or after a reset. */
 int rl_qwen4_metal_mark(rl_qwen4 *m, char *error, size_t cap);
 int rl_qwen4_metal_rewind(rl_qwen4 *m, char *error, size_t cap);
+/* dev87: the complete Metal decode state at the current position as a stream, and back: the DeltaNet states, the PLE ring,
+ * the K/V rows, the indexer's raw keys and pooled blocks of every attention layer (positions [0, position) only), the n-gram
+ * history and the positions; with_mtp: the MTP block's attention rows too (needs stats.mtp). A header names the model's
+ * sizes and the position, a hash closes the stream. state_size: the bytes of a stream at `position` (0 without the
+ * backend). state_load: bytes = what the stream holds; a header that does not fit leaves the session untouched, a payload
+ * that ends early or fails its hash resets it. Bit-exact: the next steps' logits equal those of the session it was saved from. */
+uint64_t rl_qwen4_metal_state_size(rl_qwen4 *m, uint32_t position, int with_mtp);
+int rl_qwen4_metal_state_save(rl_qwen4 *m, int with_mtp, FILE *f, char *error, size_t cap);
+int rl_qwen4_metal_state_load(rl_qwen4 *m, int with_mtp, FILE *f, uint64_t bytes, char *error, size_t cap);
 uint32_t rl_qwen4_metal_position(const rl_qwen4 *m);   /* tokens in the Metal trunk's state */
 size_t rl_qwen4_metal_mark_bytes(rl_qwen4 *m);
 

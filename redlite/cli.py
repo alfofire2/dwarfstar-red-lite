@@ -655,6 +655,11 @@ def _serve_qwen4(args) -> int:
         _die(f"{model.name} has no second part (the n-gram table) next to it, and no other Qwen4 build in "
              f"{NATIVE_MODELS_DIR / QWEN4_DIR} has one to lend. Download one: redlite download qwen4-table")
     key = _api_key_file(args)
+    state_dir = None
+    if args.state_dir:   # dev87: checked here so a wrong path fails before a model loads
+        state_dir = str(Path(args.state_dir).expanduser().resolve())
+        if not Path(state_dir).is_dir():
+            _die(f"--state-dir {args.state_dir}: not a directory")
     if getattr(args, "native", False):
         if args.idle_unload:
             _die("--idle-unload is a llama-server option; the native Qwen4 server keeps the model loaded")
@@ -669,7 +674,7 @@ def _serve_qwen4(args) -> int:
                  "key is the file's first line; clients send it as Authorization: Bearer KEY), or keep --host 127.0.0.1")
         try:
             return run_qwen4_server(qwen4_native_server_cmd(str(model), args.host, args.port, context, str(ple) if ple else None,
-                                                            cache, mtp_on, args.batch, args.extra, key), args.dry_run)
+                                                            cache, mtp_on, args.batch, args.extra, key, state_dir), args.dry_run)
         except FileNotFoundError:
             _die("redlite-qwen4-server not found in .deps/redmetal or on PATH. In a checkout: make native (or bash "
                  "scripts/build_qwen4_server.sh)")
@@ -753,6 +758,8 @@ def cmd_delegate(args) -> int:
 
 
 def cmd_serve(args) -> int:
+    if args.state_dir and not (getattr(args, "qwen4", False) and args.native):
+        _die("--state-dir is an option of the native Qwen4 server: redlite serve --qwen4 --native --state-dir DIR")
     if getattr(args, "qwen4", False):
         return _serve_qwen4(args)
     if args.native:
@@ -982,6 +989,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Serve Qwen4-35B-A3B (models folder qwen4/) through llama.cpp with thinking, MTP and a long context; "
                         "with --native through the native runtime (redlite-qwen4-server, no llama.cpp). --coder, --kv, "
                         "--steer*, --parallel, --no-lookup and --exact-routing are Qwen3 options and do not apply")
+    s.add_argument("--state-dir", default=None, metavar="DIR",
+                   help="--qwen4 --native: store checkpoints of the session state in DIR (about 50 KiB per token; at the first "
+                        "user turn and at the end of a prompt) and restore the longest match for a new conversation or after "
+                        "a restart; DIR must exist")
     s.add_argument("--idle-unload", type=_idle_seconds, default=None, metavar="SECONDS",
                    help="--qwen4 without --native: unload the model after SECONDS without a request (llama-server "
                         "--sleep-idle-seconds); the next request loads it again")

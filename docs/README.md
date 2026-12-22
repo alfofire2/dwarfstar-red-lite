@@ -11,6 +11,7 @@ records stay) or the M4 Max 48 GiB (development machine). "Tested synthetically"
 |---|---|
 | [../README.md](../README.md) | The guide: install, FAQ, what runs, measured performance per Mac, correctness, limits, coding agents |
 | [FINDINGS.md](FINDINGS.md) | **Read first.** What we learned, with charts: where a token's time goes, speed by release vs llama.cpp, exact MTP speculation, 24 GiB cache options, long context, correctness, a better 2-bit file, coding agents |
+| [REDLITE_DEV87_STATE.md](REDLITE_DEV87_STATE.md) | The native Qwen4 server's session state on disk (unreleased): what a checkpoint holds, the file, when it is written, bytes per token, the checks on the M4 Max |
 | [REDLITE_DEV87_MTP.md](REDLITE_DEV87_MTP.md) | Qwen4 MTP after a read of DwarfStar (unreleased): the draft scores a prefix of the output head, the same ids, +2.7 % |
 | [REDLITE_DEV87_SERVER.md](REDLITE_DEV87_SERVER.md) | What the native Qwen4 server took from a read of DwarfStar (unreleased): request text never parsed for control tokens, the non-thinking sampling preset, `context_length_exceeded` |
 | [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md) | Qwen4-35B-A3B as a local coding sub-agent (0.10.0): a quick start, then `redlite serve --qwen4`, `redlite delegate`, the Claude Code skill and every measurement |
@@ -25,6 +26,7 @@ search (`scripts/dev/build_site.py`).
 
 | Milestone | Document |
 |---|---|
+| dev87 the native Qwen4 server's session state on disk (`--state-dir`): the whole Metal state saved and loaded bit for bit, checkpoints at the first user turn and the end of a prompt, restored after a restart or for another conversation; the cost in bytes per token | [REDLITE_DEV87_STATE.md](REDLITE_DEV87_STATE.md) |
 | dev87 Qwen4 MTP: the draft reads the first 98,304 rows of the output head unless the recent ids are high (verification keeps the full head, so the text is unchanged); A/B on the M4 Max | [REDLITE_DEV87_MTP.md](REDLITE_DEV87_MTP.md) |
 | dev87 the native Qwen4 server after a read of DwarfStar: data spans of the prompt encoded without special tokens (checked against the ids of Qwen's own encoder), the model card's non-thinking sampling preset, the `context_length_exceeded` error code | [REDLITE_DEV87_SERVER.md](REDLITE_DEV87_SERVER.md) |
 | dev86 the local Qwen4 as a sub-agent: `redlite delegate` (pi behind it, loop guard, tool-call timeout, retries, self-review), the Claude Code skill, the ISTA-DASLab and Swift builds compared on the M4 Max (KL divergence, speed, GPU energy per token), reasoning-effort and speculation sweeps, the xhard suite (ten tasks with hidden tests: no build or effort ahead beyond run-to-run noise), the native server through pi | [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md) |

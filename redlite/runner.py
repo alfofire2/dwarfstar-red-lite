@@ -283,7 +283,8 @@ def qwen4_server_cmd(model: str, host: str, port: int, context: int, mtp: str | 
 
 def qwen4_native_server_cmd(model: str, host: str, port: int, context: int, ple: str | None = None,
                             cache_mib: int = 18432, mtp: bool = True, batch: int | None = None,
-                            extra: list[str] | None = None, api_key_file: str | None = None) -> list[str]:
+                            extra: list[str] | None = None, api_key_file: str | None = None,
+                            state_dir: str | None = None) -> list[str]:
     """dev86: redlite-qwen4-server, the native Qwen4 runtime behind the OpenAI server core (no llama.cpp). Sampling
     defaults are the llama-server command's (Qwen's thinking-mode values); --mtp is the file's own MTP block, which
     the server drops with a note when the cache cannot hold every expert. One draft per pass; --engine-args --mtp-depth 2
@@ -298,6 +299,8 @@ def qwen4_native_server_cmd(model: str, host: str, port: int, context: int, ple:
         cmd += ["--mtp"]
     if api_key_file:
         cmd += ["--api-key-file", api_key_file]
+    if state_dir:   # dev87: checkpoints of the state on disk
+        cmd += ["--state-dir", state_dir]
     return cmd + (extra or [])
 
 

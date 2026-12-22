@@ -164,6 +164,35 @@ class Qwen4Tests(unittest.TestCase):
         self.assertNotIn("--mtp", plain)
         self.assertNotIn("--ple", plain)
         self.assertNotIn("--batch", plain)
+        self.assertNotIn("--state-dir", plain)
+        with mock.patch.object(runner, "_first_existing", return_value=Path("/x/redlite-qwen4-server")):
+            kept = runner.qwen4_native_server_cmd("m.gguf", "127.0.0.1", 8080, 4096, state_dir="/s")
+        self.assertEqual(kept[kept.index("--state-dir"):kept.index("--state-dir") + 2], ["--state-dir", "/s"])
+
+    def test_state_dir_reaches_the_dry_run_command_line(self):
+        """dev87: redlite serve --qwen4 --native --state-dir DIR; a missing DIR, or no --native, is refused."""
+        def dry_run(*extra):
+            with tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(cli, "NATIVE_MODELS_DIR", Path(d)), \
+                    mock.patch.object(cli, "detect", return_value=mock.Mock(is_apple_silicon=True, ram_bytes=48 * GIB)), \
+                    mock.patch.object(runner, "_first_existing", side_effect=lambda paths: paths[0]), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                model = Path(d) / "m.gguf"
+                model.write_bytes(b"x")
+                states = Path(d) / "states"
+                states.mkdir()
+                self.assertEqual(cli.main(["serve", "--qwen4", str(model), "--dry-run", "--port", "8080",
+                                           *[x.replace("@", str(states)) for x in extra]]), 0)
+            return out.getvalue(), str(states.resolve())
+        text, states = dry_run("--native", "--state-dir", "@")
+        self.assertIn(f"--state-dir {states}", text)
+        self.assertNotIn("--state-dir", dry_run("--native")[0])
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit):
+            dry_run("--state-dir", "@")   # llama-server has no state files
+        self.assertIn("--state-dir", err.getvalue())
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit):
+            dry_run("--native", "--state-dir", "@/missing")
+        self.assertIn("not a directory", err.getvalue())
 
     def test_native_flag_reaches_the_dry_run_command_line(self):
         def dry_run(ram_gib, *extra):

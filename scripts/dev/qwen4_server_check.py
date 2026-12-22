@@ -2,6 +2,7 @@
 """dev86: real-model check of redlite-qwen4-server (the native Qwen4 server), modeled on server_check.py.
 
     python3 scripts/dev/qwen4_server_check.py MODEL [--ple TABLE] [--cache-mib 18432] [--mtp [--mtp-depth 2]] [--max-tokens 64]
+    python3 scripts/dev/qwen4_server_check.py MODEL --state [--state-dir DIR] ...   # dev87: only the --state-dir check, below
 
 1. greedy reference: redlite-qwen4 generate MODEL --prompt P --chat --metal --batch 512 (one user turn, thinking off)
 2. redlite-qwen4-server MODEL --port 0: the streamed greedy answer to the same turn (reasoning_effort "off") must equal
@@ -12,12 +13,19 @@
 4. a tool call round trip with thinking on: the model calls get_weather (finish_reason tool_calls, reasoning_content
    present), the result goes back as a tool message, the final answer uses it
 5. SIGINT during a long streamed answer: the stream ends, the server exits 0 ("shut down cleanly")
+--state (dev87, instead of 1 to 5): conversations A (a system prompt of about 5000 tokens, a tool, a question of about 1000 more), B (another system
+   prompt) on servers with --state-dir DIR, greedy and thinking off. Server 1: A, B, A again (the third request restores A's
+   end-of-prompt checkpoint from disk, same text as the first); the server stops. Server 2 on the same DIR: A (restored from
+   disk, same text), then A with another question (restores the checkpoint at the first user turn: system prompt and tool).
+   Server 3, no --state-dir: that last request cold; its text must equal the restored one. Prints "QWEN4 STATE CHECK: YES".
 Prints "QWEN4 SERVER CHECK: YES" on success. One model process at a time: the servers run one after the other.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import re
+import shutil
 from pathlib import Path
 import signal
 import subprocess
@@ -69,6 +77,62 @@ def chat(port: int, body: dict) -> dict:
     return out
 
 
+def state_check(args) -> bool:
+    """dev87: the checks of the --state option (see the module doc)."""
+    para = (ROOT / "tests" / "fixtures" / "long_context_prompt.txt").read_text()
+    def system(name):
+        return f"You answer questions about reference text {name}.\n" + "".join(f"[{name}{i}] {para}\n" for i in range(4))
+    def conv(name, question):
+        return {"temperature": 0, "max_tokens": args.max_tokens, "reasoning_effort": "off", "tools": [WEATHER],
+                "messages": [{"role": "system", "content": system(name)}, {"role": "user", "content": question + "\n" + para}]}   # a long message: the end checkpoint lies past the system one, and the questions differ from its first token
+    qa, qa2, qb = "Name the first word of the reference text.", "How many reference blocks are there?", "Name the last word of the reference text."
+    cached = lambda u: u.get("prompt_tokens_details", {}).get("cached_tokens", -1)  # noqa: E731
+    state_dir = Path(args.state_dir or ROOT / ".deps" / "q4state-check")
+    shutil.rmtree(state_dir, ignore_errors=True)
+    state_dir.mkdir(parents=True)
+    ok, runs = True, []
+
+    def run(label, extra, requests):
+        srv, port = start(args.model, args, "--context", "16384", *extra)
+        out = []
+        try:
+            for name, body in requests:
+                text, usage, ttft = stream_chat(port, body)
+                out.append((text, cached(usage), usage.get("prompt_tokens"), ttft))
+                print(f"{label} {name}: cached {out[-1][1]}/{out[-1][2]} ttft {ttft * 1000:.0f} ms {text!r}")
+        finally:
+            rc, err = stop(srv)
+        for line in err.splitlines():
+            if "state checkpoint" in line or "restored" in line:
+                print("  server:", line)
+        return out, rc, err
+
+    try:
+        (a1, b1, a1b), rc1, err1 = run("server 1", ["--state-dir", str(state_dir)],
+                                       [("A", conv("A", qa)), ("B", conv("B", qb)), ("A again", conv("A", qa))])
+        stored = [int(x) for x in re.findall(r"checkpoint at (\d+) tokens stored", err1)]
+        files = sorted(state_dir.glob("*.rlst"))
+        print(f"server 1: checkpoints stored at {stored}, {len(files)} files, {sum(f.stat().st_size for f in files) / 1048576:.0f} MiB")
+        sys_a, end_a = stored[0], stored[1]
+        r1 = rc1 == 0 and len(stored) == 4 and a1[1] == 0 and b1[1] == 0 and a1b[1] == end_a and a1b[0] == a1[0] and bool(a1[0])
+        print(f"{'PASS' if r1 else 'FAIL'}  A, B, A on one server: the third request restored A's checkpoint ({end_a} tokens) from disk, same text as the first")
+        (a2, a3), rc2, err2 = run("server 2", ["--state-dir", str(state_dir)], [("A after restart", conv("A", qa)), ("A, other question", conv("A", qa2))])
+        r2 = rc2 == 0 and a2[1] == end_a and a2[0] == a1[0] and "restored from disk" in err2
+        print(f"{'PASS' if r2 else 'FAIL'}  restart: A restored {a2[1]} tokens from disk ({end_a} expected), same text, not prefilled again")
+        r3 = a3[1] == sys_a and bool(a3[0])
+        print(f"{'PASS' if r3 else 'FAIL'}  a new first user message on the same system prompt and tool restored the system checkpoint ({a3[1]} of {sys_a} tokens)")
+        (cold,), rc3, _ = run("server 3 (no state dir)", [], [("A, other question", conv("A", qa2))])
+        r4 = rc3 == 0 and cold[1] == 0 and cold[0] == a3[0]
+        print(f"{'PASS' if r4 else 'FAIL'}  the restored answer equals the cold one; ttft restored {a3[3] * 1000:.0f} ms, cold {cold[3] * 1000:.0f} ms")
+        print(f"       restart A: ttft {a2[3] * 1000:.0f} ms restored vs {a1[3] * 1000:.0f} ms cold")
+        ok = r1 and r2 and r3 and r4
+    finally:
+        if not args.state_dir:
+            shutil.rmtree(state_dir, ignore_errors=True)
+    print(f"QWEN4 STATE CHECK: {'YES' if ok else 'NO'}{' (--mtp)' if args.mtp else ''}")
+    return ok
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("model")
@@ -77,7 +141,11 @@ def main() -> int:
     ap.add_argument("--mtp", action="store_true")
     ap.add_argument("--mtp-depth", type=int, default=1, choices=(1, 2))
     ap.add_argument("--max-tokens", type=int, default=64)
+    ap.add_argument("--state", action="store_true", help="dev87: only the --state-dir check")
+    ap.add_argument("--state-dir", help="--state: the checkpoint directory (emptied first, kept; default .deps/q4state-check, removed)")
     args = ap.parse_args()
+    if args.state:
+        return 0 if state_check(args) else 1
     results = {}
 
     # 1. the reference
