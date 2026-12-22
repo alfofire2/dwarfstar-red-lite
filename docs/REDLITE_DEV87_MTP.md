@@ -22,6 +22,29 @@ read fewer rows. The idea comes from antirez/ds4 (its Qwen4 draft prefix); the c
 
 ## Measured
 
+The number to keep is the first table: +2.7 % at depth 1 with the machine at its usual speed. The second table was
+measured on a day when the GPU ran at about half speed, which made the block's saving a larger share of the token.
+
+### In the machine's usual state (macOS 27.3.1, 2026-12-22 evening)
+
+Apple M4 Max 48 GiB, macOS 27.3.1 (26C91, installed that afternoon), 100 W, same model, command and prompts, 400 tokens,
+three alternated rounds of A (`RL_QWEN4_MTP_DRAFT_ROWS=0`, depth 1), B (default, depth 1) and C (default,
+`--mtp-depth 2`, `--mtp-pmin` 0.9), 30 s apart. Plain decode before the runs: 70.7 tok/s.
+
+| Prompt | A full head | B prefix head | C prefix head, depth 2 | B over A | C over A | C over B | MTP block ms/step A / B / C |
+|---|---|---|---|---|---|---|---|
+| code | 82.69 / 82.64 / 82.71 | 86.81 / 84.90 / 84.37 | 85.99 / 86.68 / 87.16 | +2.7 % | +4.8 % | +2.1 % | 1.27 / 0.95 / 1.00 |
+| prose | 62.79 / 75.22 / 75.43 | 77.35 / 77.27 / 77.28 | 77.42 / 77.53 / 77.36 | +2.7 % | +2.9 % | +0.2 % | 1.33 / 0.97 / 1.02 |
+
+Percentages are over the medians (the first prose run of A, 62.79, is an outlier below its two others). All nine texts
+of each prompt are identical. The fallback to the full head was taken in 0 drafts. With the cheaper draft, depth 2 with
+`--mtp-pmin` alone is ahead of depth 1 on code and level with it on prose in these runs (in dev86, with the full head, it
+lost on prose); two prompts are not enough to change the default, which stays depth 1. After the update the checks
+were run again: `qwen4_metal_check.sh --long` at 18432 MiB (every line OK, the 2545-id prompt and the depth-2 verify
+over it included), `qwen4_server_check.py --mtp` YES, `scripts/dev/local_ci.sh` PASS.
+
+### On the slow day (macOS 27.0.1, 2026-12-22 morning)
+
 Apple M4 Max 48 GiB, macOS 27.0.1, 2026-12-22, ISTA IQ3_S, `generate ... --chat --metal --mtp [--mtp-depth 2] --max-tokens 400
 --cache-mib 18432`, the two prompts of `scripts/dev/qwen4_bench.py`, A (`RL_QWEN4_MTP_DRAFT_ROWS=0`) and B (default) alternated
 three times, 40 s apart. Record: `benchmarks/m4max-dev87-qwen4-mtp-draft-head.json`.

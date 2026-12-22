@@ -156,5 +156,85 @@
     "server_check": "QWEN4 SERVER CHECK: YES (--mtp --mtp-depth 1) and YES (--mtp --mtp-depth 2)",
     "model_free": "redlite-qwen4-metal-test: MTP draft head OK, 205 python tests OK"
   },
-  "machine_state_note": "2026-12-22: the M4 Max ran in a slow GPU state for most runs of that day (plain decode 35 to 41 tok/s, 24.2 ms of GPU time per token; one run of the same command gave 72.5 tok/s, 13.2 ms). The released 0.10.1 binary gave 38.1 tok/s too, so it is not the code. No thermal warning, 100 W charger, 29 days of uptime. Only the A/B ratio is claimed."
+  "machine_state_note": "2026-12-22: the M4 Max ran in a slow GPU state for most runs of that day (plain decode 35 to 41 tok/s, 24.2 ms of GPU time per token; one run of the same command gave 72.5 tok/s, 13.2 ms). The released 0.10.1 binary gave 38.1 tok/s too, so it is not the code. No thermal warning, 100 W charger, 29 days of uptime. Only the A/B ratio is claimed.",
+  "usual_state_macos_27_3_1": {
+    "date": "2026-12-22",
+    "os": "macOS 27.3.1 (26C91)",
+    "power": "100 W",
+    "plain_decode_tok_s_before": [
+      60.06,
+      70.71,
+      70.61
+    ],
+    "protocol": "A = RL_QWEN4_MTP_DRAFT_ROWS=0 --mtp; B = --mtp; C = --mtp --mtp-depth 2; alternated A B C, three rounds, 30 s apart, 400 tokens, cache 18432 MiB, threads 12, batch 512",
+    "code": {
+      "A": [
+        82.69,
+        82.64,
+        82.71
+      ],
+      "B": [
+        86.81,
+        84.9,
+        84.37
+      ],
+      "C": [
+        85.99,
+        86.68,
+        87.16
+      ],
+      "mtp_block_ms_per_step": {
+        "A": 1.27,
+        "B": 0.95,
+        "C": 1.0
+      },
+      "first_draft_kept_pct": {
+        "B": 88.7,
+        "C": 83.9
+      },
+      "both_kept_pct_C": 53.6
+    },
+    "prose": {
+      "A": [
+        62.79,
+        75.22,
+        75.43
+      ],
+      "B": [
+        77.35,
+        77.27,
+        77.28
+      ],
+      "C": [
+        77.42,
+        77.53,
+        77.36
+      ],
+      "mtp_block_ms_per_step": {
+        "A": 1.33,
+        "B": 0.97,
+        "C": 1.02
+      },
+      "first_draft_kept_pct": {
+        "B": 70.9,
+        "C": 70.2
+      },
+      "both_kept_pct_C": 15.8
+    },
+    "median_gain_pct": {
+      "code": {
+        "B_over_A": 2.7,
+        "C_over_A": 4.8,
+        "C_over_B": 2.1
+      },
+      "prose": {
+        "B_over_A": 2.7,
+        "C_over_A": 2.9,
+        "C_over_B": 0.2
+      }
+    },
+    "texts": "the nine texts of each prompt are identical",
+    "full_head_fallback_drafts": 0,
+    "note": "this is the result to quote; the top-level cases were measured in the slow GPU state of that morning"
+  }
 }

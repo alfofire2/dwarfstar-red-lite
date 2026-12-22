@@ -17,7 +17,7 @@ Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
   248,320 rows of the head; while the last 32 ids (the fed token included) stay under id 98304 (at most one miss;
   `<|im_start|>`, `<|im_end|>`, `<think>`, `</think>` never count) it now reads the first 98304 rows, as antirez/ds4 does
   (rule reimplemented). Verify rows stay on the full head, so the ids never change; `RL_QWEN4_MTP_DRAFT_ROWS=0` is the old
-  behaviour. A/B on the M4 Max, ISTA IQ3_S, three alternated pairs of 400 tokens: +5.0 % (code) and +5.8 % (prose) at depth 1, +7.9 % and +7.2 % at depth 2, the block step 2.2 -> 1.6 ms; the same bytes as without `--mtp` in all 24 runs. The machine ran at about half its usual speed that day (the 0.10.1 binary too), so only the ratio is claimed. New API `rl_qwen4_metal_mtp_rows`, `rl_qwen4_draft_rows`.
+  behaviour. A/B on the M4 Max, ISTA IQ3_S, three alternated rounds of 400 tokens, macOS 27.3.1: +2.7 % on code (82.7 -> 84.9 tok/s) and on prose (75.2 -> 77.3) at depth 1, the block step 1.3 -> 0.95 ms; depth 2 on top of it +2.1 % on code and level on prose; the same bytes as without `--mtp`. (A first A/B that morning, with the machine's GPU at about half speed, read +5 to +8 %; the doc keeps both.) New API `rl_qwen4_metal_mtp_rows`, `rl_qwen4_draft_rows`.
 - **Qwen4 server: text from the request is never parsed for control tokens.** `redlite-qwen4-server` tokenized the
   rendered prompt with special-token parsing on, so a tool result, user message or tool argument that held
   `<|im_end|>`, `<think>` or `<tool_call>` became control tokens. The Qwen4 renderer now reports which spans of the

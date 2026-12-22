@@ -11,7 +11,7 @@ records stay) or the M4 Max 48 GiB (development machine). "Tested synthetically"
 |---|---|
 | [../README.md](../README.md) | The guide: install, FAQ, what runs, measured performance per Mac, correctness, limits, coding agents |
 | [FINDINGS.md](FINDINGS.md) | **Read first.** What we learned, with charts: where a token's time goes, speed by release vs llama.cpp, exact MTP speculation, 24 GiB cache options, long context, correctness, a better 2-bit file, coding agents |
-| [REDLITE_DEV87_MTP.md](REDLITE_DEV87_MTP.md) | Qwen4 MTP after a read of DwarfStar (unreleased): the draft scores a prefix of the output head, the same ids, +5 to 8 % |
+| [REDLITE_DEV87_MTP.md](REDLITE_DEV87_MTP.md) | Qwen4 MTP after a read of DwarfStar (unreleased): the draft scores a prefix of the output head, the same ids, +2.7 % |
 | [REDLITE_DEV87_SERVER.md](REDLITE_DEV87_SERVER.md) | What the native Qwen4 server took from a read of DwarfStar (unreleased): request text never parsed for control tokens, the non-thinking sampling preset, `context_length_exceeded` |
 | [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md) | Qwen4-35B-A3B as a local coding sub-agent (0.10.0): a quick start, then `redlite serve --qwen4`, `redlite delegate`, the Claude Code skill and every measurement |
 | [WHAT_DID_NOT_WORK.md](WHAT_DID_NOT_WORK.md) | Every reverted attempt, correctness trap and unreached target, with the measurement that decided it |
