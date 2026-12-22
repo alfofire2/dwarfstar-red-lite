@@ -823,7 +823,8 @@ typedef struct {
     id<MTLComputePipelineState> p_rowsb[7];   /* stage 4: the prefill's batched row kernels, in the order q4m_mm picks them */
     id<MTLComputePipelineState> p_dq[7];      /* the prefill's whole-matrix dequantizers rl_dq_*, same order (none for F32) */
     int par_router;                           /* prefill: the CPU router of a chunk's tokens on GCD threads (RL_QWEN4_PAR_ROUTER=0: one thread) */
-    int gemm;                                 /* prefill chunks of 32 tokens or more: dequantize + MPS GEMM (RL_QWEN4_GEMM=0: rl_rowsb_*) */
+    int gemm;                                 /* prefill chunks of gemm_min tokens or more: dequantize + MPS GEMM (RL_QWEN4_GEMM=0: rl_rowsb_*) */
+    uint32_t gemm_min;                        /* RL_QWEN4_GEMM_MIN, default 20 (32 until dev87; verify rows never take this path) */
     id<MTLBuffer> wdq;                        /* the float32 matrix of the GEMM (grown to the largest one) */
     NSMutableDictionary *mps_gemm;
     id<MTLComputePipelineState> p_attn_gqa, p_attn_split, p_attn_split_g, p_attn_merge;   /* the engine's decode attention (dev18, dev26, dev35) */
@@ -1406,6 +1407,8 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
             g->par_router = !pr || atoi(pr) != 0;
             const char *ge = getenv("RL_QWEN4_GEMM");
             g->gemm = !ge || atoi(ge) != 0;
+            const char *gm = getenv("RL_QWEN4_GEMM_MIN");
+            g->gemm_min = gm && atoi(gm) > 3 ? (uint32_t)atoi(gm) : 20u;   /* dev87: the row kernels cost about 5 ms a token, this path about 75 ms a chunk */
             g->mps_gemm = [NSMutableDictionary dictionary];
             const char *we = getenv("RL_QWEN4_ROWS_WIDE");
             g->rows_wide = (!we || atoi(we) != 0) && g->p_rows_wide.maxTotalThreadsPerThreadgroup >= 256u;
@@ -1901,7 +1904,7 @@ static void q4m_rows(Q4Metal *g, const mweight *w, id<MTLBuffer> x, NSUInteger x
 /* out[t][r] = W[r] . x[t] for t < ntok, one dispatch: the batched row kernels of the Qwen3-Next prefill (rl_rowsb_*,
  * enc_rowsb of redmetal_engine_prefill.m), which decode each weight block once for eight tokens. One token takes the
  * decode kernels above. */
-/* out (ntok x rows) = x (ntok x cols) W^T for a chunk of 32 tokens or more, as the Qwen3-Next prefill's enc_gemm does it:
+/* out (ntok x rows) = x (ntok x cols) W^T for a chunk of gemm_min tokens or more, as the Qwen3-Next prefill's enc_gemm does it:
  * the matrix dequantized to float32 (rl_dq_*; an F32 matrix as it is), then Apple's f32 GEMM. 0: not done (shape, memory) */
 /* the MTP verify: out rows of nv = 2 or 3 activation vectors (vector r at x + xoff + r * cols floats into out + ooff + r *
  * rows floats) in one dispatch, each row's sum in the order q4m_rows computes it for one vector (q4_rows_wide2 and the
@@ -1955,7 +1958,7 @@ static void q4m_rowsv(Q4Metal *g, const mweight *w, id<MTLBuffer> x, NSUInteger 
 }
 
 static int q4m_gemm(Q4Metal *g, const mweight *w, int k, id<MTLBuffer> x, NSUInteger xoff, id<MTLBuffer> out, NSUInteger ooff, uint32_t ntok) {
-    if (!g->gemm || ntok < 32u || w->cols % 8u || (k && !g->p_dq[k]) || (!k && w->off % 16u) || xoff % 16u || ooff % 16u) return 0;
+    if (!g->gemm || ntok < g->gemm_min || w->cols % 8u || (k && !g->p_dq[k]) || (!k && w->off % 16u) || xoff % 16u || ooff % 16u) return 0;
     const NSUInteger floats = (NSUInteger)w->rows * w->cols;
     if (k && g->wdq.length < floats * 4u) {
         g->wdq = [g->eng->dev newBufferWithLength:floats * 4u options:MTLResourceStorageModePrivate];

@@ -124,5 +124,101 @@
       "cold_7192_tokens_no_store": 8.298
     }
   },
-  "decision": "server default chunk 2048; 4096 stays behind --batch (2.8 % for 1103 MiB, no full 4096 chunk has a parity run)"
+  "decision": "server default chunk 2048; 4096 stays behind --batch (2.8 % for 1103 MiB, no full 4096 chunk has a parity run)",
+  "short_chunks_1912_token_prompt": {
+    "command": "[RL_QWEN4_GEMM_MIN=N] [RL_QWEN4_PROFILE=4] redlite-qwen4 generate MODEL --ple TABLE --prompt TEXT --chat --metal --batch B --cache-mib 18432 --threads 12 --max-tokens 2",
+    "profile4_gpu_ms_per_chunk_threshold_32": {
+      "16": {
+        "products": 73.1,
+        "routed_experts": 36.7,
+        "sum": 118.8
+      },
+      "32": {
+        "products": 77.7,
+        "routed_experts": 56.0,
+        "sum": 144.5
+      },
+      "64": {
+        "products": 81.8,
+        "routed_experts": 76.0,
+        "sum": 170.8
+      },
+      "128": {
+        "products": 111.5,
+        "routed_experts": 115.9,
+        "sum": 249.0
+      },
+      "256": {
+        "products": 135.5,
+        "routed_experts": 142.8,
+        "sum": 309.6
+      },
+      "512": {
+        "products": 255.1,
+        "routed_experts": 271.8,
+        "sum": 597.0
+      }
+    },
+    "profile4_products_ms_per_chunk": {
+      "row_kernels": {
+        "8": 28.2,
+        "12": 56.5,
+        "16": 73.0,
+        "20": 106.5,
+        "24": 125.3,
+        "28": 155.9
+      },
+      "dequant_mps": {
+        "8": 72.2,
+        "12": 72.0,
+        "16": 70.5,
+        "20": 76.4,
+        "24": 76.6,
+        "28": 77.6
+      }
+    },
+    "prompt_tok_s": {
+      "chunks_20": {
+        "row_kernels": [
+          118.51,
+          108.74,
+          121.37
+        ],
+        "dequant_mps": [
+          130.09,
+          144.28,
+          129.99
+        ],
+        "gain_percent_medians": 9.8
+      },
+      "chunks_24": {
+        "row_kernels": [
+          113.73,
+          126.42
+        ],
+        "dequant_mps": [
+          161.64,
+          148.29
+        ]
+      },
+      "chunks_16": {
+        "row_kernels": [
+          124.05,
+          125.11
+        ],
+        "dequant_mps": [
+          117.17,
+          114.19
+        ]
+      }
+    },
+    "parity_chunks_24_threshold_20": {
+      "tokens": 64,
+      "argmax_mismatches": 0,
+      "logit_abs": 6.723e-05,
+      "layer_rel": 8.88e-06,
+      "router_near_ties": 0
+    },
+    "decision": "RL_QWEN4_GEMM_MIN default 20; the decoding GEMM of the plan is not built (estimated 50 ms per 32 to 64-token turn)"
+  }
 }

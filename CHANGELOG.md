@@ -6,6 +6,11 @@ Checked with model-free tests (`make test`, the server core's selftest, the fake
 of the reference ids, and on the Apple M4 Max 48 GiB with ISTA IQ3_S: `qwen4_server_check.py --mtp` YES, and one
 Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
 
+- **Qwen4 chunks of 20 to 31 tokens on the dequant + MPS products** (dev87, `docs/REDLITE_DEV87_PROMPT.md`). The
+  threshold was 32; the row kernels below it cost about 5 ms a token against a fixed 75 ms (`RL_QWEN4_GEMM_MIN=32`
+  restores it). M4 Max, ISTA IQ3_S: chunks of 20 +9.8 % prompt speed, of 24 about +29 %; parity run
+  `qwen4.metal_prefill_24` added. A profile of 16 to 512-token chunks is recorded; the decoding GEMM it was made for
+  is not built.
 - **Qwen4 server reads the prompt in chunks of 2048 (+27 % on a long prompt)** (dev87, `docs/REDLITE_DEV87_PROMPT.md`).
   `redlite-qwen4-server --batch` defaults to 2048 (was 512). On the M4 Max, macOS 27.3.1, ISTA IQ3_S, a 9,744-token
   prompt: 817 tok/s at 512, 940 at 1024, 1035 at 2048 (4096: +2.8 % more for 1.1 GiB, not the default). A chunk that

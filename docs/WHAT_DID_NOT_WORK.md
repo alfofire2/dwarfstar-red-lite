@@ -506,6 +506,10 @@ them.
   compared prefill-to-13 plus a step against stepping one token at a time and failed at the first logit. The two
   paths sum in different orders. The test now compares the rewind against the same calls without the detour (prefill
   to the mark, a step, prefill of the rest), which is what the server does.
+- **Timing one short prefill chunk in a fresh process measures the start-up (dev87).** `redlite-qwen4 generate` on a
+  29-token prompt took 0.37, 0.77 and 1.32 s for the same chunk (wall 1.31 s in a profile whose GPU stages summed to
+  0.25 s). Short chunks are measured by reading a long prompt with `--batch` at that size
+  ([DEV87 prompt](REDLITE_DEV87_PROMPT.md)).
 - **The four-row DeltaNet kernel written to keep every row's order of sums is still not bit-identical (dev87).**
   `q4_dn_state_r4` keeps the values per lane, the order of each loop over them and the order of the `simd_sum`s of
   `q4_dn_state_sg`; under Metal's fast math the logits still differ (model-free: worst 1.176e-05 of the largest value

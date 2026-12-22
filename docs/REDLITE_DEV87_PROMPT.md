@@ -1,6 +1,6 @@
 # dev87: prompt reading and the DeltaNet recurrence
 
-Two changes to how the native Qwen4 runtime reads a prompt, each measured on the Apple M4 Max 48 GiB.
+Three changes to how the native Qwen4 runtime reads a prompt, each measured on the Apple M4 Max 48 GiB.
 
 ## Four DeltaNet state rows per SIMD group (`q4_dn_state_r4`)
 
@@ -149,6 +149,58 @@ Same machine and day:
   cold for 7,192 prompt tokens).
 - `scripts/dev/local_ci.sh`: PASS.
 
+## Short chunks: the float32 + MPS products from 20 tokens (was 32); no decoding GEMM yet
+
+### Where a short chunk's time goes
+
+The third item of the plan was a GEMM kernel that decodes the quantized dense weights while it multiplies, for chunks of
+32 to 256 tokens, to be built only if a profile showed the dense products to be a large, fixed part of such a chunk.
+The profile, in steady state: the 1,912-token prompt read in chunks of B (`--batch B`, `RL_QWEN4_PROFILE=4`, GPU time
+per chunk with a command buffer per stage; one run per size):
+
+| Chunk | Dense products, ms | Routed experts, ms | GPU sum, ms | Products' share |
+|---|---|---|---|---|
+| 16 (row kernels) | 73.1 | 36.7 | 118.8 | 62 % |
+| 32 | 77.7 | 56.0 | 144.5 | 54 % |
+| 64 | 81.8 | 76.0 | 170.8 | 48 % |
+| 128 | 111.5 | 115.9 | 249.0 | 45 % |
+| 256 | 135.5 | 142.8 | 309.6 | 44 % |
+| 512 | 255.1 | 271.8 | 597.0 | 43 % |
+
+From 32 tokens the products (float32 dequant, then an MPS GEMM) cost about 75 ms per chunk plus about 0.35 ms per
+token: the fixed part is the float32 round trip of the dense weights. So the plan's condition holds (the products are
+48 % of a 64-token chunk and almost all of that is fixed). The kernel is **not built** in this block: it would save an
+estimated 50 ms on a turn of 32 to 64 tokens, in sessions whose turns take seconds, for a new kernel with six weight
+decoders in a file Qwen3-Next shares. The numbers are here for when it is.
+
+### What changed
+
+Below 32 tokens a chunk ran on the batched row kernels, which cost about 5 ms per token, so a chunk of 20 to 31 tokens
+paid more than the fixed 75 ms of the path above it. The threshold is now 20 (`RL_QWEN4_GEMM_MIN=N`, 32 restores the
+old one; `RL_QWEN4_GEMM=0` still turns the path off). The MTP verify rows never take it.
+
+Dense products per chunk, ms (same prompt, `RL_QWEN4_PROFILE=4`, one run each):
+
+| Chunk | Row kernels | Dequant + MPS |
+|---|---|---|
+| 8 | 28.2 | 72.2 |
+| 12 | 56.5 | 72.0 |
+| 16 | 73.0 | 70.5 |
+| 20 | 106.5 | 76.4 |
+| 24 | 125.3 | 76.6 |
+| 28 | 155.9 | 77.6 |
+
+Prompt tok/s without the profile, alternated runs: chunks of 20, row kernels 118.51, 108.74, 121.37 (median 118.51),
+MPS 130.09, 144.28, 129.99 (median 130.09): **+9.8 %**. Chunks of 24: 113.73, 126.42 against 161.64, 148.29 (+29 % on
+the means of two runs each). Chunks of 16: 124.05, 125.11 against 117.17, 114.19: the row kernels win, so the threshold
+is not lower. Texts identical.
+
+Check: `qwen4.metal_prefill_24` (new in `qwen4_metal_check.sh`): 64 tokens in chunks of 24 against the CPU reference,
+0 argmax mismatches, worst logit abs 6.723e-05, worst layer rel 8.88e-06, no near-tie.
+
+A trap met on the way: timing a single short chunk in a fresh process measures the start-up, not the chunk (the same
+29 tokens took 0.37, 0.77 and 1.32 s). Short chunks are measured here by reading one long prompt in chunks of that size.
+
 ## Scope boundary
 
 - One machine (M4 Max 48 GiB, macOS 27.3.1), one model file (ISTA IQ3_S). No claim for other Macs or builds.
@@ -158,5 +210,7 @@ Same machine and day:
 - Chunk sizes were measured with `generate` on one prompt of 9,744 tokens from position 0, not through the server and
   not in an agent session; prompts shorter than a chunk gain nothing. Memory is one run per size at `generate`'s
   context, not at a 65,536 or 262,144 context, where the per-token scratch is larger.
+- The short-chunk tables are one run per cell with a command buffer per stage, which inflates the absolute times; the
+  tok/s figures are two or three runs. No agent session was timed.
 - A different chunk size gives different last bits (as before this change), so a prompt read by this server and by an
   older one can differ at a near-tie.

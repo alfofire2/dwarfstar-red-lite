@@ -2,7 +2,7 @@
 # dev86: the Qwen4 Metal decode and batched prefill (redmetal_qwen4.m) against the CPU reference, on a real model file.
 #   scripts/dev/qwen4_metal_check.sh MODEL [--long]   (REDLITE_QWEN4_PLE=FILE: the n-gram table, when part 2 is not on
 #                                                disk; REDLITE_QWEN4_CACHE_MIB=N: the expert cache, default 4096)
-# Four parity runs (token by token; prefill in chunks of 16, in chunks of 5, in one chunk of 512, each then decoding)
+# Five parity runs (token by token; prefill in chunks of 16, of 5, of 24, in one chunk of 512, each then decoding)
 # and one chat answer written twice, by the CPU reference and by Metal: the text must be the same. With a cache of
 # 17408 MiB or more, also the MTP verify against single steps (bit for bit, depth 1 and 2) and the chat answer with
 # --mtp and --mtp --mtp-depth 2 (with --long also the depth-2 verify over the 2545 ids, past the indexer's 2048).
@@ -43,6 +43,7 @@ parity() {   # name, ids, extra arguments
 parity metal_decode_24 "$DOC"
 parity metal_prefill_16 "$CHAT" --batch 16 --max-tokens 4
 parity metal_prefill_5 "$DOC" --batch 5 --max-tokens 4   # five chunks, the last one short: state and expert slabs across chunks
+parity metal_prefill_24 "$CHAT" --batch 24 --max-tokens 4   # dev87: chunks of 20 to 31 tokens on the dequant + MPS path
 parity metal_prefill_512 "$CHAT" --batch 512 --max-tokens 8
 if [[ "${2:-}" == "--long" ]]; then
   LONG="$(cat "$ROOT/tests/fixtures/qwen4_long_ids.txt")"
