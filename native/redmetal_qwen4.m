@@ -835,6 +835,8 @@ typedef struct {
     int attn_engine;                          /* decode over every position: the engine's kernels (RL_QWEN4_ATTN=0: the naive ones) */
     id<MTLComputePipelineState> p_attn_fa2;
     int attn_fa;                              /* prefill chunks over every position: the engine's tiled attn_fa_b2 (RL_QWEN4_ATTN_FA=0: the naive kernels) */
+    int attn_split;                           /* dev87: a chunk that crosses the indexer's top-k: its first tokens on attn_fa_b2, the rest over their
+                                               * cell rows (RL_QWEN4_ATTN_SPLIT=0: the whole chunk over cell rows) */
     id<MTLComputePipelineState> p_dn_state_sg, p_dn_state_r4;
     int state_sg;                             /* DeltaNet recurrence (RL_QWEN4_STATE_SG): 0 a thread per state row, 1 a SIMD group per row, 2 per 4 rows (default) */
     id<MTLComputePipelineState> p_rows_wide, p_sh_gu;
@@ -1392,6 +1394,8 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
             g->prefill_gather = (!pg || atoi(pg) != 0) && g->attn_gather && D == 256u && in->n_head % in->n_head_kv == 0u &&
                                 in->n_head / in->n_head_kv <= 8u && g->p_attn_gsplit_gb.maxTotalThreadsPerThreadgroup >= 256u &&
                                 g->p_attn_gmerge.maxTotalThreadsPerThreadgroup >= D;
+            const char *sp = getenv("RL_QWEN4_ATTN_SPLIT");
+            g->attn_split = (!sp || atoi(sp) != 0) && g->attn_fa && g->prefill_gather;
             g->attn_ml = q4m_buf(g, (size_t)in->n_head * nblocks * 2u * sizeof(float));
             g->attn_acc = q4m_buf(g, (size_t)in->n_head * nblocks * D * sizeof(float));
             if (!g->attn_ml || !g->attn_acc) { snprintf(error, cap, "attention partial allocation failed"); goto fail; }
@@ -2249,18 +2253,28 @@ static void q4m_attention(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *
         q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
         return;
     }
-    if (ntok > 1u && g->attn_fa && (p0 + ntok) / in->kpool <= in->idx_top_k / in->kpool) {
-        /* a chunk whose tokens all attend every position 0..own: the Qwen3-Next prefill's tiled attention (dev65's
+    /* the chunk's first nd tokens attend every position 0..own ((pos + 1) / kpool <= top-k blocks): the whole chunk, or
+     * (dev87) the part of a chunk that crosses that position before it, when the rest has the split-K path below */
+    const uint32_t gb_blk = 256u, gb_nbmax = (g->max_cells + gb_blk - 1u) / gb_blk;
+    const uint32_t gb_room = (uint32_t)(((size_t)in->context + 31u) / 32u / gb_nbmax);   /* tokens whose partials fit attn_ml / attn_acc */
+    const uint32_t dense_end = (in->idx_top_k / in->kpool + 1u) * in->kpool - 1u;
+    uint32_t nd = ntok > 1u && g->attn_fa && p0 < dense_end ? (ntok < dense_end - p0 ? ntok : dense_end - p0) : 0u;
+    if (nd < ntok && !(g->attn_split && gb_room >= 1u)) nd = 0u;
+    if (nd) {
+        /* tokens that all attend every position 0..own: the Qwen3-Next prefill's tiled attention (dev65's
          * attn_fa_b2, 16 tokens x a query head per threadgroup, key blocks of 32) on the same K/V and gate layout */
         [enc setComputePipelineState:g->p_attn_fa2];
         [enc setBuffer:g->query offset:0 atIndex:0]; [enc setBuffer:t->kcache offset:0 atIndex:1]; [enc setBuffer:t->vcache offset:0 atIndex:2];
         [enc setBuffer:g->agate offset:0 atIndex:3]; [enc setBuffer:g->gated offset:0 atIndex:4];
         [enc setBytes:&D length:4 atIndex:5]; [enc setBytes:&nq length:4 atIndex:6]; [enc setBytes:&nkv length:4 atIndex:7];
-        [enc setBytes:&p0 length:4 atIndex:8]; [enc setBytes:&ntok length:4 atIndex:9];
-        [enc dispatchThreadgroups:MTLSizeMake(nq, (ntok + 15u) / 16u, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        [enc setBytes:&p0 length:4 atIndex:8]; [enc setBytes:&nd length:4 atIndex:9];
+        [enc dispatchThreadgroups:MTLSizeMake(nq, (nd + 15u) / 16u, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
         g->n_disp++;
-        q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
-        return;
+        if (nd == ntok) {
+            q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
+            return;
+        }
+        g->stats.attn_split++;
     }
     /* past the indexer's top-k: split-K over the cell rows (q4_attn_gsplit[_g] for a decode step, q4_attn_gsplit_gb
      * for a prefill chunk); the naive kernels below (a thread per score, one per output value; 1.2 ms per layer for one
@@ -2271,11 +2285,9 @@ static void q4m_attention(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *
         q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
         return;
     }
-    const uint32_t gb_blk = 256u, gb_nbmax = (g->max_cells + gb_blk - 1u) / gb_blk;
-    const uint32_t gb_room = (uint32_t)(((size_t)in->context + 31u) / 32u / gb_nbmax);   /* tokens whose partials fit attn_ml / attn_acc */
     if (g->prefill_gather && gb_room >= 1u) {   /* split-K over each token's cell row, gb_room tokens per dispatch */
         const uint32_t blk = gb_blk, nbmax = gb_nbmax, mc = g->max_cells, T = gb_room;
-        for (uint32_t z0 = 0; z0 < ntok; z0 += T) {
+        for (uint32_t z0 = nd; z0 < ntok; z0 += T) {
             const uint32_t nz = ntok - z0 < T ? ntok - z0 : T;
             const NSUInteger qo = (NSUInteger)z0 * nq * D * 4u;
             [enc setComputePipelineState:g->p_attn_gsplit_gb];

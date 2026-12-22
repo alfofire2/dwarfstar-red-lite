@@ -6,6 +6,13 @@ Checked with model-free tests (`make test`, the server core's selftest, the fake
 of the reference ids, and on the Apple M4 Max 48 GiB with ISTA IQ3_S: `qwen4_server_check.py --mtp` YES, and one
 Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
 
+- **Qwen4 server reads the prompt in chunks of 2048 (+27 % on a long prompt)** (dev87, `docs/REDLITE_DEV87_PROMPT.md`).
+  `redlite-qwen4-server --batch` defaults to 2048 (was 512). On the M4 Max, macOS 27.3.1, ISTA IQ3_S, a 9,744-token
+  prompt: 817 tok/s at 512, 940 at 1024, 1035 at 2048 (4096: +2.8 % more for 1.1 GiB, not the default). A chunk that
+  crosses the indexer's top-k is split inside the attention (`RL_QWEN4_ATTN_SPLIT=0` to undo; +3.1 % on a single
+  crossing chunk). `--state-dir` checkpoints stay on a 512-token grid and the chunk cuts no longer depend on the store.
+  Parity against the CPU reference on 2,545 ids in chunks of 1000 and 2048 (now in `qwen4_metal_check.sh --long`), a
+  model-free prefill case with heads of 256, both server checks YES.
 - **Qwen4 prompt reading +5 %: four DeltaNet state rows per SIMD group** (dev87, `docs/REDLITE_DEV87_PROMPT.md`). New
   Metal kernel `q4_dn_state_r4`, now the default (`RL_QWEN4_STATE_SG=1` restores the previous one, `0` one thread per
   row). On the M4 Max, macOS 27.3.1, ISTA IQ3_S: prompt 818 to 865 tok/s (9,744 tokens) and 811 to 854 (1,912 tokens),

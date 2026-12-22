@@ -9,7 +9,8 @@
 # --long adds two runs on tests/fixtures/qwen4_long_ids.txt (2545 ids of docs/REDLITE_DEV20_BATCHED_PREFILL.md at
 # 9c84a5e, tokenized with --no-special): its first 600 ids then 8 decoded (decode attention over 600 positions), and all
 # of them then 6 decoded (the block choice drops blocks from position 2051 on). The CPU reference makes the second one
-# take about 20 minutes on the M4 Max.
+# take about 20 minutes on the M4 Max. dev87: the 2545 ids twice more, in chunks of 1000 (the third chunk crosses position
+# 2051 and is split) and of 2048 (the server's default), about 20 minutes each.
 # These are Red Lite's own Metal kernels on a real model. On the M4 Max under macOS 27.0.1 such runs have panicked the
 # GPU driver (IOGPUFamily): run it with no other GPU work and nothing unsaved.
 # Needs: bash scripts/build_qwen4.sh
@@ -47,6 +48,8 @@ if [[ "${2:-}" == "--long" ]]; then
   LONG="$(cat "$ROOT/tests/fixtures/qwen4_long_ids.txt")"
   parity metal_long_600 "$(cut -d, -f1-600 <<< "$LONG")" --batch 512 --max-tokens 8
   parity metal_long_2545 "$LONG" --batch 512 --max-tokens 6
+  parity metal_long_2545_b1000 "$LONG" --batch 1000 --max-tokens 6   # dev87: the third chunk crosses the indexer's top-k and is split
+  parity metal_long_2545_b2048 "$LONG" --batch 2048 --max-tokens 6    # dev87: the default chunk of the server
 fi
 
 gen() {   # name, extra arguments: the answer on stdout, the run's own numbers in the log

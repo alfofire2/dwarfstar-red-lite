@@ -1000,7 +1000,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="--native: routed-expert cache in MiB (default: the model's full-residency cache when RAM >= 40 GiB "
                         "and it fits, otherwise 4096; --qwen4 --native: 18432 from 40 GiB, otherwise 4096)")
     s.add_argument("--batch", type=int, default=None,
-                   help="--native: prompt tokens per batched prefill chunk (default: 2048; --qwen4 --native: 512)")
+                   help="--native: prompt tokens per batched prefill chunk (default: 2048)")
     s.add_argument("--no-mtp", action="store_true",
                    help="no MTP speculative decoding (--native, and --qwen4 with or without --native)")
     s.add_argument("--no-lookup", action="store_true",

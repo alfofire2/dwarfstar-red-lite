@@ -131,6 +131,7 @@ typedef struct {
     uint32_t verify3;                      /* 1: the three-row pass of depth 2 runs too (rl_qwen4_metal_verify with n = 3) */
     uint64_t verify3_passes;
     uint64_t dn_r4;                        /* dev87: dispatches of q4_dn_state_r4 (RL_QWEN4_STATE_SG=2) */
+    uint64_t attn_split;                   /* dev87: attention layers of a chunk that crossed the indexer's top-k, split in two */
     uint32_t gpu_select;                   /* 1: past the indexer's top-k the kept blocks are chosen on the GPU (stage 6) */
 } rl_qwen4_metal_stats;
 

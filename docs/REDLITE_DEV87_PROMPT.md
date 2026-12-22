@@ -1,6 +1,6 @@
 # dev87: prompt reading and the DeltaNet recurrence
 
-Later items of this block add their sections to this file.
+Two changes to how the native Qwen4 runtime reads a prompt, each measured on the Apple M4 Max 48 GiB.
 
 ## Four DeltaNet state rows per SIMD group (`q4_dn_state_r4`)
 
@@ -82,9 +82,81 @@ Verdict against the 2 % bar: prompt reading passes (+5.7 % and +5.3 %, with the 
 about half the time); decode does not (+0.2 %, +0.9 % with MTP; the earlier series' +3.1 % rests on a slow first
 A run). The kernel is the default for the prompt gain.
 
-### Scope boundary
+## Larger prefill chunks: the server's default is 2048, a crossing chunk is split
+
+### What changed
+
+- `redlite-qwen4-server` reads a prompt in chunks of 2048 tokens (was 512; `--batch N`, at most 4096 = 32768 / top-k).
+  `redlite-qwen4 generate` and `metal-parity` still take `--batch` explicitly.
+- A chunk that crosses the indexer's top-k (the token at position 2051 is the first that no longer attends every
+  position) is split inside the attention: its first tokens run on `attn_fa_b2`, the rest on the split-K kernels over
+  their cell rows. Before, the whole chunk went over cell rows. `RL_QWEN4_ATTN_SPLIT=0` restores that. A chunk that does
+  not cross is computed exactly as before.
+- The checkpoints of `--state-dir` stay on a 512-token grid, no longer on the chunk
+  ([DEV87 state](REDLITE_DEV87_STATE.md)): a system prompt shorter than 2048 tokens keeps its checkpoint. A chunk ends
+  at each checkpoint position whether or not the store is on, so a restored run and a cold run read the same chunks.
+
+### Speed
+
+Apple M4 Max 48 GiB, macOS 27.3.1, 2026-12-22, ISTA IQ3_S, cache 18432 MiB, 100 W charger, battery 78 to 80 %,
+`redlite-qwen4 generate ... --chat --metal --batch B --max-tokens 16` on the 9,744-token prompt of the table above; one
+discarded warm-up per series, sizes alternated, 45 s apart. Prompt tok/s:
+
+| Chunk | Series 1 (before the split was built) | Series 2 (with the split) | Median of the series |
+|---|---|---|---|
+| 512 | 815.55, 839.90, 817.18 | 721.18, 871.41 | 817.18 (series 1) |
+| 1024 | 938.15, 939.86, 941.07 | | 939.86 |
+| 2048 | 1020.86, 1036.11, 1035.38 | 1054.50, 1059.00, 1052.42 | 1035.38 / 1054.50 |
+| 4096 | | 1080.46, 1087.49, 1083.88 | 1083.88 |
+| 4096, `RL_QWEN4_ATTN_SPLIT=0` | | 1074.49, 1077.24, 1080.28 | 1077.24 |
+
+Series 2's two runs at 512 are 21 % apart, so the gain is taken inside series 1: 1024 over 512 **+15.0 %**, 2048 over
+512 **+26.7 %**. In series 2, 4096 over 2048 is +2.8 %. The texts written after the prompt were identical at 512, 2048
+and 4096.
+
+The split alone, where it weighs most: a prompt of 4,023 tokens read as one chunk (`--batch 4096`), which crosses
+position 2051. Split on 1087.45, 1064.86, 1082.47 (median 1082.47); off 1048.19, 1051.40, 1049.95 (median 1049.95):
+**+3.1 %**, same text. On the 9,744-token prompt at 4096 it is +0.6 % (one crossing chunk of three).
+
+Peak memory footprint of `generate` (`/usr/bin/time -l`, one run each, the 9,744-token prompt): 19,672 MiB at 512,
+20,499 MiB at 2048 (+827 MiB), 21,602 MiB at 4096 (+1,930 MiB).
+
+Why 2048 and not 4096: 4096 is 2.8 % faster on a prompt of 9,744 tokens (nothing on prompts under 2,048) and costs
+1,103 MiB more than 2048; no full chunk of 4096 has a parity run against the CPU reference (the long fixture has 2,545
+ids). It stays one flag away (`--batch 4096`).
+
+The record: [m4max-dev87-qwen4-prefill-chunk.json](../benchmarks/m4max-dev87-qwen4-prefill-chunk.json).
+
+### Checks
+
+Same machine and day:
+
+- `redlite-qwen4-metal-test` has a prefill case with heads of 256, the real files' size and the only one the tiled
+  attention and the split-K prefill kernels take: chunks of 1, 3, 8, 16 and 40 over a top-k of 8, 24 attention layers of
+  crossing chunks split, router ids and kept blocks equal to the decode's, streams and logits within 1e-3 of the decode
+  and of the CPU reference. The second run of the suite (`RL_QWEN4_STATE_SG=1 RL_QWEN4_ATTN_SPLIT=0`) covers the
+  unsplit path.
+- Real model, the 2,545 ids against the CPU reference (`qwen4_metal_check.sh --long` now runs both):
+
+| Chunks | Argmax mismatches | Worst logit abs | Worst layer rel | Router near-ties | Expert / block set mismatches |
+|---|---|---|---|---|---|
+| 512 (as above) | 0 | 1.221e-04 | 3.70e-04 | 6 | 0 / 0 |
+| 1000 (the third chunk crosses and is split) | 0 | 1.421e-04 | 3.70e-04 | 6 | 0 / 0 |
+| 2048 | 0 | 1.068e-04 | 3.70e-04 | 6 | 0 / 0 |
+
+- `qwen4_server_check.py MODEL --ple TABLE --mtp`: YES. `--state --mtp`: YES (checkpoints at 5,632 and 7,168 tokens;
+  the restored answer equals the cold one of a server without the store; first token after 2.06 s restored, 8.30 s
+  cold for 7,192 prompt tokens).
+- `scripts/dev/local_ci.sh`: PASS.
+
+## Scope boundary
 
 - One machine (M4 Max 48 GiB, macOS 27.3.1), one model file (ISTA IQ3_S). No claim for other Macs or builds.
-- Not bit-identical to the previous kernel; only the bounds and near-tie counts above are claimed.
+- The four-row kernel is not bit-identical to the previous one; only the bounds and near-tie counts above are claimed.
 - No decode gain is claimed.
 - Speed with the whole experts set resident (18432 MiB); not measured with a bounded expert cache.
+- Chunk sizes were measured with `generate` on one prompt of 9,744 tokens from position 0, not through the server and
+  not in an agent session; prompts shorter than a chunk gain nothing. Memory is one run per size at `generate`'s
+  context, not at a 65,536 or 262,144 context, where the per-token scratch is larger.
+- A different chunk size gives different last bits (as before this change), so a prompt read by this server and by an
+  older one can differ at a near-tie.

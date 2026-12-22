@@ -173,6 +173,14 @@ static int prefill_check(const char *path, const rl_qwen4_fixture *fx, uint32_t 
         PCHECK(!rl_qwen4_metal_prefill(m, tokens, T, NULL, NULL, err, sizeof(err)), "a prefill past the context must be refused");
         PCHECK(!rl_qwen4_metal_prefill(m, (const uint32_t[]){ 0u, VOCAB }, 2u, NULL, NULL, err, sizeof(err)), "a token outside the vocabulary must be refused");
     }
+    {   /* dev87: with heads of 256 the tiled attention and the split-K path run, and a chunk that crosses the top-k is split */
+        rl_qwen4_metal_stats sx;
+        const char *as = getenv("RL_QWEN4_ATTN_SPLIT");
+        rl_qwen4_metal_get_stats(m, &sx);
+        PCHECK(fx->head_dim != 256u || (sx.attn_split > 0u) == (!as || atoi(as) != 0), "head size 256: %llu attention layers of a crossing chunk were split",
+               (unsigned long long)sx.attn_split);
+        if (fx->head_dim == 256u) printf("redlite-qwen4 Metal prefill test, head size 256: %llu attention layers of a crossing chunk split in two\n", (unsigned long long)sx.attn_split);
+    }
     printf("redlite-qwen4 Metal prefill test (blocks of %u, expert cache %u MiB): OK (%d tokens in chunks of 1, 3, 8, 16 and %d, %u of them past the indexer's top-k,\n"
            "  then %d decode steps: router ids and kept blocks equal to the Metal decode's on every layer and token;\n"
            "  against the decode: streams %.2e, logits of each chunk's last token %.2e, the decode steps after it %.2e (streams %.2e);\n"
@@ -788,10 +796,12 @@ int main(int argc, char **argv) {
      * cache so small that a chunk's experts go through it in several groups */
     rl_qwen4_fixture kpool4 = fixture, wide = fixture;
     kpool4.kpool = 4u;
+    rl_qwen4_fixture head256 = kpool4;   /* dev87: the real files' head size, the only one attn_fa_b2 and q4_attn_gsplit_gb take */
+    head256.head_dim = 256u;
     wide.n_expert = 64u;
     rl_qwen4_fixture with_mtp = fixture;
     with_mtp.mtp = 1;
-    const int rc = prefill_check(path, &fixture, 64u) || prefill_check(path, &kpool4, 2u) || fresh_slab_check(path, &wide) ||
+    const int rc = prefill_check(path, &fixture, 64u) || prefill_check(path, &kpool4, 2u) || prefill_check(path, &head256, 64u) || fresh_slab_check(path, &wide) ||
                    mtp_check(path, &with_mtp, 64u) || mtp_check(path, &with_mtp, 2u);
     rl_qwen4_fixture with_verify = with_mtp;   /* positions 0..30 within the indexer's top-k, the rest past it */
     with_verify.idx_top_k = 32u;
