@@ -1,4 +1,5 @@
 """dev86: `redlite delegate` (redlite/worker.py) without a model, a server or pi: the pieces that read and report."""
+import http.server
 import io
 import json
 import os
@@ -6,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -270,7 +272,7 @@ class StartedServerTests(unittest.TestCase):
             (bin_dir / "pi").chmod(0o755)
             with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}), \
                     mock.patch.object(worker, "STATE_DIR", Path(d) / "state"), \
-                    mock.patch.object(worker, "server_ok", side_effect=lambda port, host="127.0.0.1": bool(started) and not exits), \
+                    mock.patch.object(worker, "server_ok", side_effect=lambda port, **kw: bool(started) and not exits), \
                     mock.patch.object(worker.subprocess, "Popen", side_effect=popen), \
                     mock.patch.object(worker.time, "sleep"), \
                     mock.patch("sys.stderr", new_callable=io.StringIO) as err:
@@ -326,6 +328,111 @@ class StartedServerTests(unittest.TestCase):
                 self.assertIn("No Qwen4 model 'no-such-build'", err.getvalue())
                 cli.main(["delegate", "--no-start", "--build", "no-such-build", "x"])   # nothing is started: not checked
                 self.assertIsNone(seen["build"])
+
+    def test_native_and_key_file_reach_the_started_server(self):
+        base = [sys.executable, "-m", "redlite.cli", "serve", "--qwen4"]
+        self.assertEqual(worker.server_command(8080, 65536, "/m/a.gguf", native=True, state_dir="/s", api_key_file="/k"),
+                         base + ["/m/a.gguf", "--port", "8080", "--context", "65536", "--native", "--state-dir", "/s",
+                                 "--api-key-file", "/k"])
+        with tempfile.TemporaryDirectory() as d:
+            keyfile = Path(d) / "key"
+            keyfile.write_text(FAKE_KEY + "\n")
+            r, started, err = self.delegate_with_fake_server(native=True, context=65536, api_key_file=str(keyfile))
+        self.assertTrue(r["ok"])
+        self.assertEqual(started[0][4:], ["--qwen4", "--port", "8099", "--context", "65536", "--native",
+                                          "--api-key-file", str(keyfile)])
+        self.assertNotIn(FAKE_KEY, " ".join(started[0]) + err + json.dumps(r))
+
+
+FAKE_KEY = "fake-key-for-tests-0123456789"
+
+
+class DelegateNativeAndKeyTests(unittest.TestCase):
+    def run_cli(self, argv, env=None):
+        from redlite import cli
+        seen = {}
+        with mock.patch.dict(os.environ, env or {}), \
+                mock.patch.object(worker, "delegate", side_effect=lambda task, cwd, **kw: seen.update(kw) or
+                                  {"ok": True, "error": "x"}), \
+                mock.patch("sys.stdout", new_callable=io.StringIO), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            try:
+                cli.main(["delegate", *argv, "x"])
+            except SystemExit:
+                pass
+        return seen, err.getvalue()
+
+    def test_context_native_state_dir_and_errors(self):
+        seen, _ = self.run_cli([])
+        self.assertEqual((seen["context"], seen["native"], seen["api_key_file"]), (131072, False, None))
+        seen, _ = self.run_cli(["--native"])
+        self.assertEqual((seen["context"], seen["native"]), (65536, True))
+        seen, _ = self.run_cli([], {"REDLITE_DELEGATE_NATIVE": "1"})
+        self.assertEqual((seen["context"], seen["native"]), (65536, True))
+        self.assertEqual(self.run_cli(["--native", "--context", "32768"])[0]["context"], 32768)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self.run_cli(["--native", "--state-dir", d])[0]["state_dir"], str(Path(d).resolve()))
+        for argv, word in ((["--native", "--idle-unload", "60"], "--idle-unload"),
+                           (["--state-dir", "/tmp"], "--state-dir"),
+                           (["--api-key-file", "/no/such/key"], "API key file not found")):
+            seen, err = self.run_cli(argv)
+            self.assertEqual(seen, {}, argv)
+            self.assertIn(word, err)
+
+    def test_probe_sends_the_key(self):
+        got = []
+
+        class Health(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                got.append(self.headers.get("Authorization"))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"status":"ok"}')
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Health)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            self.assertTrue(worker.server_ok(srv.server_port, key=FAKE_KEY))
+            self.assertTrue(worker.server_ok(srv.server_port))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(got, [f"Bearer {FAKE_KEY}", None])
+
+    def test_pi_gets_the_command_and_the_key_stays_out_of_report_and_log(self):
+        # a fake pi that keeps the models.json it was given and a 401 that echoes the key back
+        fake = f'''#!/usr/bin/env python3
+import json, os, shutil, sys
+shutil.copy(os.path.join(os.environ["PI_CODING_AGENT_DIR"], "models.json"), "models.json")
+print("key is {FAKE_KEY}", file=sys.stderr)
+print(json.dumps({{"type": "message_end", "message": {{"role": "assistant", "content": [], "stopReason": "error",
+                  "errorMessage": "401: invalid API key {FAKE_KEY}"}}}}), flush=True)
+'''
+        with tempfile.TemporaryDirectory() as d:
+            bin_dir, work, keyfile = Path(d) / "bin", Path(d) / "work", Path(d) / "my key"
+            bin_dir.mkdir(), work.mkdir()
+            (bin_dir / "pi").write_text(fake)
+            (bin_dir / "pi").chmod(0o755)
+            keyfile.write_text(FAKE_KEY + "\n")
+            with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}), \
+                    mock.patch.object(worker, "server_ok", return_value=True):
+                r = worker.delegate("task", work, timeout=60, log_dir=Path(d) / "logs", api_key_file=str(keyfile))
+                models = (work / "models.json").read_text()   # what pi was given
+                bare = worker.delegate("task", work, timeout=60, log_dir=Path(d) / "logs")
+                keyfile.write_text("two words " + FAKE_KEY + "\n")
+                bad = worker.delegate("task", work, api_key_file=str(keyfile))
+            logs = Path(r["logs"][0]).read_text()
+            self.assertEqual(r["exit"], 1)
+            self.assertIn("refused the key", r["error"])
+            self.assertNotIn(FAKE_KEY, json.dumps(r) + worker.format_report(r) + logs)
+            self.assertIn("--api-key-file FILE", bare["error"])
+            self.assertFalse(bad["ok"])
+            self.assertNotIn(FAKE_KEY, bad["error"])
+            self.assertEqual(json.loads(models)["providers"]["redlite"]["apiKey"], f"!head -n 1 '{keyfile}'")
+            self.assertNotIn(FAKE_KEY, models)
 
 
 if __name__ == "__main__":

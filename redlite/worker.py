@@ -113,9 +113,22 @@ def save_log(text: str, log_dir: str | Path | None = None) -> str:
     return str(path)
 
 
-def server_ok(port: int, host: str = "127.0.0.1") -> bool:
+def read_api_key(path: str) -> str:
+    """The first line of a server's key file, by the native server's rules (1 to 512 bytes of visible ASCII). The
+    ValueError / OSError names the file, never its content."""
+    with open(path, "rb") as f:
+        key = f.readline().strip(b" \t\r\n")
+    if not 0 < len(key) <= 512 or not all(0x21 <= c <= 0x7e for c in key):
+        raise ValueError(f"the first line of the API key file {path} must be 1 to 512 bytes of visible ASCII")
+    return key.decode()
+
+
+def server_ok(port: int, host: str = "127.0.0.1", key: str | None = None) -> bool:
+    request = urllib.request.Request(f"http://{host}:{port}/health")
+    if key:   # unredirected: the key does not follow a redirect to another address
+        request.add_unredirected_header("Authorization", f"Bearer {key}")
     try:
-        with urllib.request.urlopen(f"http://{host}:{port}/health", timeout=3) as r:
+        with urllib.request.urlopen(request, timeout=3) as r:
             return b'"ok"' in r.read()
     except OSError:
         return False
@@ -124,34 +137,45 @@ def server_ok(port: int, host: str = "127.0.0.1") -> bool:
 SERVER_WAIT = 600      # seconds `ensure_server` waits for a server it started to answer /health
 
 
-def server_command(port: int, context: int | None, build: str | None = None, idle_unload: int | None = None) -> list[str]:
+def server_command(port: int, context: int | None, build: str | None = None, idle_unload: int | None = None,
+                   native: bool = False, state_dir: str | None = None, api_key_file: str | None = None) -> list[str]:
     """The `redlite serve --qwen4` command line of a server `ensure_server` starts: the default build for this Mac
-    unless `build` names one (a path or a name `redlite serve --qwen4` takes), kept loaded unless `idle_unload`."""
+    unless `build` names one (a path or a name `redlite serve --qwen4` takes), kept loaded unless `idle_unload`;
+    llama.cpp unless `native` (redlite-qwen4-server, which alone takes `state_dir`)."""
     cmd = [sys.executable, "-m", "redlite.cli", "serve", "--qwen4"] + ([build] if build else []) + ["--port", str(port)]
     if context:
         cmd += ["--context", str(context)]
     if idle_unload:
         cmd += ["--idle-unload", str(idle_unload)]
+    if native:
+        cmd += ["--native"]
+    if state_dir:
+        cmd += ["--state-dir", state_dir]
+    if api_key_file:
+        cmd += ["--api-key-file", api_key_file]
     return cmd
 
 
 def ensure_server(port: int, context: int | None, wait: int = SERVER_WAIT, build: str | None = None,
-                  idle_unload: int | None = None) -> bool:
+                  idle_unload: int | None = None, native: bool = False, state_dir: str | None = None,
+                  api_key_file: str | None = None) -> bool:
     """Starts `redlite serve --qwen4` detached when nothing answers on the port; its log goes to the state folder.
     Returns False when the server has not answered after `wait` seconds or has exited (its log says why)."""
-    if server_ok(port):
+    key = read_api_key(api_key_file) if api_key_file else None
+    if server_ok(port, key=key):
         return True
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     log = STATE_DIR / f"qwen4-server-{port}.log"
     print(f"[redlite] no server on port {port}: starting one, waiting up to {wait} s for it to load (log: {log})",
           file=sys.stderr)
     with open(log, "ab") as out:   # the server keeps its own copy of the descriptor
-        proc = subprocess.Popen(server_command(port, context, build, idle_unload), stdout=out, stderr=out,
+        cmd = server_command(port, context, build, idle_unload, native, state_dir, api_key_file)
+        proc = subprocess.Popen(cmd, stdout=out, stderr=out,
                                 stdin=subprocess.DEVNULL, start_new_session=True,
                                 env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])})
     t0 = time.monotonic()
     while time.monotonic() - t0 < wait:
-        if server_ok(port):
+        if server_ok(port, key=key):
             return True
         if proc.poll() is not None:
             print(f"[redlite] the server exited with code {proc.returncode}; see {log}", file=sys.stderr)
@@ -344,29 +368,40 @@ def _brief(args) -> str:
     return ""
 
 
-def write_agent_dir(path: Path, port: int, context: int, host: str = "127.0.0.1") -> None:
-    from .cli import pi_provider_qwen4
+def write_agent_dir(path: Path, port: int, context: int, host: str = "127.0.0.1",
+                    api_key_file: str | None = None) -> None:
+    from .cli import pi_key_command, pi_provider_qwen4
     path.mkdir(parents=True, exist_ok=True)
-    (path / "models.json").write_text(json.dumps({"providers": {"redlite": pi_provider_qwen4(port, context, host)}}, indent=2))
+    provider = pi_provider_qwen4(port, context, host)
+    if api_key_file:
+        provider["apiKey"] = pi_key_command(api_key_file)
+    (path / "models.json").write_text(json.dumps({"providers": {"redlite": provider}}, indent=2))
 
 
 def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thinking: str | None = "high",
              timeout: float = 3600, session: str | None = None, start_server: bool = True, loop_guard: bool = True,
              context_files: bool = True, append_system: str | None = None, model_id: str = "qwen4-35b-a3b",
              progress=None, exclude_tools: str | None = None, tool_timeout: float = 600, retries: int = 0,
-             log_dir: str | Path | None = None, build: str | None = None, idle_unload: int | None = None) -> dict:
+             log_dir: str | Path | None = None, build: str | None = None, idle_unload: int | None = None,
+             native: bool = False, state_dir: str | None = None, api_key_file: str | None = None) -> dict:
     """One task for the local model. Returns the report dict (see `format_report`). A run stopped by the loop guard
     or by a hung tool call is started again up to `retries` times within the same `timeout`: at temperature 1.0 a
     loop is one sampled run's bad luck, and the files it changed stay. Every run's event stream is kept (`logs`).
-    `build` and `idle_unload` apply only to a server this call starts (`server_command`)."""
+    `build`, `idle_unload`, `native` and `state_dir` apply only to a server this call starts (`server_command`);
+    `api_key_file` also reaches the health probe and pi, which reads the file itself."""
     if not shutil.which("pi"):
         return {"ok": False, "error": "the pi coding agent is not installed (npm install -g @earendil-works/pi-coding-agent)"}
-    if not (server_ok(port) or (start_server and ensure_server(port, context, build=build, idle_unload=idle_unload))):
+    try:
+        key = read_api_key(api_key_file) if api_key_file else None
+    except (OSError, ValueError) as e:
+        return {"ok": False, "error": str(e)}
+    if not (server_ok(port, key=key) or (start_server and ensure_server(
+            port, context, build=build, idle_unload=idle_unload, native=native, state_dir=state_dir,
+            api_key_file=api_key_file))):
         started = f" (the one started here did not answer: see {STATE_DIR / f'qwen4-server-{port}.log'})" if start_server else ""
         return {"ok": False, "error": f"no Qwen4 server on port {port}{started}: start one with "
                                       f"`redlite serve --qwen4 --port {port}` (without Qwen4's llama.cpp, as in an "
-                                      f"installed copy: `redlite serve --qwen4 NAME --native --port {port}`, then "
-                                      f"delegate with --context 65536)"}
+                                      f"installed copy: `redlite delegate --native`, with --build NAME when needed)"}
     cwd = cwd.resolve()
     before_git, before = git_changes(cwd), snapshot(cwd)
     sess = None
@@ -379,9 +414,11 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
     while True:
         left = max(1.0, timeout - (time.monotonic() - t0))
         with tempfile.TemporaryDirectory() as agent_dir:
-            write_agent_dir(Path(agent_dir), port, context)
+            write_agent_dir(Path(agent_dir), port, context, api_key_file=api_key_file)
             cmd = pi_command(model_id, prompt, thinking, sess, append_system, context_files, exclude_tools)
             text, rc, reason, killed = run_pi(cmd, cwd, agent_dir, left, loop_guard, progress, tool_timeout)
+        if key and len(key) >= 8:   # a server or a command may echo it; shorter strings would mangle the events
+            text, reason = text.replace(key, "[API key]"), reason.replace(key, "[API key]")
         logs.append(save_log(text, log_dir))
         report = read_pi_events(text)
         tool_timeouts += killed
@@ -396,9 +433,10 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
         if progress:
             progress(f"{time.monotonic() - t0:6.0f} s  stopped ({reason}): starting again ({len(retried)} of {retries})")
     if rc == 0 and report["model_error"]:
+        hint = (" (the server refused the key: --api-key-file must name the file it was started with)" if key else
+                " (the server asks for an API key: pass its key file with --api-key-file FILE)")
         rc, reason = 1, "the model request failed: " + report["model_error"][:200] + (
-            " (the server asks for an API key and redlite delegate sends none: use a server started without "
-            "--api-key-file)" if report["model_error"].startswith("401") else "")
+            hint if report["model_error"].startswith("401") else "")
     report.pop("answer")
     report.update(total)
     report.update({

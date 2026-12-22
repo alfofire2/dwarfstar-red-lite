@@ -226,6 +226,11 @@ def pi_provider_qwen4(port: int, context: int, host: str = "127.0.0.1") -> dict:
     }
 
 
+def pi_key_command(path: str | Path) -> str:
+    """pi's apiKey for a key file: a command pi runs at request time (it trims the output)."""
+    return "!head -n 1 " + shlex.quote(str(path))
+
+
 def cmd_setup_pi(args) -> int:
     """Adds (or updates) the "redlite" provider in pi's models.json; other providers are kept."""
     qwen4 = getattr(args, "qwen4", False)
@@ -245,7 +250,7 @@ def cmd_setup_pi(args) -> int:
         key = Path(args.api_key_file).expanduser().resolve()
         if not key.is_file():
             _die(f"API key file not found: {key}")
-        entry["apiKey"] = "!head -n 1 " + shlex.quote(str(key))
+        entry["apiKey"] = pi_key_command(key)
         key_note = f" --api-key-file {shlex.quote(str(key))}"
     config.setdefault("providers", {})[name] = entry
     agent_dir.mkdir(parents=True, exist_ok=True)
@@ -723,9 +728,10 @@ def cmd_setup_claude_code(args) -> int:
 DELEGATE_EPILOG = """\
 When nothing answers /health on the port, it starts
   redlite serve --qwen4 [BUILD] --port P --context N [--idle-unload S]
-(llama.cpp, never --native) detached, logs to ~/.cache/redlite/qwen4-server-P.log
-and leaves it running after the task. It sends no API key: a server started
-with --api-key-file refuses its requests.
+(llama.cpp; with --native: redlite serve --qwen4 [BUILD] ... --native
+[--state-dir DIR]) detached, logs to ~/.cache/redlite/qwen4-server-P.log
+and leaves it running after the task. A server started with --api-key-file
+needs the same --api-key-file here.
 
 exit codes:
   0    DELEGATE DONE: the run ended normally (review the diff: the model's summary is a claim)
@@ -752,6 +758,18 @@ def cmd_delegate(args) -> int:
               tool_timeout=args.tool_timeout, retries=args.retries, idle_unload=args.idle_unload,
               build=str(qwen4_model_arg(args.build)) if args.build and not args.no_start else None)
     cwd = Path(args.cwd).expanduser()
+    if args.native and args.idle_unload:
+        _die("--idle-unload (or REDLITE_DELEGATE_IDLE_UNLOAD) is a llama-server option: it cannot be used with --native "
+             "(or REDLITE_DELEGATE_NATIVE=1), whose server keeps the model loaded")
+    if args.state_dir and not args.native:
+        _die("--state-dir is an option of the native Qwen4 server: redlite delegate --native --state-dir DIR")
+    if args.state_dir and not args.no_start:
+        kw["state_dir"] = str(Path(args.state_dir).expanduser().resolve())
+        if not Path(kw["state_dir"]).is_dir():
+            _die(f"--state-dir {args.state_dir}: not a directory")
+    if kw["context"] is None:
+        kw["context"] = QWEN4_NATIVE_CONTEXT if args.native else 131072
+    kw.update(native=args.native, api_key_file=_api_key_file(args))
     report = worker.delegate_reviewed(task, cwd, rounds=args.review, **kw) if args.review else worker.delegate(task, cwd, **kw)
     print(json.dumps(report, indent=2) if args.json else worker.format_report(report))
     return 0 if report.get("ok") else int(report.get("exit") or 1)
@@ -1054,9 +1072,18 @@ def build_parser() -> argparse.ArgumentParser:
                         "for a fix, up to N times (no stronger model needed; default 0)")
     s.add_argument("--port", type=int, default=int(os.environ.get("REDLITE_PORT", "8080")),
                    help="the server's port (default 8080, or REDLITE_PORT)")
-    s.add_argument("--context", type=int, default=131072,
-                   help="context of a server this command starts, and the window pi is told (default 131072; with a "
-                        "running server that has less, pass its value: 65536 for --qwen4 --native)")
+    s.add_argument("--context", type=int, default=None,
+                   help="context of a server this command starts, and the window pi is told (default 131072, 65536 with "
+                        "--native; with a running server that has less, pass its value)")
+    s.add_argument("--native", action="store_true", default=os.environ.get("REDLITE_DELEGATE_NATIVE") == "1",
+                   help="a server this command starts is Red Lite's own (redlite serve --qwen4 --native), not llama.cpp "
+                        "(default: REDLITE_DELEGATE_NATIVE=1)")
+    s.add_argument("--state-dir", metavar="DIR",
+                   help="with --native: the server this command starts keeps state checkpoints in DIR (redlite serve "
+                        "--state-dir)")
+    s.add_argument("--api-key-file", metavar="FILE",
+                   help="the server's key file (redlite serve --api-key-file): sent with the health probe, read by pi, "
+                        "and given to a server this command starts")
     s.add_argument("--build", default=os.environ.get("REDLITE_DELEGATE_BUILD") or None, metavar="NAME",
                    help="Qwen4 build of a server this command starts: a path or a name redlite serve --qwen4 takes "
                         "(default: REDLITE_DELEGATE_BUILD, else the default build for this Mac)")

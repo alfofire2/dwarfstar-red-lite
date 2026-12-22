@@ -44,10 +44,10 @@ TASK
   name such as `ista-iq3s`) and `--idle-unload SECONDS` (the model leaves memory after that long without a request
   and the next request loads it again) change that; `REDLITE_DELEGATE_BUILD` and `REDLITE_DELEGATE_IDLE_UNLOAD` set
   them once. They do nothing when a server is already running.
-- The server it starts is always the llama.cpp one. If its log says llama.cpp for Qwen4 was not found (an installed
-  copy has none), ask the user to start `redlite serve --qwen4 ista-iq3s --native` (or start it in the background if
-  they agree), then pass `--context 65536` to `redlite delegate`. A server started with `--api-key-file` cannot be
-  used: the command sends no key.
+- The server it starts is the llama.cpp one unless `--native` (or `REDLITE_DELEGATE_NATIVE=1`) is given: Red Lite's
+  own server, context 65536, no `--idle-unload`. If the log says llama.cpp for Qwen4 was not found (an installed copy
+  has none), run it again with `--native` (and `--build ista-iq3s` when that is the build on disk). For a server
+  started with `--api-key-file FILE`, pass the same `--api-key-file FILE`; never read or print the file.
 - `redlite delegate --help` lists every option and the exit codes: 0 done, 124 time limit, 125 loop, 126 hung tool
   call, 1 nothing could start.
 
