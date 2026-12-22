@@ -898,7 +898,7 @@ int rl_stop_scan(const char *buf, size_t len, char *const *stops, uint32_t stop_
     return 0;
 }
 
-int rl_chat_request_parse(const char *body, size_t len, rl_chat_request *out, char *error, size_t error_cap) {
+static void chat_request_init(rl_chat_request *out) {
     memset(out, 0, sizeof(*out));
     out->temperature = -1.0f;
     out->top_p = -1.0f;
@@ -907,6 +907,10 @@ int rl_chat_request_parse(const char *body, size_t len, rl_chat_request *out, ch
     out->presence_penalty = NAN;
     out->frequency_penalty = NAN;
     out->enable_thinking = -1;
+}
+
+int rl_chat_request_parse(const char *body, size_t len, rl_chat_request *out, char *error, size_t error_cap) {
+    chat_request_init(out);
     if (error && error_cap) error[0] = '\0';
     jp j = {body, body + len, 0, error, error_cap};
     int ok = jobject(&j, request_member, out);
@@ -920,6 +924,200 @@ int rl_chat_request_parse(const char *body, size_t len, rl_chat_request *out, ch
     if (ok && out->tools && (out->tool_choice_none || out->tools->count == 0)) { rl_json_free(out->tools); out->tools = NULL; }
     if (!ok) {
         if (error && error_cap && !error[0]) set_error(error, error_cap, "invalid request body");
+        rl_chat_request_free(out);
+    }
+    return ok;
+}
+
+/* ------------------------------------------------------------------ dev87: Anthropic Messages requests
+ * The body is parsed as one JSON tree and mapped onto the same rl_chat_request the OpenAI route fills: a system prompt,
+ * tool_use blocks as tool calls, tool_result blocks as tool messages, input_schema tools as OpenAI function
+ * tools (name, description, parameters). No image support, no count_tokens. */
+
+static char *sb_take(sb *b) {
+    char *d = b->oom ? NULL : b->data;
+    if (!b->oom) b->data = NULL;
+    sb_free(b);
+    return d;
+}
+
+static const char *jstr(const struct rl_json *v) { return v && v->type == 's' ? v->str : NULL; }
+
+/* text parts of one message or system prompt are joined by a newline unless the text so far ends in one */
+static void am_join(sb *b, const char *s) {
+    if (b->len && b->data[b->len - 1u] != '\n') sb_puts(b, "\n");
+    sb_puts(b, s);
+}
+
+/* Appends a message that takes ownership of content (NULL: empty). NULL when out of room. */
+static rl_chat_message *am_add(rl_chat_request *r, const char *role, char *content) {
+    if (!content) content = strdup("");
+    if (content && r->message_count < RL_SERVER_MAX_MESSAGES && r->message_count == r->message_cap) {
+        const uint32_t cap = r->message_cap ? 2u * r->message_cap : 16u;
+        rl_chat_message *g = (rl_chat_message *)realloc(r->messages, (size_t)cap * sizeof(*g));
+        if (g) { r->messages = g; r->message_cap = cap; }
+    }
+    rl_chat_message *m = content && r->message_count < r->message_cap ? &r->messages[r->message_count] : NULL;
+    if (!m) { free(content); return NULL; }
+    memset(m, 0, sizeof(*m));
+    m->role = strdup(role);
+    if (!m->role) { free(content); return NULL; }
+    m->content = content;
+    r->message_count++;
+    return m;
+}
+
+/* tool_result content: a string or text blocks */
+static int am_result_text(const struct rl_json *c, sb *out) {
+    if (jstr(c)) { sb_puts(out, c->str); return 1; }
+    for (uint32_t i = 0; c && c->type == 'a' && i < c->count; ++i) {
+        const char *t = jstr(jget(&c->items[i], "type")), *tx = jstr(jget(&c->items[i], "text"));
+        if (!t || strcmp(t, "text") != 0 || !tx) return 0;
+        am_join(out, tx);
+    }
+    return !c || c->type == 'a' || c->type == 'z';
+}
+
+static int am_message(rl_chat_request *r, const struct rl_json *m, char *e, size_t cap) {
+    const char *role = jstr(jget(m, "role"));
+    const struct rl_json *content = jget(m, "content");
+    /* Claude Code also sends {"role":"system"} messages in the middle of the conversation (text only) */
+    const int asst = role && strcmp(role, "assistant") == 0, sys = role && strcmp(role, "system") == 0;
+    sb text = {0}, think = {0};
+    rl_tool_call calls[RL_SERVER_MAX_TOOL_CALLS];
+    memset(calls, 0, sizeof(calls));
+    uint32_t nc = 0, results = 0;
+    const char *err = NULL;
+    if (m->type != 'o' || !role || (!asst && !sys && strcmp(role, "user") != 0)) err = "message role must be user, assistant or system";
+    else if (!content || (content->type != 's' && content->type != 'a')) err = "message content must be a string or an array of content blocks";
+    else if (content->type == 's') sb_puts(&text, content->str);
+    for (uint32_t i = 0; !err && content->type == 'a' && i < content->count; ++i) {
+        const struct rl_json *b = &content->items[i];
+        const char *t = jstr(jget(b, "type")), *tx = jstr(jget(b, "text"));
+        if (!t) err = "every content block needs a \"type\"";
+        else if (strcmp(t, "text") == 0) { if (!tx) err = "a text block needs \"text\""; else if (*tx) am_join(&text, tx); }
+        else if (strcmp(t, "redacted_thinking") == 0) continue;
+        else if (asst && strcmp(t, "thinking") == 0) { if ((tx = jstr(jget(b, "thinking")))) am_join(&think, tx); }
+        else if (asst && strcmp(t, "tool_use") == 0) {
+            const char *name = jstr(jget(b, "name"));
+            struct rl_json *in = (struct rl_json *)jget(b, "input");
+            if (nc >= RL_SERVER_MAX_TOOL_CALLS) { err = "too many tool calls in one message"; break; }
+            if (!name || !*name || (in && in->type != 'o')) { err = "a tool_use block needs a name and an object input"; break; }
+            rl_tool_call *c = &calls[nc++];
+            c->name = strdup(name);
+            c->id = jstr(jget(b, "id")) ? strdup(jstr(jget(b, "id"))) : NULL;
+            c->arguments = (struct rl_json *)calloc(1u, sizeof(*c->arguments));
+            if (!c->name || !c->arguments) { err = "out of memory"; break; }
+            if (in) { *c->arguments = *in; memset(in, 0, sizeof(*in)); } else c->arguments->type = 'o';   /* the tree is freed after the walk */
+        } else if (!asst && !sys && strcmp(t, "tool_result") == 0) {
+            const char *id = jstr(jget(b, "tool_use_id"));
+            sb tr = {0};
+            if (!id || !am_result_text(jget(b, "content"), &tr)) { sb_free(&tr); err = "a tool_result block needs a tool_use_id and text content"; break; }
+            rl_chat_message *tm = am_add(r, "tool", sb_take(&tr));
+            if (!tm || !(tm->tool_call_id = strdup(id))) { err = "too many messages"; break; }
+            results++;
+        } else if (strcmp(t, "image") == 0 || strcmp(t, "document") == 0) err = "images are not supported";
+        else err = "unsupported content block type";
+    }
+    if (!err && (text.oom || think.oom)) err = "out of memory";
+    if (!err && (asst || text.len || !results)) {   /* a user turn that only carries tool results has no message of its own */
+        rl_chat_message *am = am_add(r, asst ? "assistant" : sys ? "system" : "user", sb_take(&text));
+        if (!am) err = "too many messages";
+        else if (asst) {
+            memcpy(am->tool_calls, calls, sizeof(calls));
+            am->tool_call_count = nc;
+            nc = 0;
+            am->reasoning = think.len ? sb_take(&think) : NULL;
+        }
+    }
+    sb_free(&text); sb_free(&think);
+    for (uint32_t i = 0; i < RL_SERVER_MAX_TOOL_CALLS; ++i) if (i < nc || err) tool_call_clear(&calls[i]);
+    if (err) set_error(e, cap, "%s", err);
+    return !err;
+}
+
+static int am_number(const struct rl_json *v, const char *name, double lo, double hi, int integer, double *out, char *e, size_t cap) {
+    if (!v || v->type == 'z') return 1;
+    const double d = v->type == 'n' ? strtod(v->str, NULL) : NAN;
+    if (!(d >= lo && d <= hi) || (integer && d != floor(d))) {
+        set_error(e, cap, "\"%s\" must be %s between %g and %g", name, integer ? "an integer" : "a number", lo, hi);
+        return 0;
+    }
+    *out = d;
+    return 1;
+}
+
+int rl_messages_request_parse(const char *body, size_t len, rl_chat_request *out, char *error, size_t cap) {
+    chat_request_init(out);
+    out->anthropic = 1;
+    if (error && cap) error[0] = '\0';
+    jp j = {body, body + len, 0, error, cap};
+    struct rl_json *root = jvalue_new(&j);
+    int ok = root != NULL;
+    if (ok) { jws(&j); if (j.p != j.end) ok = jfail(&j, "trailing data after the JSON body"); }
+    if (ok && root->type != 'o') ok = jfail(&j, "the request body must be a JSON object");
+    const struct rl_json *v;
+    double d = NAN;
+    if (ok && (v = jget(root, "system")) && v->type != 'z') {   /* a string or text blocks; Claude Code's billing line is dropped */
+        sb sys = {0};
+        for (uint32_t i = 0; i < (v->type == 'a' ? v->count : 1u); ++i) {
+            const char *t = v->type == 'a' ? jstr(jget(&v->items[i], "text")) : jstr(v);
+            if (!t) { ok = jfail(&j, "\"system\" must be a string or an array of text blocks"); break; }
+            if (*t && strncmp(t, "x-anthropic-billing-header", 26) != 0) am_join(&sys, t);
+        }
+        if (ok && sys.len && !am_add(out, "system", sb_take(&sys))) ok = jfail(&j, "out of memory");
+        sb_free(&sys);
+    }
+    v = ok ? jget(root, "messages") : NULL;
+    if (ok && (!v || v->type != 'a' || !v->count)) ok = jfail(&j, "\"messages\" must contain at least one message");
+    for (uint32_t i = 0; ok && i < v->count; ++i) ok = am_message(out, &v->items[i], error, cap);
+    if (ok && strcmp(out->messages[out->message_count - 1u].role, "assistant") == 0)
+        ok = jfail(&j, "the last message must not be from the assistant (continuation is not supported)");
+    if (ok && (v = jget(root, "tools"))) {   /* server-side tools (no input_schema) are skipped */
+        sb tl = {0};
+        for (uint32_t i = 0; ok && v->type == 'a' && i < v->count; ++i) {
+            const struct rl_json *t = &v->items[i], *schema = jget(t, "input_schema");
+            const char *name = jstr(jget(t, "name")), *desc = jstr(jget(t, "description"));
+            if (!name || !*name) { ok = jfail(&j, "every tool needs a name"); break; }
+            if (!schema || schema->type != 'o') continue;
+            sb_puts(&tl, tl.len ? ",{\"type\":\"function\",\"function\":{\"name\":" : "[{\"type\":\"function\",\"function\":{\"name\":");
+            json_str(&tl, name, strlen(name));
+            if (desc) { sb_puts(&tl, ",\"description\":"); json_str(&tl, desc, strlen(desc)); }
+            sb_puts(&tl, ",\"parameters\":");
+            jdump(&tl, schema);
+            sb_puts(&tl, "}}");
+        }
+        if (ok && v->type != 'a' && v->type != 'z') ok = jfail(&j, "\"tools\" must be an array");
+        if (ok && tl.len) { sb_puts(&tl, "]"); out->tools = jparse_text(tl.data, tl.len); ok = out->tools != NULL || jfail(&j, "\"tools\" is too deeply nested"); }
+        sb_free(&tl);
+    }
+    if (ok && (v = jget(root, "tool_choice")) && jstr(jget(v, "type")) && strcmp(jstr(jget(v, "type")), "none") == 0) out->tool_choice_none = 1;
+    if (ok && (v = jget(root, "stream"))) out->stream = v->type == 't';
+    if (ok && (v = jget(root, "stop_sequences")) && v->type == 'a') {
+        for (uint32_t i = 0; ok && i < v->count; ++i) {
+            const char *s = jstr(&v->items[i]);
+            if (!s || !*s || strlen(s) > RL_SERVER_MAX_STOP_BYTES) ok = jfail(&j, "stop sequences must be 1 to 256 bytes long");
+            else if (out->stop_count >= RL_SERVER_MAX_STOP) ok = jfail(&j, "at most 4 stop sequences are supported");
+            else if (!(out->stop[out->stop_count] = strdup(s))) ok = jfail(&j, "out of memory");
+            else out->stop_count++;
+        }
+    }
+    if (ok && am_number(jget(root, "max_tokens"), "max_tokens", 1.0, 1048576.0, 1, &d, error, cap)) { if (!isnan(d)) out->max_tokens = (uint32_t)d; } else if (ok) ok = 0;
+    d = NAN;
+    if (ok && am_number(jget(root, "temperature"), "temperature", 0.0, 2.0, 0, &d, error, cap)) { if (!isnan(d)) out->temperature = (float)d; } else if (ok) ok = 0;
+    d = NAN;
+    if (ok && am_number(jget(root, "top_p"), "top_p", 1e-6, 1.0, 0, &d, error, cap)) { if (!isnan(d)) out->top_p = (float)d; } else if (ok) ok = 0;
+    d = NAN;
+    if (ok && am_number(jget(root, "top_k"), "top_k", 0.0, 1048576.0, 1, &d, error, cap)) { if (!isnan(d)) out->top_k = (int32_t)d; } else if (ok) ok = 0;
+    if (ok) {   /* thinking disabled = effort off; output_config.effort names the core's own levels, other values keep the default */
+        const char *ty = jstr(jget(jget(root, "thinking"), "type")), *ef = jstr(jget(jget(root, "output_config"), "effort"));
+        if (ty && strcmp(ty, "disabled") == 0) out->enable_thinking = 0;
+        else if (ef && (strcmp(ef, "low") == 0 || strcmp(ef, "high") == 0 || strcmp(ef, "xhigh") == 0)) snprintf(out->reasoning_effort, sizeof(out->reasoning_effort), "%s", ef);
+    }
+    rl_json_free(root);
+    if (ok && out->tools && (out->tool_choice_none || out->tools->count == 0)) { rl_json_free(out->tools); out->tools = NULL; }
+    if (!ok) {
+        if (error && cap && !error[0]) set_error(error, cap, "invalid request body");
         rl_chat_request_free(out);
     }
     return ok;
@@ -1318,6 +1516,23 @@ static void send_json_error(int fd, int status, const char *message) {
     sb_free(&b);
 }
 
+/* dev87: the same errors on the Anthropic route: {"type":"error","error":{"type":...,"message":...}} */
+static void send_anthropic_error(int fd, int status, const char *message) {
+    sb b = {0};
+    if (status == RL_SERVER_CONTEXT_EXCEEDED) status = 400;
+    const char *type = status == 401 ? "authentication_error" : status == 404 ? "not_found_error" : status == 503 ? "overloaded_error" :
+                       status >= 500 ? "api_error" : "invalid_request_error";
+    sb_printf(&b, "{\"type\":\"error\",\"error\":{\"type\":\"%s\",\"message\":", type);
+    json_str(&b, message, strlen(message));
+    sb_puts(&b, "}}");
+    if (!b.oom) send_response(fd, status, "application/json", b.data, b.len);
+    sb_free(&b);
+}
+
+static void send_api_error(int fd, int status, const char *message, int anthropic) {
+    if (anthropic) send_anthropic_error(fd, status, message); else send_json_error(fd, status, message);
+}
+
 typedef struct {
     char method[16];
     char path[256];
@@ -1379,7 +1594,7 @@ static int read_request(int fd, http_request *req, const char *api_key, char *ms
 
     /* headers */
     long long content_length = -1;
-    int chunked = 0, bad_length = 0, auth_headers = 0, auth_ok = 0;
+    int chunked = 0, bad_length = 0, auth_headers = 0, auth_ok = 0, xkey_headers = 0, xkey_ok = 0;
     for (char *h = line_end + 2; h < header_end;) {
         char *e = strstr(h, "\r\n");
         if (!e || e > header_end) break;
@@ -1400,11 +1615,19 @@ static int read_request(int fd, http_request *req, const char *api_key, char *ms
             } else if (api_key && name_len == 13 && strncasecmp(h, "Authorization", 13) == 0) {
                 auth_headers++;   /* two Authorization headers are refused, whatever they hold */
                 auth_ok = bearer_matches(v, e, api_key);
+            } else if (api_key && name_len == 9 && strncasecmp(h, "x-api-key", 9) == 0) {   /* dev87: Anthropic clients */
+                const char *ve = e;
+                while (ve > v && (ve[-1] == ' ' || ve[-1] == '\t')) ve--;
+                const size_t klen = strlen(api_key);
+                volatile unsigned char diff = (unsigned char)((size_t)(ve - v) != klen);
+                for (size_t i = 0; i < klen; ++i) diff |= (unsigned char)(api_key[i] ^ (i < (size_t)(ve - v) ? v[i] : 0));
+                xkey_headers++;
+                xkey_ok = diff == 0;
             }
         }
         h = e + 2;
     }
-    if (api_key && (auth_headers != 1 || !auth_ok) && !is_health(req)) {
+    if (api_key && !(auth_headers == 1 && auth_ok) && !(xkey_headers == 1 && xkey_ok) && !is_health(req)) {
         /* drop a body that came with the headers or follows them (bounded), so the client reads the 401, not a reset */
         if (!chunked && !bad_length && content_length > 0 && content_length <= (long long)RL_SERVER_MAX_BODY) {
             size_t left = (size_t)content_length - (len - header_len < (size_t)content_length ? len - header_len : (size_t)content_length);
@@ -1416,7 +1639,7 @@ static int read_request(int fd, http_request *req, const char *api_key, char *ms
             }
         }
         free(buf);
-        set_error(msg, msg_cap, auth_headers ? "invalid API key" : "missing API key: send Authorization: Bearer KEY");
+        set_error(msg, msg_cap, auth_headers || xkey_headers ? "invalid API key" : "missing API key: send Authorization: Bearer KEY or x-api-key: KEY");
         return 401;
     }
     if (bad_length) { free(buf); set_error(msg, msg_cap, "invalid Content-Length"); return 400; }
@@ -1470,6 +1693,11 @@ typedef struct {
     int reasoning_started;
     int skip_ws;
     sb reasoning;      /* non-streaming: the whole reasoning */
+    /* dev87 Anthropic stream: the open content block (0 none, 1 thinking, 2 text) and the next block index */
+    int anthropic;
+    int blk_kind;
+    uint32_t blk_index;
+    char stop_hit[RL_SERVER_MAX_STOP_BYTES + 1u];   /* the stop sequence that ended the completion */
 } sink_state;
 
 static const char RL_TOOL_OPEN[] = "<tool_call>";
@@ -1499,8 +1727,41 @@ static int sse_headers(sink_state *s) {
     if (!send_all(s->fd, head, sizeof(head) - 1u)) { s->client_gone = 1; return 0; }
     s->headers_sent = 1;
     sb b = {0};
-    chunk_prefix(s, &b);
-    sb_puts(&b, "{\"role\":\"assistant\",\"content\":\"\"},\"logprobs\":null,\"finish_reason\":null}]}\n\n");
+    if (s->anthropic) {   /* the prompt is not counted yet: input_tokens comes with message_delta */
+        sb_puts(&b, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":");
+        json_str(&b, s->id, strlen(s->id));
+        sb_puts(&b, ",\"type\":\"message\",\"role\":\"assistant\",\"model\":");
+        json_str(&b, s->model, strlen(s->model));
+        sb_puts(&b, ",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\n");
+    } else {
+        chunk_prefix(s, &b);
+        sb_puts(&b, "{\"role\":\"assistant\",\"content\":\"\"},\"logprobs\":null,\"finish_reason\":null}]}\n\n");
+    }
+    const int ok = sse_send(s, &b);
+    sb_free(&b);
+    return ok;
+}
+
+/* dev87: ends the open Anthropic content block, if any */
+static void a_close(sink_state *s, sb *b) {
+    if (!s->blk_kind) return;
+    sb_printf(b, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":%u}\n\n", s->blk_index++);
+    s->blk_kind = 0;
+}
+
+/* thinking (kind 1) and text (kind 2) deltas: a change of kind closes the open block and opens the next one */
+static int a_delta(sink_state *s, int kind, const char *bytes, size_t n) {
+    sb b = {0};
+    if (s->blk_kind != kind) {
+        a_close(s, &b);
+        sb_printf(&b, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":%u,\"content_block\":%s}\n\n",
+                  s->blk_index, kind == 1 ? "{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}" : "{\"type\":\"text\",\"text\":\"\"}");
+        s->blk_kind = kind;
+    }
+    sb_printf(&b, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":%u,\"delta\":{\"type\":\"%s\",\"%s\":",
+              s->blk_index, kind == 1 ? "thinking_delta" : "text_delta", kind == 1 ? "thinking" : "text");
+    json_str(&b, bytes, n);
+    sb_puts(&b, "}}\n\n");
     const int ok = sse_send(s, &b);
     sb_free(&b);
     return ok;
@@ -1509,6 +1770,7 @@ static int sse_headers(sink_state *s) {
 static int sse_delta(sink_state *s, const char *field, const char *bytes, size_t n) {
     if (!n) return 1;
     if (!sse_headers(s)) return 0;
+    if (s->anthropic) return a_delta(s, field[0] == 'r' ? 1 : 2, bytes, n);
     sb b = {0};
     chunk_prefix(s, &b);
     sb_printf(&b, "{\"%s\":", field);
@@ -1606,6 +1868,8 @@ static int sink_emit(void *user, const char *bytes, size_t len) {
         if (rl_stop_scan(s->pending.data, s->pending.len, s->stops, s->stop_count, &cut)) {
             /* the text before the stop sequence is complete UTF-8 (the stop sequence starts a character) */
             s->stop_matched = 1;
+            for (uint32_t i = 0; i < s->stop_count; ++i)
+                if (strncmp(s->pending.data + cut, s->stops[i], strlen(s->stops[i])) == 0) { snprintf(s->stop_hit, sizeof(s->stop_hit), "%s", s->stops[i]); break; }
             const int ok = sink_out(s, s->pending.data, cut);
             s->pending.len = 0;
             (void)ok;
@@ -1805,6 +2069,71 @@ static void put_tool_calls(sb *b, const out_call *calls, uint32_t count, const c
     sb_puts(b, "]");
 }
 
+/* dev87: a call's arguments as the JSON object tool_use.input must be (a string holding an object is unwrapped) */
+static void a_normalize_input(out_call *c) {
+    struct rl_json *v = jparse_text(c->arguments, strlen(c->arguments));
+    if (v && v->type == 's') { struct rl_json *in = jparse_text(v->str, strlen(v->str)); rl_json_free(v); v = in; }
+    sb b = {0};
+    if (v && v->type == 'o') jdump(&b, v); else sb_puts(&b, "{}");
+    rl_json_free(v);
+    free(c->arguments);
+    c->arguments = sb_take(&b);
+}
+
+static void a_tool_use(sb *b, const char *id, uint32_t i, const out_call *c) {
+    sb_printf(b, "{\"type\":\"tool_use\",\"id\":\"toolu_%s_%u\",\"name\":", id, i);
+    json_str(b, c->name, strlen(c->name));
+    sb_puts(b, ",\"input\":");
+}
+
+/* The end of an Anthropic stream: the tool calls whole (one start, one input_json_delta, one stop each), message_delta, message_stop. */
+static void a_stream_end(sink_state *s, const out_call *calls, uint32_t n, const char *stop_reason, const rl_server_result *r) {
+    if (!sse_headers(s)) return;
+    sb b = {0};
+    a_close(s, &b);
+    for (uint32_t i = 0; i < n; ++i) {
+        sb_printf(&b, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":%u,\"content_block\":", s->blk_index);
+        a_tool_use(&b, s->id + 4, i, &calls[i]);
+        sb_printf(&b, "{}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":%u,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":", s->blk_index);
+        json_str(&b, calls[i].arguments, strlen(calls[i].arguments));
+        sb_printf(&b, "}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":%u}\n\n", s->blk_index++);
+    }
+    sb_printf(&b, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"%s\",\"stop_sequence\":", stop_reason);
+    if (s->stop_hit[0]) json_str(&b, s->stop_hit, strlen(s->stop_hit)); else sb_puts(&b, "null");
+    sb_printf(&b, "},\"usage\":{\"input_tokens\":%u,\"output_tokens\":%u}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+              r->prompt_tokens, r->completion_tokens);
+    sse_send(s, &b);
+    sb_free(&b);
+}
+
+static void a_response(int fd, const sink_state *s, const char *model, const out_call *calls, uint32_t n, const char *stop_reason, const rl_server_result *r) {
+    sb b = {0};
+    sb_puts(&b, "{\"id\":");
+    json_str(&b, s->id, strlen(s->id));
+    sb_puts(&b, ",\"type\":\"message\",\"role\":\"assistant\",\"model\":");
+    json_str(&b, model, strlen(model));
+    sb_puts(&b, ",\"content\":[");
+    const char *sep = "";
+    if (s->reasoning.len) { sb_puts(&b, "{\"type\":\"thinking\",\"thinking\":"); json_str(&b, s->reasoning.data, s->reasoning.len); sb_puts(&b, ",\"signature\":\"\"}"); sep = ","; }
+    if (s->text.len) {
+        sb_puts(&b, sep); sb_puts(&b, "{\"type\":\"text\",\"text\":");
+        json_str(&b, s->text.data, s->text.len);
+        sb_puts(&b, "}");
+        sep = ",";
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        sb_puts(&b, sep); sep = ",";
+        a_tool_use(&b, s->id + 4, i, &calls[i]);
+        sb_puts(&b, calls[i].arguments);
+        sb_puts(&b, "}");
+    }
+    sb_printf(&b, "],\"stop_reason\":\"%s\",\"stop_sequence\":", stop_reason);
+    if (s->stop_hit[0]) json_str(&b, s->stop_hit, strlen(s->stop_hit)); else sb_puts(&b, "null");
+    sb_printf(&b, ",\"usage\":{\"input_tokens\":%u,\"output_tokens\":%u}}", r->prompt_tokens, r->completion_tokens);
+    if (b.oom) send_anthropic_error(fd, 500, "out of memory"); else send_response(fd, 200, "application/json", b.data, b.len);
+    sb_free(&b);
+}
+
 /* Runs one parsed chat request (worker thread); frees it. */
 static void run_chat(int fd, const rl_server_backend *backend, rl_chat_request *reqp,
                      volatile sig_atomic_t *stop, unsigned long request_no) {
@@ -1812,8 +2141,10 @@ static void run_chat(int fd, const rl_server_backend *backend, rl_chat_request *
     rl_chat_request req = *reqp;
     char id[64];
     const long created = (long)time(NULL);
-    snprintf(id, sizeof(id), "chatcmpl-redlite-%ld-%lu", created, request_no);
+    if (req.anthropic) snprintf(id, sizeof(id), "msg_%08lx%06lx", created, request_no);
+    else snprintf(id, sizeof(id), "chatcmpl-redlite-%ld-%lu", created, request_no);
     sink_state s = {0};
+    s.anthropic = req.anthropic;
     s.fd = fd;
     s.stream = req.stream;
     s.stop = stop;
@@ -1860,24 +2191,35 @@ static void run_chat(int fd, const rl_server_backend *backend, rl_chat_request *
             sink_out(&s, s.calls.data, s.calls.len);
         }
     }
+    if (s.anthropic) { for (uint32_t i = 0; i < call_count; ++i) a_normalize_input(&calls[i]); if (call_count) s.stop_hit[0] = '\0'; }
     rl_chat_request_free(&req);
     const char *finish = call_count ? "tool_calls" : result.finish_length && !s.stop_matched ? "length" : "stop";
+    const char *a_reason = call_count ? "tool_use" : s.stop_matched ? "stop_sequence" : result.finish_length ? "max_tokens" : "end_turn";
 
     if (!ok) {
         if (!error[0]) snprintf(error, sizeof(error), "generation failed");
         fprintf(stderr, "[redlite-server] request %lu failed: %s\n", request_no, error);
         if (s.stream && s.headers_sent) {
             sb b = {0};
-            sb_puts(&b, "data: {\"error\":{\"message\":");
-            json_str(&b, error, strlen(error));
-            sb_puts(&b, ",\"type\":\"server_error\",\"param\":null,\"code\":null}}\n\n");
+            if (s.anthropic) {
+                sb_puts(&b, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":");
+                json_str(&b, error, strlen(error));
+                sb_puts(&b, "}}\n\n");
+            } else {
+                sb_puts(&b, "data: {\"error\":{\"message\":");
+                json_str(&b, error, strlen(error));
+                sb_puts(&b, ",\"type\":\"server_error\",\"param\":null,\"code\":null}}\n\n");
+            }
             sse_send(&s, &b);
             sb_free(&b);
         } else if (!s.client_gone) {
-            send_json_error(fd, status == 400 || status == RL_SERVER_CONTEXT_EXCEEDED ? status : 500, error);
+            send_api_error(fd, status == 400 || status == RL_SERVER_CONTEXT_EXCEEDED ? status : 500, error, s.anthropic);
         }
     } else if (s.client_gone) {
         fprintf(stderr, "[redlite-server] request %lu: client disconnected after %u tokens\n", request_no, result.completion_tokens);
+    } else if (s.anthropic) {
+        if (s.stream) a_stream_end(&s, calls, call_count, a_reason, &result);
+        else a_response(fd, &s, backend->model_id, calls, call_count, a_reason, &result);
     } else if (s.stream) {
         if (call_count && sse_headers(&s)) {
             sb b = {0};
@@ -1977,7 +2319,7 @@ static void *chat_worker(void *user) {
         pthread_mutex_unlock(&q->mu);
 
         if (q->stop && *q->stop) {
-            send_json_error(job->fd, 503, "server is shutting down");
+            send_api_error(job->fd, 503, "server is shutting down", job->req.anthropic);
             rl_chat_request_free(&job->req);
         } else if (client_closed(job->fd)) {
             fprintf(stderr, "[redlite-server] request %lu: client closed the connection while queued\n", job->request_no);
@@ -1999,8 +2341,10 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
     char msg[256] = {0};
     http_request req;
     const int status = read_request(fd, &req, cfg->api_key, msg, sizeof(msg));
+    /* dev87: the Anthropic route answers in Anthropic's error shape (req.path is filled before the key is checked) */
+    const int anth = strcmp(req.path, "/v1/messages") == 0 || strcmp(req.path, "/v1/messages/count_tokens") == 0;
     if (status < 0) { close_client(fd); return; }
-    if (status > 0) { send_json_error(fd, status, msg); close_client(fd); return; }
+    if (status > 0) { send_api_error(fd, status, msg, anth); close_client(fd); return; }
 
     if (strcmp(req.path, "/health") == 0 || strcmp(req.path, "/v1/health") == 0) {
         if (strcmp(req.method, "GET") != 0) send_json_error(fd, 405, "use GET");
@@ -2015,13 +2359,15 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
             if (!b.oom) send_response(fd, 200, "application/json", b.data, b.len);
             sb_free(&b);
         }
-    } else if (strcmp(req.path, "/v1/chat/completions") == 0) {
-        if (strcmp(req.method, "POST") != 0) { send_json_error(fd, 405, "use POST"); free(req.body); close_client(fd); return; }
+    } else if (strcmp(req.path, "/v1/messages/count_tokens") == 0) {   /* the backend interface has no tokenizer */
+        send_anthropic_error(fd, 404, "count_tokens is not supported");
+    } else if (strcmp(req.path, "/v1/chat/completions") == 0 || strcmp(req.path, "/v1/messages") == 0) {
+        if (strcmp(req.method, "POST") != 0) { send_api_error(fd, 405, "use POST", anth); free(req.body); close_client(fd); return; }
         chat_job *job = (chat_job *)calloc(1u, sizeof(chat_job));
         char error[512] = {0};
-        if (!job) { send_json_error(fd, 500, "out of memory"); free(req.body); close_client(fd); return; }
-        if (!rl_chat_request_parse(req.body, req.body_len, &job->req, error, sizeof(error))) {
-            send_json_error(fd, 400, error);
+        if (!job) { send_api_error(fd, 500, "out of memory", anth); free(req.body); close_client(fd); return; }
+        if (!(anth ? rl_messages_request_parse : rl_chat_request_parse)(req.body, req.body_len, &job->req, error, sizeof(error))) {
+            send_api_error(fd, 400, error, anth);
             free(job); free(req.body); close_client(fd);
             return;
         }
@@ -2049,7 +2395,7 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
             pthread_mutex_unlock(&q->mu);
             char busy[128];
             snprintf(busy, sizeof(busy), "server busy: %u requests already waiting (--queue %u)", waiting, limit);
-            send_json_error(fd, 503, busy);
+            send_api_error(fd, 503, busy, anth);
             rl_chat_request_free(&job->req);
             free(job);
             close_client(fd);
@@ -2272,6 +2618,40 @@ int rl_server_selftest(char *error, size_t cap) {
         ok = ok && hit && in_data && at == strlen(text);
         free(text); free(plain); free(sp);
         if (!ok) { set_error(error, cap, "Qwen4 prompt spans do not cover the prompt or do not mark the tool result as data"); return 0; }
+    }
+
+    /* dev87: an Anthropic Messages body (billing line dropped, tool_use, tool_result + text, input_schema tool) renders as
+     * the equivalent OpenAI request does, in every format */
+    {
+        const char *am = "{\"system\":[{\"type\":\"text\",\"text\":\"x-anthropic-billing-header: cch=1\"},{\"type\":\"text\",\"text\":\"Be brief.\"}],"
+            "\"max_tokens\":50,\"stop_sequences\":[\"END\"],\"thinking\":{\"type\":\"disabled\"},\"tools\":[{\"name\":\"get_weather\","
+            "\"description\":\"Weather.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}},{\"name\":\"web_search\"}],"
+            "\"messages\":[{\"role\":\"user\",\"content\":\"Weather?\"},"
+            "{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"hm\",\"signature\":\"s\"},{\"type\":\"text\",\"text\":\"Checking\"},"
+            "{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"get_weather\",\"input\":{\"city\":\"Rome\"}}]},"
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Thanks\"},{\"type\":\"tool_result\",\"tool_use_id\":\"c1\",\"content\":[{\"type\":\"text\",\"text\":\"18 C\"}]}]}]}";
+        const char *oa = "{\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Weather?\"},"
+            "{\"role\":\"assistant\",\"content\":\"Checking\",\"reasoning_content\":\"hm\",\"tool_calls\":[{\"id\":\"c1\",\"function\":{\"name\":\"get_weather\","
+            "\"arguments\":\"{\\\"city\\\": \\\"Rome\\\"}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"18 C\"},"
+            "{\"role\":\"user\",\"content\":\"Thanks\"}],\"chat_template_kwargs\":{\"enable_thinking\":false},"
+            "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"description\":\"Weather.\",\"parameters\":"
+            "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}}}]}";
+        rl_chat_request a, o;
+        if (!rl_messages_request_parse(am, strlen(am), &a, e, sizeof(e))) { set_error(error, cap, "Anthropic body rejected: %s", e); return 0; }
+        if (!rl_chat_request_parse(oa, strlen(oa), &o, e, sizeof(e))) { rl_chat_request_free(&a); set_error(error, cap, "OpenAI twin rejected: %s", e); return 0; }
+        ok = a.anthropic && a.message_count == 5u && strcmp(a.messages[0].content, "Be brief.") == 0 && strcmp(a.messages[3].role, "tool") == 0 &&
+             a.messages[3].tool_call_id && strcmp(a.messages[3].tool_call_id, "c1") == 0 && a.tools && a.tools->count == 1u &&
+             a.max_tokens == 50u && a.stop_count == 1u && a.enable_thinking == 0;
+        for (int f = RL_TOOLS_JSON; ok && f <= RL_TOOLS_QWEN4; ++f) {
+            char *pa = rl_server_prompt(&a, f), *po = rl_server_prompt(&o, f);
+            ok = pa && po && strcmp(pa, po) == 0;
+            free(pa); free(po);
+        }
+        rl_chat_request_free(&a);
+        rl_chat_request_free(&o);
+        if (!ok) { set_error(error, cap, "Anthropic request differs from its OpenAI equivalent"); return 0; }
+        const char *bad = "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image\"}]}]}";
+        if (rl_messages_request_parse(bad, strlen(bad), &a, e, sizeof(e)) || !strstr(e, "images")) { set_error(error, cap, "image block accepted"); return 0; }
     }
 
     if (!expect_parse_error("", NULL, error, cap) ||

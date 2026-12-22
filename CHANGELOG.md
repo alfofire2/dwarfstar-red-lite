@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-Model-free tests only (`make test`, the server core's selftest, the fake-backend tests, a CPU tokenization of the
-reference ids); no real-model run of the server was done for these changes.
+Checked with model-free tests (`make test`, the server core's selftest, the fake-backend tests), a CPU tokenization
+of the reference ids, and on the Apple M4 Max 48 GiB with ISTA IQ3_S: `qwen4_server_check.py --mtp` YES, and one
+Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
 
 - **Qwen4 server: text from the request is never parsed for control tokens.** `redlite-qwen4-server` tokenized the
   rendered prompt with special-token parsing on, so a tool result, user message or tool argument that held
@@ -20,6 +21,14 @@ reference ids); no real-model run of the server was done for these changes.
   did not set, and presence penalty 1.5 when it set no temperature either (a request with `temperature: 0` stays
   greedy); the thinking values (1.0, 0.95, 20) apply otherwise. `--temperature`, `--top-p`, `--top-k` and
   `--presence-penalty` replace the matching preset value. Tested on the fake backend (`--qwen4-preset`).
+- **Anthropic Messages endpoint.** Both native servers answer `POST /v1/messages` (also with a query string such as
+  `?beta=true`) next to `/v1/chat/completions`, so an Anthropic SDK client or Claude Code can point
+  `ANTHROPIC_BASE_URL` at them. The body (system text blocks, `tool_use` / `tool_result`, `thinking`, `input_schema`
+  tools, `stop_sequences`) is mapped onto the same request the OpenAI route uses; the answer is a `message` or the
+  `message_start` ... `message_stop` event stream, with `thinking`, `text` and `tool_use` blocks. `x-api-key: KEY` is
+  accepted as well as `Authorization: Bearer KEY` on every route. No images, no `/v1/messages/count_tokens` (404).
+  Details in `docs/REDLITE_DEV87_SERVER.md` section 4. Fake-backend tests (12), and one Claude Code task on
+  the real model (M4 Max, ISTA IQ3_S): a bug fix with the Read and Edit tools in 6 turns.
 - **A prompt that does not fit the context answers `"code": "context_length_exceeded"`** (still HTTP 400) on both
   servers, which clients use to compact their history; other 400s keep a null code.
 

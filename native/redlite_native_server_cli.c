@@ -8,7 +8,7 @@
  *                  [--max-tokens N] [--temperature T] [--top-k K] [--top-p P] [--queue N]
  *                  [--no-reuse] [--cpu] [--api-key-file FILE]
  *
- * POST /v1/chat/completions (stream true/false), GET /v1/models, GET /health.
+ * POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false), GET /v1/models, GET /health.
  * Requests run one at a time in arrival order (FIFO queue in the server core; dev56 --parallel 2: two at a time,
  * each with its own engine slot, their decode steps paired into one pass). The engine
  * remembers the token ids its state holds (prompt + every generated token that was fed
@@ -402,7 +402,7 @@ static void usage(FILE *out) {
         "Usage: redlite-server MODEL [options]\n\n"
         "  --host H            bind address (default 127.0.0.1)\n"
         "  --port P            TCP port (default 8080; 0 = ephemeral)\n"
-        "  --api-key-file FILE every request but GET /health needs \"Authorization: Bearer KEY\", KEY the first line of\n"
+        "  --api-key-file FILE every request but GET /health needs \"Authorization: Bearer KEY\" or \"x-api-key: KEY\", KEY the first line of\n"
         "                      FILE (no key on the command line: the process list would show it)\n"
         "  --context N         KV cache positions per request (default 4096)\n"
         "  --cache-mib N|full  routed-expert cache in MiB (default 4096); full = every expert of the file (preloaded)\n"
@@ -433,7 +433,7 @@ static void usage(FILE *out) {
         "  --parallel N        dev56: 1 or 2 requests at the same time (2 needs --cache-mib full; their decode steps run\n"
         "                      as one pass over the weights, MTP only while one request is decoding; default 1)\n"
         "  --cpu               use the CPU oracle backend (slow; the only backend off macOS)\n\n"
-        "Endpoints: POST /v1/chat/completions (stream true/false), GET /v1/models, GET /health\n");
+        "Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false), GET /v1/models, GET /health\n");
 }
 
 static int parse_u32(const char *s, uint32_t *out) {

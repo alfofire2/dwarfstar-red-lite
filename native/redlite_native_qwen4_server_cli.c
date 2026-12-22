@@ -281,7 +281,7 @@ static void usage(FILE *out) {
         "  --ple FILE          the GGUF holding the n-gram table (default: the model file, or its part 2)\n"
         "  --host H            bind address (default 127.0.0.1)\n"
         "  --port P            TCP port (default 8080; 0 = ephemeral)\n"
-        "  --api-key-file FILE every request but GET /health needs \"Authorization: Bearer KEY\", KEY the first line of\n"
+        "  --api-key-file FILE every request but GET /health needs \"Authorization: Bearer KEY\" or \"x-api-key: KEY\", KEY the first line of\n"
         "                      FILE (no key on the command line: the process list would show it)\n"
         "  --context N         positions of state (default 32768); a request's prompt must fit, its answer stops at the end\n"
         "  --cache-mib N       routed-expert cache in MiB (default 18432: every expert of ISTA IQ3_S and the MTP block's)\n"
@@ -301,7 +301,7 @@ static void usage(FILE *out) {
         "  --queue N           chat requests that may wait behind the running one (default 16; more get 503)\n"
         "  --no-reuse          reset the state for every request\n"
         "  --threads N         CPU threads of the reference path (default: the library's)\n\n"
-        "Endpoints: POST /v1/chat/completions (stream true/false), GET /v1/models, GET /health\n");
+        "Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false), GET /v1/models, GET /health\n");
 }
 
 static int parse_u32(const char *s, uint32_t *out) {
