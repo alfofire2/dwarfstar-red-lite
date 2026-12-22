@@ -6,6 +6,13 @@ Checked with model-free tests (`make test`, the server core's selftest, the fake
 of the reference ids, and on the Apple M4 Max 48 GiB with ISTA IQ3_S: `qwen4_server_check.py --mtp` YES, and one
 Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
 
+- **Qwen4 prompt reading +5 %: four DeltaNet state rows per SIMD group** (dev87, `docs/REDLITE_DEV87_PROMPT.md`). New
+  Metal kernel `q4_dn_state_r4`, now the default (`RL_QWEN4_STATE_SG=1` restores the previous one, `0` one thread per
+  row). On the M4 Max, macOS 27.3.1, ISTA IQ3_S: prompt 818 to 865 tok/s (9,744 tokens) and 811 to 854 (1,912 tokens),
+  the chunk's DeltaNet kernels 60.6 to 32.7 ms; decode unchanged within the 2 % bar. **Not bit-identical** to the
+  previous kernel (model-free worst 1.2e-05 of the largest logit), so greedy text can differ from an older build's at a
+  near-tie; the texts measured were identical. MTP verify still equals single steps bit for bit.
+  `scripts/build_qwen4_metal.sh` runs its test with both kernels.
 - **Qwen4 server: session state on disk** (dev87, `docs/REDLITE_DEV87_STATE.md`). `redlite-qwen4-server --state-dir DIR
   [--state-max-mib N]` (`redlite serve --qwen4 --native --state-dir DIR`) stores checkpoints of the whole Metal state
   (DeltaNet states, PLE ring, K/V rows, indexer keys and pooled blocks, the MTP block's rows and `h_prev`) at the chunk

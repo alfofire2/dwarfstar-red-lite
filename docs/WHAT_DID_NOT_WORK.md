@@ -506,6 +506,12 @@ them.
   compared prefill-to-13 plus a step against stepping one token at a time and failed at the first logit. The two
   paths sum in different orders. The test now compares the rewind against the same calls without the detour (prefill
   to the mark, a step, prefill of the rest), which is what the server does.
+- **The four-row DeltaNet kernel written to keep every row's order of sums is still not bit-identical (dev87).**
+  `q4_dn_state_r4` keeps the values per lane, the order of each loop over them and the order of the `simd_sum`s of
+  `q4_dn_state_sg`; under Metal's fast math the logits still differ (model-free: worst 1.176e-05 of the largest value
+  at state size 64, max abs 6.723e-05; 6.553e-06 at 128, max abs 4.959e-05). Unrolling by macro, so that each row's
+  statements are textually those of the one-row kernel, did not help (1.886e-05, max abs 1.116e-04 at 64). Kept, as the
+  default, for its prompt speed, with a bound in place of `memcmp` ([DEV87 prompt](REDLITE_DEV87_PROMPT.md)).
 - **A function constant on a row kernel changes its arithmetic even when the code it guards is dead (dev86).** The first depth-2 build gave the two-row verify kernels (`q4v_*`) a third vector behind `[[function_constant]]`, specialized to false for two rows. The depth-1 verify then failed the model-free test: row 0 differed from a single step (logits 1.1e-05, residual 4.5e-06). The compiler shares the dequantization between the dots differently once a third helper call exists. The three-row products are separate `q4v3_*` kernels, and the two-row ones are unchanged. For Q5_K even a separate three-row kernel differed (row 0, logits 8.3e-06), with the third dot in the same loop or in a loop of its own. Its three-row products run the two-row kernel plus a step's kernel for the third row.
 - **llama.cpp's renderer goes through nlohmann JSON (dev86).** Rendering Qwen4 tool-call arguments with the Qwen3
   server's number printer gave different ids from llama.cpp for `1E5` (llama.cpp: `100000.0`), `1e20` (`1e+20`),

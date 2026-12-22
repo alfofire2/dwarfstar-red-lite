@@ -593,6 +593,90 @@ out:
     return rc;
 }
 
+/*
+ * dev87: q4_dn_state_r4 (RL_QWEN4_STATE_SG=2, the default) against q4_dn_state_sg (1). The same calls on a backend of
+ * each: STEPS decode steps, a prefill in chunks of 1, 7 and the rest, then verify passes of three and two rows with a
+ * take-back. The two are not bit-identical (Metal's fast math), so every logits row must agree within R4_TOL of its
+ * largest value; the dispatch counter must show that 2 ran the new kernel in every part and 1 never did. That a verify
+ * pass equals single steps bit for bit under the default kernel is verify_check's job.
+ */
+#define R4_TOL 2e-4
+typedef struct {
+    float log[STEPS][VOCAB], lay[STEPS][LAYERS * W], plog[3][VOCAB], play[STEPS][LAYERS * W], vlog[10][VOCAB], vres[10][W];
+} r4_run;
+
+static int r4_once(const char *path, const char *sw, r4_run *o) {
+    char err[512] = "";
+    rl_qwen4 *m = NULL;
+    rl_qwen4_metal_stats st;
+    uint32_t toks[STEPS];
+    uint64_t n0 = 0;
+    int rc = 1;
+    for (uint32_t i = 0; i < STEPS; ++i) toks[i] = test_token(i);
+    setenv("RL_QWEN4_STATE_SG", sw, 1);
+    CHECK(rl_qwen4_open(path, NULL, STEPS + 16u, 4, &m, err, sizeof(err)), "open: %s", err);
+    if (!rl_qwen4_metal_open(m, 64u, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: Metal open: %s\n", err); rl_qwen4_close(m); return 1; }
+#define RFAIL(...) do { fprintf(stderr, "qwen4 metal test failed: state rows (RL_QWEN4_STATE_SG=%s): ", sw); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); goto out; } while (0)
+#define RAN(part) do { rl_qwen4_metal_get_stats(m, &st); if ((st.dn_r4 > n0) != (sw[0] == '2')) RFAIL("%s: %llu dispatches of q4_dn_state_r4", part, (unsigned long long)(st.dn_r4 - n0)); n0 = st.dn_r4; } while (0)
+    rl_qwen4_metal_get_stats(m, &st);
+    if (!st.verify || !st.verify3) RFAIL("no verify pass on this backend");
+    for (uint32_t i = 0; i < STEPS; ++i) {
+        rl_qwen4_trace t;
+        memset(&t, 0, sizeof(t)); t.layers = o->lay[i];
+        if (!rl_qwen4_metal_step(m, toks[i], o->log[i], &t, err, sizeof(err))) RFAIL("step %u: %s", i, err);
+    }
+    RAN("decode");
+    rl_qwen4_metal_reset(m);
+    for (uint32_t c = 0, i0 = 0; c < 3u; ++c) {
+        const uint32_t n = c == 0u ? 1u : c == 1u ? 7u : STEPS - 8u;
+        rl_qwen4_trace tr[STEPS];
+        memset(tr, 0, sizeof(tr));
+        for (uint32_t i = 0; i < n; ++i) tr[i].layers = o->play[i0 + i];
+        if (!rl_qwen4_metal_prefill(m, toks + i0, n, o->plog[c], tr, err, sizeof(err))) RFAIL("prefill at %u: %s", i0, err);
+        i0 += n;
+    }
+    RAN("prefill");
+    rl_qwen4_metal_reset(m);
+    if (!rl_qwen4_metal_prefill(m, toks, 8u, NULL, NULL, err, sizeof(err))) RFAIL("prefill before the passes: %s", err);
+    for (uint32_t p = 0, i = 8u, row = 0; p < 4u; ++p) {   /* rows 3, 3 (last wrong), 2, 2 (last wrong) */
+        const uint32_t n = p < 2u ? 3u : 2u, bad = p & 1u;
+        uint32_t v[3];
+        for (uint32_t r = 0; r < n; ++r) v[r] = bad && r + 1u == n ? (toks[i + r] + 1u) % VOCAB : toks[i + r];
+        if (!rl_qwen4_metal_verify(m, v, n, o->vlog[row], o->vres[row], err, sizeof(err))) RFAIL("pass %u: %s", p, err);
+        if (bad && !rl_qwen4_metal_take_back(m, 1u, err, sizeof(err))) RFAIL("take-back %u: %s", p, err);
+        i += n - bad; row += n;
+    }
+    RAN("verify");
+#undef RAN
+#undef RFAIL
+    rc = 0;
+out:
+    rl_qwen4_metal_close(m);
+    rl_qwen4_close(m);
+    return rc;
+}
+
+static int r4_check(const char *path, const rl_qwen4_fixture *fx) {
+    static r4_run a, b;
+    CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
+    memset(&a, 0, sizeof(a)); memset(&b, 0, sizeof(b));
+    const int bad = r4_once(path, "1", &a) || r4_once(path, "2", &b);
+    unsetenv("RL_QWEN4_STATE_SG");
+    if (bad) return 1;
+    double rel = 0.0, abs_ = 0.0;
+#define WORST(x, y) do { const double r_ = rel_diff(x, y, VOCAB, &abs_); if (!(r_ <= rel)) rel = r_; } while (0)
+    for (uint32_t i = 0; i < STEPS; ++i) WORST(b.log[i], a.log[i]);
+    for (uint32_t i = 0; i < 3u; ++i) WORST(b.plog[i], a.plog[i]);
+    for (uint32_t i = 0; i < 10u; ++i) WORST(b.vlog[i], a.vlog[i]);
+#undef WORST
+    CHECK(rel <= R4_TOL, "q4_dn_state_r4 against q4_dn_state_sg (state size %u): logits differ by %.3e of the largest value (max abs %.3e), bound %.0e",
+          fx->d_state, rel, abs_, R4_TOL);
+    printf("redlite-qwen4 Metal DeltaNet four-row test (state size %u): OK (q4_dn_state_r4 ran under 2 and never under 1; %d decode steps, a prefill in\n"
+           "  chunks of 1, 7 and %d, verify passes of 3 and 2 rows with take-backs: logits against q4_dn_state_sg worst %.3e of the largest value,\n"
+           "  max abs %.3e, bound %.0e)\n", fx->d_state, STEPS, STEPS - 8, rel, abs_, R4_TOL);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     char path[256], err[512] = "";
     if (argc == 3 && strcmp(argv[1], "--write") == 0) {   /* keep the synthetic model, e.g. for `redlite-qwen4 metal-parity` */
@@ -718,6 +802,9 @@ int main(int argc, char **argv) {
                     mark_check(path, &fixture, 13u) || mark_check(path, &kpool4, 13u) ||
                     state_check(path, &fixture, 64u, 0, 21u) || state_check(path, &kpool4, 64u, 0, 21u) ||
                     state_check(path, &with_verify, 64u, 1, 21u) || state_check(path, &with_mtp, 64u, 1, 13u);
+    rl_qwen4_fixture r4_64 = with_verify, r4_128 = with_verify;   /* state rows of 64 (the other checks') and of 128 (the real files') */
+    r4_128.d_state = 128u;
+    const int rc3 = rc2 || r4_check(path, &r4_64) || r4_check(path, &r4_128);
     rl_qwen4_fixture_temp_remove(path);
-    return rc2;
+    return rc3;
 }
