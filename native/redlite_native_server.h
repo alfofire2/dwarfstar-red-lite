@@ -23,6 +23,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "redlite_native_tokenizer.h"   /* rl_text_span */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -86,11 +88,15 @@ typedef struct {
  * (client disconnected, shutdown requested or a stop sequence matched). */
 typedef int (*rl_server_emit_fn)(void *sink, const char *bytes, size_t len);
 
+#define RL_SERVER_CONTEXT_EXCEEDED 1400   /* a status_out value, answered as HTTP 400 */
+
 typedef struct {
     void *ctx;
     const char *model_id;
     /* Returns 1 on success (also when stopped by emit returning 0), 0 on failure with error set.
-     * status_out may be set to 400 for request-level errors (e.g. prompt exceeds context); default 500. */
+     * status_out may be set to 400 for request-level errors; default 500. A prompt that does not fit the context sets
+     * RL_SERVER_CONTEXT_EXCEEDED instead: the same 400, with the OpenAI error code "context_length_exceeded" (clients
+     * compact their history on it). */
     int (*generate)(void *ctx, const rl_chat_request *request, rl_server_emit_fn emit, void *sink,
                     rl_server_result *result, int *status_out, char *error, size_t error_cap);
     int tool_format;   /* dev59: RL_TOOLS_JSON or RL_TOOLS_XML (rl_server_tool_format of the GGUF chat template) */
@@ -106,6 +112,13 @@ typedef struct {
     float default_min_p;
     float default_presence_penalty;    /* dev63 (default 0) */
     float default_frequency_penalty;
+    /* dev87: a request to a RL_TOOLS_QWEN4 backend whose reasoning effort is off takes these instead of the defaults above
+     * for the fields it did not set (the presence penalty only when it set no temperature). Negative (NAN for the penalty)
+     * = none, the default above applies. */
+    float nothinking_temperature;
+    float nothinking_top_p;
+    int32_t nothinking_top_k;
+    float nothinking_presence_penalty;
     int read_timeout_s;         /* per-connection receive timeout (default 30) */
     uint32_t queue_max;         /* chat requests waiting behind the running ones before 503 (default 16) */
     uint32_t workers;           /* dev56: generations run at the same time (default 1; the backend must be re-entrant) */
@@ -137,6 +150,12 @@ void rl_chat_request_free(rl_chat_request *req);
  * messages both formats are plain ChatML: every message as <|im_start|>role\ncontent<|im_end|>\n, then
  * <|im_start|>assistant\n. Returns a malloc'd string or NULL on allocation failure. */
 char *rl_server_prompt(const rl_chat_request *req, int tool_format);
+/* dev87: the same text, plus the spans that cover it in order. For RL_TOOLS_QWEN4 the protocol text is control and every
+ * piece that comes from the request (message and reasoning text, tool results, the tools' JSON, a call's name and
+ * arguments, the effort sentence) is data, which rl_tokenizer_encode_spans encodes without special-token parsing, as
+ * Qwen4's template does not turn such text into control tokens. Other formats give one control span. spans may be
+ * NULL (then this is rl_server_prompt); free both the text and *spans. */
+char *rl_server_prompt_spans(const rl_chat_request *req, int tool_format, rl_text_span **spans, uint32_t *span_count);
 char *rl_server_chatml(const rl_chat_request *req);   /* rl_server_prompt(req, RL_TOOLS_JSON) */
 
 /* dev59: RL_TOOLS_XML when the GGUF chat template uses Qwen3-Coder's <function=...> calls, else RL_TOOLS_JSON.

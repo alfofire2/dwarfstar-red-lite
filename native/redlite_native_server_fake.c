@@ -78,7 +78,7 @@ static int fake_generate(void *ctx, const rl_chat_request *req, rl_server_emit_f
     pthread_mutex_unlock(&f->mu);
     if (strcmp(last, "__fail__") == 0) { snprintf(error, cap, "fake backend failure"); return 0; }
     if (strcmp(last, "__too_long__") == 0) {
-        *status = 400;
+        *status = RL_SERVER_CONTEXT_EXCEEDED;
         snprintf(error, cap, "prompt (%u tokens) + max_tokens (%u) exceed the context", result->prompt_tokens, req->max_tokens);
         return 0;
     }
@@ -142,8 +142,12 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (strcmp(argv[i], "--help") == 0) {
-            printf("Usage: redlite-server-fake [--host H] [--port P] [--token-delay-ms N] [--queue N] [--workers N] [--tool-format json|xml|qwen4] [--api-key-file FILE] [--selftest]\n");
+            printf("Usage: redlite-server-fake [--host H] [--port P] [--token-delay-ms N] [--queue N] [--workers N] [--tool-format json|xml|qwen4] [--qwen4-preset] [--api-key-file FILE] [--selftest]\n");
             return 0;
+        }
+        if (strcmp(argv[i], "--qwen4-preset") == 0) {   /* the Qwen4 server's non-thinking sampling, to test the core's hook */
+            cfg.nothinking_temperature = 0.7f; cfg.nothinking_top_p = 0.8f; cfg.nothinking_top_k = 20; cfg.nothinking_presence_penalty = 1.5f;
+            continue;
         }
         if (i + 1 >= argc) { fprintf(stderr, "missing value for %s\n", argv[i]); return 2; }
         if (strcmp(argv[i], "--host") == 0) cfg.host = argv[++i];

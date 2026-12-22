@@ -221,6 +221,9 @@ class NativeServerProtocolTests(unittest.TestCase):
         self.assert_error(resp, data, 404, "unknown")
         resp, data = self.server.request("POST", "/v1/chat/completions", user("__too_long__"))
         self.assert_error(resp, data, 400, "context")
+        self.assertEqual(json.loads(data)["error"]["code"], "context_length_exceeded")
+        resp, data = self.server.request("POST", "/v1/chat/completions", {"messages": []})
+        self.assertIsNone(json.loads(data)["error"]["code"])   # other 400s keep a null code
         resp, data = self.server.request("POST", "/v1/chat/completions", user("__fail__", stream=True))
         self.assert_error(resp, data, 500, "fake backend failure")
 

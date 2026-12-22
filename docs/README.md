@@ -11,6 +11,7 @@ records stay) or the M4 Max 48 GiB (development machine). "Tested synthetically"
 |---|---|
 | [../README.md](../README.md) | The guide: install, FAQ, what runs, measured performance per Mac, correctness, limits, coding agents |
 | [FINDINGS.md](FINDINGS.md) | **Read first.** What we learned, with charts: where a token's time goes, speed by release vs llama.cpp, exact MTP speculation, 24 GiB cache options, long context, correctness, a better 2-bit file, coding agents |
+| [REDLITE_DEV87_SERVER.md](REDLITE_DEV87_SERVER.md) | What the native Qwen4 server took from a read of DwarfStar (unreleased): request text never parsed for control tokens, the non-thinking sampling preset, `context_length_exceeded` |
 | [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md) | Qwen4-35B-A3B as a local coding sub-agent (0.10.0): a quick start, then `redlite serve --qwen4`, `redlite delegate`, the Claude Code skill and every measurement |
 | [WHAT_DID_NOT_WORK.md](WHAT_DID_NOT_WORK.md) | Every reverted attempt, correctness trap and unreached target, with the measurement that decided it |
 | [ROADMAP.md](ROADMAP.md) | What is released (through 0.10.1, Qwen4 included), what comes next, what cannot be done without a 24 GiB Mac, what is out of scope (2026-12-21) |
@@ -23,6 +24,7 @@ search (`scripts/dev/build_site.py`).
 
 | Milestone | Document |
 |---|---|
+| dev87 the native Qwen4 server after a read of DwarfStar: data spans of the prompt encoded without special tokens (checked against the ids of Qwen's own encoder), the model card's non-thinking sampling preset, the `context_length_exceeded` error code | [REDLITE_DEV87_SERVER.md](REDLITE_DEV87_SERVER.md) |
 | dev86 the local Qwen4 as a sub-agent: `redlite delegate` (pi behind it, loop guard, tool-call timeout, retries, self-review), the Claude Code skill, the ISTA-DASLab and Swift builds compared on the M4 Max (KL divergence, speed, GPU energy per token), reasoning-effort and speculation sweeps, the xhard suite (ten tasks with hidden tests: no build or effort ahead beyond run-to-run noise), the native server through pi | [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md) |
 | dev86 Qwen4-35B-A3B: baseline with llama.cpp on the M4 Max (262K context, thinking, MTP), `redlite serve --qwen4`, the native port (experimental): the CPU reference checked against llama.cpp, Metal decode and prefill checked against it, the exact MTP draft, past 2048 positions on the GPU, `redlite serve --qwen4 --native`; llama.cpp stays the default | [REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md) |
 | dev86 Qwen4 state and test plan: what is usable, implemented or checked and how, and every test still owed (quantization candidates, harder agent suite, long context, 24 GiB, the native port stage by stage) | [REDLITE_DEV86_QWEN4_TESTPLAN.md](REDLITE_DEV86_QWEN4_TESTPLAN.md) |

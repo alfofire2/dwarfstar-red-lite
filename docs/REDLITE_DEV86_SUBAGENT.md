@@ -169,6 +169,9 @@ defaults to 262144, llama.cpp's; pass `--context 65536` for the native server. T
 `pi --provider redlite-qwen4 --model qwen4-35b-a3b`. The provider maps pi's thinking levels to the four efforts the
 template knows and sends Qwen's sampling: temperature 1.0, top-p 0.95, top-k 20 with thinking; temperature 0.7,
 top-p 0.8, presence penalty 1.5 with thinking off.
+A client that sends no sampling gets the same from `redlite-qwen4-server` (the native server, not llama-server): the
+thinking values by default, and with the effort off temperature 0.7, top-p 0.8, top-k 20 and, when the request set no
+temperature, presence penalty 1.5; a field the request sets, or the option of the same name, wins.
 
 **Any OpenAI client.** Endpoint `http://HOST:PORT/v1`, model id `qwen4-35b-a3b`, `reasoning_effort` one of `off`,
 `low`, `high`, `xhigh` (llama-server answers 400 to `minimal`, `medium` and `max`). `GET /health` answers once the

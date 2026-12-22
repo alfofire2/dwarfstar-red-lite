@@ -147,8 +147,9 @@ static uint32_t *encode(const rl_tokenizer *tk, const char *text, size_t len, in
         if (!wrapped || !rl_tokenizer_qwen4_chat_prompt(text, wrapped, wcap)) { free(wrapped); snprintf(err, cap, "chat prompt allocation failed"); return NULL; }
         text = wrapped; len = strlen(wrapped);
     }
-    uint32_t *ids = (uint32_t *)malloc((len + 1u) * sizeof(uint32_t));   /* a token covers at least one byte */
-    const int32_t n = ids ? rl_tokenizer_encode(tk, text, len, special, ids, len + 1u, err, cap) : -1;
+    const size_t ids_cap = 2u * len + 1u;   /* a valid byte gives at most one id, an invalid one at most two */
+    uint32_t *ids = (uint32_t *)malloc(ids_cap * sizeof(uint32_t));
+    const int32_t n = ids ? rl_tokenizer_encode(tk, text, len, special, ids, ids_cap, err, cap) : -1;
     free(wrapped);
     if (n < 0) { free(ids); if (!ids) snprintf(err, cap, "out of memory"); return NULL; }
     *count = (uint32_t)n;
@@ -381,11 +382,18 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
 static uint32_t *encode_request(const rl_tokenizer *tk, const char *body, size_t len, uint32_t *count, char *err, size_t cap) {
     rl_chat_request req;
     if (!rl_chat_request_parse(body, len, &req, err, cap)) return NULL;
-    char *prompt = rl_server_qwen4_effort(&req, err, cap) ? rl_server_prompt(&req, RL_TOOLS_QWEN4) : NULL;
+    rl_text_span *spans = NULL;
+    uint32_t span_count = 0;
+    char *prompt = rl_server_qwen4_effort(&req, err, cap) ? rl_server_prompt_spans(&req, RL_TOOLS_QWEN4, &spans, &span_count) : NULL;
     rl_chat_request_free(&req);
     if (!prompt) { if (!err[0]) snprintf(err, cap, "out of memory"); return NULL; }
-    uint32_t *ids = encode(tk, prompt, strlen(prompt), 0, 1, count, err, cap);
-    free(prompt);
+    const size_t plen = strlen(prompt);
+    const size_t ids_cap = 2u * plen + 1u;   /* a valid byte gives at most one id, an invalid one at most two */
+    uint32_t *ids = (uint32_t *)malloc(ids_cap * sizeof(uint32_t));
+    const int32_t n = ids ? rl_tokenizer_encode_spans(tk, prompt, spans, span_count, ids, ids_cap, err, cap) : -1;
+    free(prompt); free(spans);
+    if (n < 0) { free(ids); if (!err[0]) snprintf(err, cap, "out of memory"); return NULL; }
+    *count = (uint32_t)n;
     return ids;
 }
 
