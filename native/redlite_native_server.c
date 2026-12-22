@@ -981,13 +981,14 @@ static int am_result_text(const struct rl_json *c, sb *out) {
 static int am_message(rl_chat_request *r, const struct rl_json *m, char *e, size_t cap) {
     const char *role = jstr(jget(m, "role"));
     const struct rl_json *content = jget(m, "content");
-    const int asst = role && strcmp(role, "assistant") == 0;
+    /* Claude Code also sends {"role":"system"} messages in the middle of the conversation (text only) */
+    const int asst = role && strcmp(role, "assistant") == 0, sys = role && strcmp(role, "system") == 0;
     sb text = {0}, think = {0};
     rl_tool_call calls[RL_SERVER_MAX_TOOL_CALLS];
     memset(calls, 0, sizeof(calls));
     uint32_t nc = 0, results = 0;
     const char *err = NULL;
-    if (m->type != 'o' || !role || (!asst && strcmp(role, "user") != 0)) err = "message role must be user or assistant";
+    if (m->type != 'o' || !role || (!asst && !sys && strcmp(role, "user") != 0)) err = "message role must be user, assistant or system";
     else if (!content || (content->type != 's' && content->type != 'a')) err = "message content must be a string or an array of content blocks";
     else if (content->type == 's') sb_puts(&text, content->str);
     for (uint32_t i = 0; !err && content->type == 'a' && i < content->count; ++i) {
@@ -1008,7 +1009,7 @@ static int am_message(rl_chat_request *r, const struct rl_json *m, char *e, size
             c->arguments = (struct rl_json *)calloc(1u, sizeof(*c->arguments));
             if (!c->name || !c->arguments) { err = "out of memory"; break; }
             if (in) { *c->arguments = *in; memset(in, 0, sizeof(*in)); } else c->arguments->type = 'o';   /* the tree is freed after the walk */
-        } else if (!asst && strcmp(t, "tool_result") == 0) {
+        } else if (!asst && !sys && strcmp(t, "tool_result") == 0) {
             const char *id = jstr(jget(b, "tool_use_id"));
             sb tr = {0};
             if (!id || !am_result_text(jget(b, "content"), &tr)) { sb_free(&tr); err = "a tool_result block needs a tool_use_id and text content"; break; }
@@ -1020,7 +1021,7 @@ static int am_message(rl_chat_request *r, const struct rl_json *m, char *e, size
     }
     if (!err && (text.oom || think.oom)) err = "out of memory";
     if (!err && (asst || text.len || !results)) {   /* a user turn that only carries tool results has no message of its own */
-        rl_chat_message *am = am_add(r, asst ? "assistant" : "user", sb_take(&text));
+        rl_chat_message *am = am_add(r, asst ? "assistant" : sys ? "system" : "user", sb_take(&text));
         if (!am) err = "too many messages";
         else if (asst) {
             memcpy(am->tool_calls, calls, sizeof(calls));

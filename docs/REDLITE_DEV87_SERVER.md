@@ -54,6 +54,7 @@ Mapped:
 
 - `system`: a string or text blocks, joined by a newline (none added after a text that ends in one); a block that starts
   with `x-anthropic-billing-header` is dropped (Claude Code changes it per request, which would break prefix reuse).
+- Message roles: `user`, `assistant`, and `system` (Claude Code 2.1 sends system messages among the turns; text only).
 - Message content: a string or blocks. `text` blocks are joined like the system text; `thinking` becomes the assistant
   message's reasoning (`signature` ignored, `redacted_thinking` ignored); `tool_use` becomes a tool call with its
   object input; each `tool_result` (string or text blocks) becomes a `tool` message placed before the text of the same
@@ -78,10 +79,18 @@ Not mapped: images and documents, `POST /v1/messages/count_tokens` (404: the bac
 `tool_choice` other than none, `is_error` of a tool result, prefill (a last assistant message is refused, as on the
 OpenAI route).
 
-For Claude Code, the environment would be (not tried): `ANTHROPIC_BASE_URL=http://127.0.0.1:PORT`;
-`ANTHROPIC_AUTH_TOKEN` the first line of the server's key file, or any string when it has none; `ANTHROPIC_MODEL` and
-`ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` set to the model id
-the server reports (`/v1/models`), since the server ignores the model field.
+For Claude Code, start `redlite serve --qwen4 ista-iq3s --native --port PORT [--api-key-file FILE]` and set:
+`ANTHROPIC_BASE_URL=http://127.0.0.1:PORT`; `ANTHROPIC_AUTH_TOKEN` to the first line of the server's key file, or any
+string when it has none (and leave `ANTHROPIC_API_KEY` unset); `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`,
+`ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL` to the model id the
+server reports (`qwen4-35b-a3b`; the server ignores the model field); `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+
+Tried once, on the Apple M4 Max 48 GiB (2026-12-22, Claude Code 2.1.330 with an empty configuration directory, ISTA
+IQ3_S, `--mtp`, context 65536, a key file): `claude -p` with the Read, Edit, Glob and Grep tools allowed was asked to
+fix a failing test in a two-file Python project. It read the file, edited it and answered in 6 turns and 55 s; the test
+passed afterwards. Claude Code's own system prompt and tool definitions are about 13,000 tokens: the first request
+read them once and every later turn reused them (12,957 to 13,471 cached tokens, 15 to 90 new ones). One task is a
+proof that the route works, not a measure of how well the model does as Claude Code's main model.
 
 ## Validation
 
@@ -89,9 +98,11 @@ the server reports (`/v1/models`), since the server ignores the model field.
   span; an Anthropic body renders the prompt of its OpenAI equivalent), the fake-backend tests (preset, error code, the
   Anthropic endpoint: 11 tests), `make test` (204 tests).
 - With a model file, CPU only: the three reference chats match on ISTA IQ3_S (Apple M4 Max 48 GiB, 2026-12-22).
-- Not done: no real-model run of the server (`scripts/dev/qwen4_server_check.py`, `qwen4_chat_check.py`) with these
-  changes. The Anthropic endpoint was tested against the fake backend only: not tried with Claude Code, an Anthropic SDK
-  or a real model.
+- Real model, Apple M4 Max 48 GiB, 2026-12-22, ISTA IQ3_S: `scripts/dev/qwen4_server_check.py MODEL --ple TABLE --mtp`
+  answers YES with the new tokenization (stream, tool round trip, SIGINT, reuse and rewind equal to cold); the
+  Anthropic route answered a plain request and a streamed tool call through curl, and one Claude Code task (above).
+- Not done: `scripts/dev/qwen4_chat_check.py` (it compares with llama.cpp's joint encoding and needs to be taught the
+  difference first); no Anthropic SDK client; Claude Code only on the one task above, without Bash or sub-agents.
 
 ## Scope boundary
 
@@ -99,4 +110,5 @@ the server reports (`/v1/models`), since the server ignores the model field.
   results follows ds4's renderer, which its authors checked against Qwen's encoder, and was not checked here.
 - The Qwen3 servers keep parsing special tokens in the whole prompt.
 - llama.cpp behind `redlite serve --qwen4` (without `--native`) is not changed by this.
-- The Anthropic endpoint is in the native servers only, and was not exercised with Claude Code or a real model.
+- The Anthropic endpoint is in the native servers only (not llama-server behind `redlite serve --qwen4`). No images,
+  no `count_tokens`; one connection is served at a time, so Claude Code's parallel sub-agents queue.

@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-Model-free tests only (`make test`, the server core's selftest, the fake-backend tests, a CPU tokenization of the
-reference ids); no real-model run of the server was done for these changes.
+Checked with model-free tests (`make test`, the server core's selftest, the fake-backend tests), a CPU tokenization
+of the reference ids, and on the Apple M4 Max 48 GiB with ISTA IQ3_S: `qwen4_server_check.py --mtp` YES, and one
+Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
 
 - **Qwen4 server: text from the request is never parsed for control tokens.** `redlite-qwen4-server` tokenized the
   rendered prompt with special-token parsing on, so a tool result, user message or tool argument that held
@@ -26,8 +27,8 @@ reference ids); no real-model run of the server was done for these changes.
   tools, `stop_sequences`) is mapped onto the same request the OpenAI route uses; the answer is a `message` or the
   `message_start` ... `message_stop` event stream, with `thinking`, `text` and `tool_use` blocks. `x-api-key: KEY` is
   accepted as well as `Authorization: Bearer KEY` on every route. No images, no `/v1/messages/count_tokens` (404).
-  Details in `docs/REDLITE_DEV87_SERVER.md` section 4. Tested on the fake backend only (11 tests); not tried with
-  Claude Code or a real model.
+  Details in `docs/REDLITE_DEV87_SERVER.md` section 4. Fake-backend tests (12), and one Claude Code task on
+  the real model (M4 Max, ISTA IQ3_S): a bug fix with the Read and Edit tools in 6 turns.
 - **A prompt that does not fit the context answers `"code": "context_length_exceeded"`** (still HTTP 400) on both
   servers, which clients use to compact their history; other 400s keep a null code.
 

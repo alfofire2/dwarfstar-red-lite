@@ -1,7 +1,7 @@
 """dev87: the Anthropic Messages endpoint (POST /v1/messages) of the native server core, against the fake backend.
 
 Request mapping onto the OpenAI request, the non-streaming and streaming answers, tool_use / tool_result, thinking, the
-x-api-key header and the Anthropic error body. Not tried with Claude Code or a real model.
+x-api-key header and the Anthropic error body. The real-model run with Claude Code is in docs/REDLITE_DEV87_SERVER.md.
 """
 from __future__ import annotations
 
@@ -131,6 +131,20 @@ class AnthropicMessagesTests(unittest.TestCase):
                {"role": "tool", "tool_call_id": "toolu_1", "content": "18 C"}, {"role": "user", "content": "__prompt__"}]
         resp, data = self.srv.request("POST", "/v1/chat/completions", {"model": "m", "max_tokens": 1000000, "tools": [WEATHER_OAI], "messages": oai})
         self.assertEqual(got, json.loads(data)["choices"][0]["message"]["content"])
+
+    def test_system_message_inside_the_conversation(self):
+        """Claude Code 2.1 sends {"role": "system"} messages among the turns; a tool_result there is refused."""
+        anth = [{"role": "user", "content": "Hi"}, {"role": "system", "content": [{"type": "text", "text": "Reminder."}]},
+                {"role": "user", "content": "__prompt__"}]
+        resp, data = self.srv.request("POST", "/v1/messages", {"model": "m", "max_tokens": 1000000, "messages": anth})
+        self.assertEqual(resp.status, 200, data)
+        got = json.loads(data)["content"][0]["text"]
+        oai = [{"role": "user", "content": "Hi"}, {"role": "system", "content": "Reminder."}, {"role": "user", "content": "__prompt__"}]
+        resp, data = self.srv.request("POST", "/v1/chat/completions", {"model": "m", "max_tokens": 1000000, "messages": oai})
+        self.assertEqual(got, json.loads(data)["choices"][0]["message"]["content"])
+        bad = [{"role": "system", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "x"}]}, {"role": "user", "content": "Hi"}]
+        resp, data = self.srv.request("POST", "/v1/messages", {"model": "m", "max_tokens": 10, "messages": bad})
+        self.assertEqual(resp.status, 400, data)
 
     def test_x_api_key_and_error_body(self):
         key = {"x-api-key": "sk-test-key"}
