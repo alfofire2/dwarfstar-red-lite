@@ -49,6 +49,53 @@ against two plain runs). `qwen4_metal_check.sh` (cache 18432): every line OK, in
 Model-free: `redlite-qwen4-metal-test` checks a draft over half the synthetic vocabulary (its logits are the full head's,
 the rest `-inf`, one-shot).
 
+## Tried and removed: the second draft gated on acceptance history
+
+At depth 2 the second draft was attempted whenever the block's own probability of the first draft was `--mtp-pmin` or more
+(0.9). A rejected second draft costs a second block step and a third trunk row, which is why depth 2 gained little on code
+and lost on prose in dev86. antirez/ds4 gates it on history instead. The rule was reimplemented, measured, found to add
+nothing over `--mtp-pmin` alone, and taken out again (`docs/WHAT_DID_NOT_WORK.md`). The policy that was tried, in
+`redlite-qwen4 generate` and the server:
+
+- closed at the start of every answer (the server resets it per request);
+- opens when the last 8 passes all kept their first draft;
+- closes when fewer than 6 of the last 8 did;
+- closes after 2 passes in a row with the first draft kept and the second rejected, and clears the window: 8 fresh kept
+  first drafts to open again (upstream makes this exit permanent for the answer; here it is not);
+- the second draft is attempted when the gate is open AND the `--mtp-pmin` test passes, so `--mtp-pmin 0` is history alone.
+
+In the measurement `RL_QWEN4_MTP_HIST=0` switched the gate off (pmin alone, which is what the tree has again). The
+default depth stays 1.
+
+### Measured
+
+Apple M4 Max 48 GiB, macOS 27.0.1, 2026-12-22, ISTA IQ3_S, `--chat --metal --batch 512 --cache-mib 18432 --threads 12
+--max-tokens 400`, the two prompts of `scripts/dev/qwen4_bench.py`, V1 to V4 alternated in three rounds, 40 s apart.
+Record: `benchmarks/m4max-dev87-qwen4-mtp-depth2-gate.json`. **Machine state: mixed.** Plain decode, code prompt, 120 tokens,
+twice before the runs: 67.4 and 31.6 tok/s (a fast and a slow state 40 s apart); the variants ran at about 45 tok/s at
+depth 1, so mostly the slow state. Only ratios are claimed.
+
+| Prompt | Variant | Median tok/s (min to max) | vs V1 | Tokens per pass | Three-row passes | Second drafts tried / kept | Gate open |
+|---|---|---|---|---|---|---|---|
+| code | V1 depth 1 | 45.53 (41.88 to 46.47) | | 1.887 | | | |
+| code | V2 pmin alone | 47.74 (47.28 to 49.97) | +4.9 % | 2.375 | 92 of 168 | 92 / 90 | always |
+| code | V3 history and pmin | 47.52 (47.35 to 49.57) | +4.4 % | 2.306 | 82 of 173 | 82 / 80 | 128 of 173 |
+| code | V4 history alone | 47.13 (45.92 to 47.27) | +3.5 % | 2.367 | 106 of 169 | 106 / 85 | 106 of 169 |
+| prose | V1 depth 1 | 42.45 (39.27 to 43.21) | | 1.709 | | | |
+| prose | V2 pmin alone | 42.51 (41.36 to 44.75) | +0.1 % | 1.860 | 42 of 215 | 42 / 34 | always |
+| prose | V3 history and pmin | 42.56 (41.60 to 43.82) | +0.3 % | 1.747 | 11 of 229 | 11 / 10 | 64 of 229 |
+| prose | V4 history alone | 41.21 (31.07 to 41.64) | -2.9 % | 1.778 | 48 of 225 | 48 / 18 | 48 of 225 |
+
+All 12 generated texts of each prompt are byte-identical across variants and rounds.
+
+Reading: the result is negative. On code the best variant is V2 (pmin alone), V3 and V4 are within the run-to-run spread
+(1 to 3 tok/s) of it, so the history gate adds nothing there. On prose V1, V2 and V3 are the same within the spread
+(about 4 tok/s over three runs); V4 is lowest, its median -2.9 % with one slow outlier (31.07, a slow-state run) in the
+three. So a depth-2 variant is at least as fast as depth 1 on prose, but pmin 0.9 alone already was (V2): in this
+build the second draft no longer loses on prose, and the history gate only trims three-row passes (4.8 % of passes in V3
+against 19.5 % in V2) without a measurable gain. The draft-head prefix made the block step cheaper (1.6 ms), which
+is probably why the wasted second step no longer costs much. One model, two prompts, one machine in a mixed GPU state.
+
 ## Scope boundary
 
 One model file (ISTA IQ3_S), two prompts, 400 tokens, short contexts, one machine. The fallback path was never taken in
@@ -56,3 +103,9 @@ these runs (English and code stay under id 98304), so its cost and effect are no
 was not tried. `--mtp-pmin` reads the block's probability of its draft: with a prefix head the softmax runs over fewer
 rows, so that probability is an overestimate; the gate is unchanged. While the prefix is used a draft can never be a
 high-id token, so such a token is always a rejected draft (the trunk still produces it).
+
+The history gate was measured on the same two prompts, 400 tokens, three rounds, in a mixed GPU state (plain decode 67.4
+and 31.6 tok/s before the runs); no gain over `--mtp-pmin` alone was found, so the gate was removed and depth 1 stays the default. What the same
+runs suggest, and what is left to check in the fast GPU state: with the cheaper draft, depth 2 with `--mtp-pmin` alone
+was +4.9 % on code and level on prose, so it is a candidate default. Not tried: other prompts (chat, long code), window or thresholds other than 8, 6 and 2, a run in the
+fast GPU state.

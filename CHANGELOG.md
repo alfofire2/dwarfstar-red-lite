@@ -6,6 +6,13 @@ Checked with model-free tests (`make test`, the server core's selftest, the fake
 of the reference ids, and on the Apple M4 Max 48 GiB with ISTA IQ3_S: `qwen4_server_check.py --mtp` YES, and one
 Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
 
+- **Tried and removed: Qwen4 MTP depth 2 gated on acceptance history** (dev87, `docs/REDLITE_DEV87_MTP.md`,
+  `docs/WHAT_DID_NOT_WORK.md`). The second draft only after 8 kept first drafts in a row, off below 6 of 8 or after two
+  rejected second drafts, as antirez/ds4 does (rule reimplemented). On the M4 Max, ISTA IQ3_S, three alternated rounds
+  in a mixed GPU state, it added nothing over `--mtp-pmin` alone: code +4.4 % over depth 1 with the gate against +4.9 %
+  with pmin alone, prose +0.3 % against +0.1 %. With the cheaper draft of this release, depth 2 with pmin alone no
+  longer loses on prose; the default stays depth 1 until that is measured again in the machine's normal state.
+  Record: `benchmarks/m4max-dev87-qwen4-mtp-depth2-gate.json`.
 - **Qwen4 MTP: the draft scores a prefix of the output head** (dev87, `docs/REDLITE_DEV87_MTP.md`). The block's draft read all
   248,320 rows of the head; while the last 32 ids (the fed token included) stay under id 98304 (at most one miss;
   `<|im_start|>`, `<|im_end|>`, `<think>`, `</think>` never count) it now reads the first 98304 rows, as antirez/ds4 does
