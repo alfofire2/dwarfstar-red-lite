@@ -1109,6 +1109,106 @@ int rl_qwen4_metal_rewind(rl_qwen4 *m, char *error, size_t cap) {
     return 1;
 }
 
+static uint64_t q4m_hash(uint64_t h, const void *p, size_t bytes);
+
+/* dev87: the whole decode state at the current position as a stream (docs/REDLITE_DEV87_STATE.md). Header, payload,
+ * FNV hash of the payload. Payload, in this order: per DeltaNet layer its conv and recurrent state (whole buffers), the PLE
+ * ring (whole), then per attention layer (the trunk's, then the MTP block's with with_mtp) the K and V rows, the indexer's
+ * raw keys and its finished pooled blocks, positions [0, position) only. Everything else (hyper-connection streams, scratch,
+ * the verify snapshots) is rewritten by a pass before it is read; the n-gram history and the positions are in the header. */
+typedef struct {
+    char magic[8];
+    uint32_t version, n_layer, hidden, hc, vocab, n_head_kv, head_dim, idx_dim, kpool, n_attention, d_conv, n_v_heads, d_state;
+    uint32_t ple_hist, with_mtp, position, ple_pos;
+    int32_t prev[RL_QWEN4_MAX_NGRAM];
+    uint64_t payload;
+} q4m_state_head;
+
+/* one run of bytes: size it (f NULL), write it or read it; the hash covers every payload byte in order */
+static int q4m_seg(FILE *f, int load, uint64_t *hash, uint64_t *total, void *p, size_t bytes) {
+    *total += bytes;
+    if (!f || !bytes) return 1;
+    if (load) { if (fread(p, 1, bytes, f) != bytes) return 0; }
+    else if (fwrite(p, 1, bytes, f) != bytes) return 0;
+    *hash = q4m_hash(*hash, p, bytes);
+    return 1;
+}
+
+static int q4m_state_walk(rl_qwen4 *m, uint32_t pos, int with_mtp, FILE *f, int load, uint64_t *hash, uint64_t *total) {
+    Q4Metal *g = (__bridge Q4Metal *)m->metal;
+    const rl_qwen4_info *in = &m->info;
+    *total = 0;
+    const size_t kvw = (size_t)in->n_head_kv * in->head_dim * 4u, ix = (size_t)in->idx_dim * 4u;
+    for (uint32_t l = 0; l < in->n_layer + (with_mtp ? 1u : 0u); ++l) {
+        const q4m_layer *t = &g->layers[l];
+        if (t->conv_state && !(q4m_seg(f, load, hash, total, t->conv_state.contents, t->conv_state.length) &&
+                               q4m_seg(f, load, hash, total, t->rec_state.contents, t->rec_state.length))) return 0;
+        if (t->kcache && !(q4m_seg(f, load, hash, total, t->kcache.contents, (size_t)pos * kvw) &&
+                           q4m_seg(f, load, hash, total, t->vcache.contents, (size_t)pos * kvw) &&
+                           q4m_seg(f, load, hash, total, t->idx_raw.contents, (size_t)pos * ix) &&
+                           q4m_seg(f, load, hash, total, t->idx_pool.contents, (size_t)(pos / in->kpool) * ix))) return 0;
+    }
+    return q4m_seg(f, load, hash, total, g->ple_ring.contents, g->ple_ring.length);
+}
+
+uint64_t rl_qwen4_metal_state_size(rl_qwen4 *m, uint32_t position, int with_mtp) {
+    Q4Metal *g = m && m->metal ? (__bridge Q4Metal *)m->metal : nil;
+    if (!g || (with_mtp && !g->stats.mtp)) return 0u;
+    uint64_t h = 0, total = 0;
+    q4m_state_walk(m, position, with_mtp, NULL, 0, &h, &total);
+    return sizeof(q4m_state_head) + total + sizeof(uint64_t);
+}
+
+int rl_qwen4_metal_state_save(rl_qwen4 *m, int with_mtp, FILE *f, char *error, size_t cap) {
+    Q4Metal *g = m && m->metal ? (__bridge Q4Metal *)m->metal : nil;
+    if (!g) { snprintf(error, cap, "the Qwen4 Metal backend is not open"); return 0; }
+    if (with_mtp && !g->stats.mtp) { snprintf(error, cap, "no MTP block on this backend"); return 0; }
+    const rl_qwen4_info *in = &m->info;
+    q4m_state_head h;
+    memset(&h, 0, sizeof(h));
+    memcpy(h.magic, "RLQ4ST01", 8);
+    h.version = 1u; h.n_layer = in->n_layer; h.hidden = in->hidden; h.hc = in->hc; h.vocab = in->vocab; h.n_head_kv = in->n_head_kv;
+    h.head_dim = in->head_dim; h.idx_dim = in->idx_dim; h.kpool = in->kpool; h.n_attention = in->n_attention; h.d_conv = in->d_conv;
+    h.n_v_heads = in->n_v_heads; h.d_state = in->d_state; h.ple_hist = g->ple_hist; h.with_mtp = with_mtp ? 1u : 0u;
+    h.position = g->position; h.ple_pos = g->ple_pos;
+    memcpy(h.prev, g->prev, sizeof(h.prev));
+    uint64_t hash = 0xcbf29ce484222325ull, total = 0;
+    q4m_state_walk(m, g->position, with_mtp, NULL, 0, &hash, &total);
+    h.payload = total;
+    if (fwrite(&h, sizeof(h), 1, f) != 1 || !q4m_state_walk(m, g->position, with_mtp, f, 0, &hash, &total) ||
+        fwrite(&hash, sizeof(hash), 1, f) != 1) { snprintf(error, cap, "state write failed"); return 0; }
+    return 1;
+}
+
+/* bytes: what the stream holds from its header on. A header that does not fit this model and this call is refused with the
+ * state untouched; a payload that fails its hash (or ends early) leaves the session reset. */
+int rl_qwen4_metal_state_load(rl_qwen4 *m, int with_mtp, FILE *f, uint64_t bytes, char *error, size_t cap) {
+    Q4Metal *g = m && m->metal ? (__bridge Q4Metal *)m->metal : nil;
+    if (!g) { snprintf(error, cap, "the Qwen4 Metal backend is not open"); return 0; }
+    if (with_mtp && !g->stats.mtp) { snprintf(error, cap, "no MTP block on this backend"); return 0; }
+    const rl_qwen4_info *in = &m->info;
+    q4m_state_head h;
+    if (bytes < sizeof(h) + sizeof(uint64_t) || fread(&h, sizeof(h), 1, f) != 1) { snprintf(error, cap, "state stream too short"); return 0; }
+    if (memcmp(h.magic, "RLQ4ST01", 8) != 0 || h.version != 1u) { snprintf(error, cap, "not a Qwen4 state of this version"); return 0; }
+    if (h.n_layer != in->n_layer || h.hidden != in->hidden || h.hc != in->hc || h.vocab != in->vocab || h.n_head_kv != in->n_head_kv ||
+        h.head_dim != in->head_dim || h.idx_dim != in->idx_dim || h.kpool != in->kpool || h.n_attention != in->n_attention ||
+        h.d_conv != in->d_conv || h.n_v_heads != in->n_v_heads || h.d_state != in->d_state || h.ple_hist != g->ple_hist) {
+        snprintf(error, cap, "state of another model"); return 0;
+    }
+    if (h.with_mtp != (with_mtp ? 1u : 0u)) { snprintf(error, cap, "state %s the MTP block's rows", h.with_mtp ? "holds" : "lacks"); return 0; }
+    if (h.position >= in->context || h.ple_pos >= (g->ple_hist ? g->ple_hist : 1u)) { snprintf(error, cap, "state position %u does not fit the context %u", h.position, in->context); return 0; }
+    for (uint32_t i = 0; i < RL_QWEN4_MAX_NGRAM; ++i) if (h.prev[i] < -1 || h.prev[i] >= (int32_t)in->vocab) { snprintf(error, cap, "state n-gram history out of range"); return 0; }
+    uint64_t hash = 0xcbf29ce484222325ull, total = 0, want = 0;
+    q4m_state_walk(m, h.position, with_mtp, NULL, 0, &want, &total);
+    if (h.payload != total || bytes != sizeof(h) + total + sizeof(uint64_t)) { snprintf(error, cap, "state size does not match its header"); return 0; }
+    uint64_t stored = 0;
+    int ok = q4m_state_walk(m, h.position, with_mtp, f, 1, &hash, &total) && fread(&stored, sizeof(stored), 1, f) == 1 && stored == hash;
+    if (!ok) { rl_qwen4_metal_reset(m); snprintf(error, cap, "state payload truncated or corrupt"); return 0; }
+    memcpy(g->prev, h.prev, sizeof(g->prev));
+    g->position = h.position; g->ple_pos = h.ple_pos; g->reject_ok = 0; g->mark_ok = 0;
+    return 1;
+}
+
 uint32_t rl_qwen4_metal_position(const rl_qwen4 *m) {
     return m && m->metal ? ((__bridge Q4Metal *)m->metal)->position : 0u;
 }

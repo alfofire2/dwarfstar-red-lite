@@ -10,7 +10,7 @@
  *                        [--mtp [--mtp-depth N] [--mtp-pmin P]]
  *                        [--max-tokens N] [--temperature T] [--top-k K] [--top-p P] [--min-p M]
  *                        [--presence-penalty P] [--frequency-penalty F] [--queue N] [--no-reuse] [--threads N]
- *                        [--api-key-file FILE]
+ *                        [--api-key-file FILE] [--state-dir DIR [--state-max-mib N]]
  *
  * One request at a time (the core's FIFO queue). The prompt is the request rendered with Qwen4's template; thinking is on
  * unless the request sets reasoning_effort "off"/"none" or chat_template_kwargs.enable_thinking false, and comes back as
@@ -23,6 +23,9 @@
  * --mtp-depth 2: while the block's probability of each draft is --mtp-pmin or more (0.9), a second draft from the
  * block's own output, and the three tokens in one pass (default 1: one draft per pass; depth 2 gained 2 to 3 % on
  * code and at 22K positions and lost 2 % on prose, PLAN section 10).
+ * --state-dir: when a prompt extends neither the state nor the mark, the longest stored prefix of its ids is loaded from DIR
+ * (rl_qwen4_metal_state_load) and only the rest is prefilled; the prompt's prefill stores checkpoints at chunk-aligned
+ * positions: the largest one at or before the first user turn (system prompt and tools) and the largest before the end.
  * Ctrl-C stops the current generation, answers the client and closes the model.
  */
 
@@ -30,6 +33,7 @@
 #include "redlite_native_qwen4.h"
 #include "redlite_native_sampler.h"
 #include "redlite_native_server.h"
+#include "redlite_native_statecache.h"
 #include "redlite_native_tokenizer.h"
 
 #include <errno.h>
@@ -38,7 +42,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #ifndef REDLITE_VERSION
 #define REDLITE_VERSION "dev"
@@ -83,6 +89,9 @@ typedef struct {
     uint32_t *history;           /* ids the state holds, in order */
     uint32_t history_len;
     uint32_t mark_len;           /* the mark is the state after history[0 .. mark_len) (the last prompt) */
+    rl_statecache states;        /* dev87 --state-dir: checkpoints on disk when the in-memory state does not apply */
+    uint64_t model_tag;
+    int32_t user_id;             /* the id of "user" (the first user turn is <|im_start|> user), -1 when the vocabulary has none */
 } q4srv;
 
 /* dev87: the head rows of the next draft: history ++ u (the token being fed) ++ extra (the first draft, for the second) */
@@ -127,6 +136,71 @@ static int step(q4srv *c, uint32_t token, char *error, size_t cap) {
     memset(&c->tr[0], 0, sizeof(c->tr[0]));
     c->tr[0].residual = c->h_prev;
     return rl_qwen4_metal_step(c->m, token, c->logits, c->tr, error, cap);
+}
+
+
+/* ---- dev87: checkpoints on disk (the store of dev43, docs/REDLITE_DEV87_STATE.md) ---- */
+
+/* a file holds the state stream (rl_qwen4_metal_state_save), then with --mtp the trunk residual h_prev of its last position */
+static uint64_t q4_state_bytes(void *user, uint32_t n) {
+    const q4srv *c = (const q4srv *)user;
+    const uint64_t b = rl_qwen4_metal_state_size(c->m, n, c->mtp);
+    return b ? b + (c->mtp ? c->W * sizeof(float) : 0u) : 0u;
+}
+
+static rl_statekey q4_key(q4srv *c) {
+    rl_statekey k;
+    memset(&k, 0, sizeof(k));
+    memcpy(k.magic, "RLSTQ4V1", 8);
+    k.model_tag = c->model_tag; k.chunk = c->batch; k.vocab = c->info->vocab; k.extra = c->mtp ? (uint32_t)c->W : 0u;
+    k.bytes = q4_state_bytes; k.ctx = c;
+    return k;
+}
+
+/* the longest stored prefix of ids[0..count) is loaded; its length, or 0 with the session reset */
+static uint32_t q4_state_restore(q4srv *c, const uint32_t *ids, uint32_t count) {
+    const rl_statekey k = q4_key(c);
+    char path[4096], err[256] = "";
+    const uint32_t n = rl_statecache_find(&c->states, &k, ids, count, path, sizeof(path));
+    if (!n) return 0;
+    FILE *f = rl_statecache_open(path, &k, n, 0u);
+    int ok = f && rl_qwen4_metal_state_load(c->m, c->mtp, f, q4_state_bytes(c, n) - (c->mtp ? c->W * sizeof(float) : 0u), err, sizeof(err)) &&
+             rl_qwen4_metal_position(c->m) == n && (!c->mtp || fread(c->h_prev, sizeof(float), c->W, f) == c->W);
+    if (f) fclose(f);
+    if (!ok) { unlink(path); rl_qwen4_metal_reset(c->m); return 0; }
+    return n;
+}
+
+static void q4_state_store(q4srv *c, const uint32_t *ids, uint32_t n) {
+    const rl_statekey k = q4_key(c);
+    char path[4096], tmp[4200], err[256] = "";
+    rl_statecache_path(&c->states, &k, ids, n, path, sizeof(path));
+    if (access(path, F_OK) == 0) return;   /* already stored */
+    FILE *f = rl_statecache_create(&c->states, &k, ids, n, tmp, sizeof(tmp), path, sizeof(path));
+    if (!f) { fprintf(stderr, "[redlite-qwen4-server] state file create failed (does --state-dir exist?)\n"); return; }
+    const double t0 = now_ms();
+    const int ok = rl_qwen4_metal_state_save(c->m, c->mtp, f, err, sizeof(err)) &&
+                   (!c->mtp || fwrite(c->h_prev, sizeof(float), c->W, f) == c->W);
+    if (rl_statecache_commit(&c->states, f, tmp, path, ok))
+        fprintf(stderr, "[redlite-qwen4-server] state checkpoint at %u tokens stored (%.0f MiB, %.0f ms)\n", n, (double)q4_state_bytes(c, n) / 1048576.0, now_ms() - t0);
+    else fprintf(stderr, "[redlite-qwen4-server] state checkpoint at %u tokens not stored: %s\n", n, err[0] ? err : "write failed");
+}
+
+/* prefill ids[reused .. needed) and store the checkpoints on the way: the position the first user turn starts at, and the end,
+ * each rounded down to a chunk (a restored run then ingests the rest in the chunks of a cold one). Only from a chunk-aligned
+ * start (0 or a restored checkpoint). */
+static int prefill_stored(q4srv *c, const uint32_t *ids, uint32_t needed, uint32_t reused, char *error, size_t cap) {
+    const uint32_t chunk = c->batch;
+    uint32_t cps[2] = {0u, needed / chunk * chunk}, at = reused;
+    for (uint32_t i = 0; i + 1u < needed; ++i)   /* control tokens only come from the template: a user turn in the system prompt is data */
+        if (ids[i] == c->special[0] && c->user_id >= 0 && ids[i + 1u] == (uint32_t)c->user_id) { cps[0] = i / chunk * chunk; break; }
+    for (int k = 0; k < 2; ++k) {
+        if (cps[k] <= at || cps[k] < chunk || reused % chunk) continue;
+        if (!prefill(c, ids + at, cps[k] - at, error, cap)) return 0;
+        at = cps[k];
+        q4_state_store(c, ids, at);
+    }
+    return prefill(c, ids + at, needed - at, error, cap);
 }
 
 static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn emit, void *sink,
@@ -177,14 +251,17 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
         if (c->mtp) memcpy(c->h_prev, c->mark_h, c->W * sizeof(float));
     }
     error[0] = '\0';
+    uint32_t from_disk = 0;
+    const int stored = c->states.dir && !reused;   /* dev87: the disk store takes over where the in-memory state does not apply */
     if (!reused) {
         rl_qwen4_metal_reset(c->m);
         if (c->mtp) memset(c->h_prev, 0, c->W * sizeof(float));
+        if (stored && (from_disk = q4_state_restore(c, ids, (uint32_t)needed - 1u)) != 0u) reused = from_disk;   /* strictly shorter: the last token's logits come from the prefill */
     }
     c->mark_len = 0;
     c->history_len = 0;   /* invalid until this request's ids are in the state */
     const double t_prefill = now_ms();
-    int ok = prefill(c, ids + reused, (uint32_t)needed - reused, error, cap);
+    int ok = stored ? prefill_stored(c, ids, (uint32_t)needed, reused, error, cap) : prefill(c, ids + reused, (uint32_t)needed - reused, error, cap);
     const double prefill_ms = now_ms() - t_prefill;
     if (ok) {
         memcpy(c->history, ids, (size_t)needed * sizeof(uint32_t));
@@ -278,7 +355,7 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
     if (ok) {
         const uint32_t fed = (uint32_t)needed - reused;
         fprintf(stderr, "[redlite-qwen4-server] prefill %u tok (%u cached%s) %.0f ms (%.1f tok/s), ttft %.0f ms, decode %u tok %.0f ms (%.1f tok/s)\n",
-                fed, reused, rewound ? ", back to the previous prompt's mark" : "", prefill_ms, prefill_ms > 0 ? fed * 1000.0 / prefill_ms : 0.0,
+                fed, reused, rewound ? ", back to the previous prompt's mark" : from_disk ? ", restored from disk" : "", prefill_ms, prefill_ms > 0 ? fed * 1000.0 / prefill_ms : 0.0,
                 first_ms >= 0.0 ? first_ms - t_request : 0.0, generated, gen_ms, generated > 1u ? (generated - 1u) * 1000.0 / gen_ms : 0.0);
         if (drafts) fprintf(stderr, "[redlite-qwen4-server] MTP draft head: the full head in %u of %u drafts\n", full, drafts);
         if ((passes || singles) && c->depth == 1)
@@ -316,6 +393,10 @@ static void usage(FILE *out) {
         "                      non-thinking preset instead for what it did not set: temperature 0.7, top-p 0.8, top-k 20 and, when it\n"
         "                      set no temperature, presence penalty 1.5; the option of the same name replaces that value too\n"
         "  --queue N           chat requests that may wait behind the running one (default 16; more get 503)\n"
+        "  --state-dir DIR     dev87: store chunk-aligned checkpoints of the state in DIR (at the first user turn and at the end of a\n"
+        "                      prompt; about 50 KiB per token) and restore the longest match when the in-memory state does not apply\n"
+        "                      (a second conversation, a restart); DIR must exist\n"
+        "  --state-max-mib N   size limit of --state-dir in MiB, least recently used first (default 8192)\n"
         "  --no-reuse          reset the state for every request\n"
         "  --threads N         CPU threads of the reference path (default: the library's)\n\n"
         "Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false), GET /v1/models, GET /health\n");
@@ -357,7 +438,8 @@ int main(int argc, char **argv) {
     int reuse = 1, mtp = 0;
     uint32_t depth = 1u;
     float pmin = 0.9f;
-    const char *key_file = NULL;
+    const char *key_file = NULL, *state_dir = NULL;
+    uint32_t state_max_mib = 8192u;
     static char api_key[RL_SERVER_MAX_API_KEY + 1u];
     for (int i = 2; i < argc; ++i) {
         if (strcmp(argv[i], "--no-reuse") == 0) { reuse = 0; continue; }
@@ -370,6 +452,8 @@ int main(int argc, char **argv) {
         else if (strcmp(o, "--host") == 0) scfg.host = v;
         else if (strcmp(o, "--port") == 0) { good = parse_u32(v, &u) && u <= 65535u; scfg.port = (uint16_t)u; }
         else if (strcmp(o, "--api-key-file") == 0) key_file = v;
+        else if (strcmp(o, "--state-dir") == 0) state_dir = v;
+        else if (strcmp(o, "--state-max-mib") == 0) good = parse_u32(v, &state_max_mib);
         else if (strcmp(o, "--context") == 0) good = parse_u32(v, &context) && context >= 64u;
         else if (strcmp(o, "--cache-mib") == 0) good = parse_u32(v, &cache_mib) && cache_mib > 0u;
         else if (strcmp(o, "--batch") == 0) good = parse_u32(v, &batch) && batch > 0u;
@@ -434,6 +518,19 @@ int main(int argc, char **argv) {
         }
     }
     c.mtp = mtp;
+    if (state_dir && *state_dir) {
+        struct stat sb, sb2;
+        c.states.dir = state_dir;
+        c.states.max_bytes = (uint64_t)state_max_mib << 20;
+        c.user_id = rl_tokenizer_lookup(tk, "user");
+        /* a state file holds this model's weights' result: the file sizes (and the n-gram table's) and the shape name its model */
+        uint64_t t = 1469598103934665603ull;
+        const uint64_t v[] = {g.file_size, stat(ple ? ple : model, &sb2) == 0 ? (uint64_t)sb2.st_size : 0u, c.info->n_layer, c.info->hidden,
+                              c.info->vocab, c.info->n_expert, c.info->head_dim, c.info->n_head_kv, c.info->idx_dim, c.info->kpool};
+        for (size_t i = 0; i < sizeof(v) / sizeof(v[0]); ++i) for (int b = 0; b < 8; ++b) { t ^= (v[i] >> (8 * b)) & 0xffu; t *= 1099511628211ull; }
+        c.model_tag = t;
+        if (stat(state_dir, &sb) != 0 || !S_ISDIR(sb.st_mode)) { fprintf(stderr, "--state-dir %s is not a directory\n", state_dir); goto done; }
+    }
     c.depth = (int)depth;
     c.pmin = pmin;
     c.W = (size_t)c.info->hc * c.info->hidden;

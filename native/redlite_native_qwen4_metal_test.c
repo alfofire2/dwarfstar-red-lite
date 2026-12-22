@@ -475,6 +475,124 @@ out:
     return rc;
 }
 
+/*
+ * dev87: the session state as a stream (rl_qwen4_metal_state_save / load). A prefill (and, with the MTP block, its fill over
+ * the same positions), a save, then N more steps recording every logits row; the state noised by other tokens and loaded:
+ * the same N steps bit for bit. Then a truncated stream, a stream with a flipped payload byte (the session ends reset), and
+ * headers of another model or another MTP setting (refused, the session untouched).
+ */
+static int state_check(const char *path, const rl_qwen4_fixture *fx, uint32_t cache_mib, int with_mtp, uint32_t at) {
+    enum { NEXT = 10 };
+    static float ref[NEXT][VOCAB], got[NEXT][VOCAB], mref[NEXT][VOCAB], mgot[NEXT][VOCAB], lg[VOCAB], hs[STEPS][W];
+    char err[512] = "";
+    rl_qwen4 *m = NULL;
+    char *blob = NULL;
+    size_t blob_len = 0;
+    int rc = 1;
+    uint32_t toks[STEPS], other[12];
+    for (uint32_t i = 0; i < STEPS; ++i) {
+        toks[i] = test_token(i);
+        for (uint32_t j = 0; j < W; ++j) hs[i][j] = 0.25f * sinf((float)(i * 31u + j) * 0.37f);   /* a stand-in trunk residual */
+    }
+    for (uint32_t i = 0; i < 12u; ++i) other[i] = (test_token(i) * 7u + 3u) % VOCAB;
+    CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
+    CHECK(rl_qwen4_open(path, NULL, STEPS + 16u, 4, &m, err, sizeof(err)), "open: %s", err);
+    if (!rl_qwen4_metal_open(m, cache_mib, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: Metal open: %s\n", err); rl_qwen4_close(m); return 1; }
+    rl_qwen4_metal_stats st;
+    rl_qwen4_metal_get_stats(m, &st);
+#define SFAIL(...) do { fprintf(stderr, "qwen4 metal test failed: state (MTP %d, pooled blocks of %u): " , with_mtp, fx->kpool); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); goto out; } while (0)
+    if (with_mtp && !st.mtp) SFAIL("the MTP block is not on this backend");
+    /* run: NEXT steps from the current position, rows into lo (and the block's into mo) */
+#define RUN(lo, mo) do { for (uint32_t j_ = 0; j_ < NEXT; ++j_) { const uint32_t p_ = at + j_; \
+        if (with_mtp && !rl_qwen4_metal_mtp_step(m, hs[p_], toks[p_], p_, (mo)[j_], NULL, NULL, err, sizeof(err))) SFAIL("MTP step: %s", err); \
+        if (!rl_qwen4_metal_step(m, toks[p_], (lo)[j_], NULL, err, sizeof(err))) SFAIL("step: %s", err); } } while (0)
+    if (!rl_qwen4_metal_prefill(m, toks, at, lg, NULL, err, sizeof(err))) SFAIL("prefill: %s", err);
+    if (with_mtp && !rl_qwen4_metal_mtp_fill(m, &hs[0][0], toks, at, 0u, err, sizeof(err))) SFAIL("MTP fill: %s", err);
+    {
+        FILE *f = open_memstream(&blob, &blob_len);
+        if (!f) SFAIL("no memory stream");
+        const int ok = rl_qwen4_metal_state_save(m, with_mtp, f, err, sizeof(err));
+        fclose(f);
+        if (!ok) SFAIL("save: %s", err);
+    }
+    if (blob_len != rl_qwen4_metal_state_size(m, at, with_mtp)) SFAIL("stream of %zu bytes, state_size says %llu", blob_len, (unsigned long long)rl_qwen4_metal_state_size(m, at, with_mtp));
+    RUN(ref, mref);
+    /* load over a session that holds other tokens: every byte the later steps read must come from the stream */
+    rl_qwen4_metal_reset(m);
+    if (!rl_qwen4_metal_prefill(m, other, 12u, lg, NULL, err, sizeof(err))) SFAIL("noise: %s", err);
+    if (with_mtp && !rl_qwen4_metal_mtp_fill(m, &hs[5][0], other, 12u, 0u, err, sizeof(err))) SFAIL("noise MTP: %s", err);
+    {
+        FILE *f = fmemopen(blob, blob_len, "rb");
+        const int ok = f && rl_qwen4_metal_state_load(m, with_mtp, f, blob_len, err, sizeof(err));
+        if (f) fclose(f);
+        if (!ok) SFAIL("load: %s", err);
+    }
+    if (rl_qwen4_metal_position(m) != at) SFAIL("position %u after the load, not %u", rl_qwen4_metal_position(m), at);
+    RUN(got, mgot);
+    if (memcmp(ref, got, sizeof(ref)) != 0) SFAIL("the logits after the load differ from the uninterrupted session's");
+    if (with_mtp && memcmp(mref, mgot, sizeof(mref)) != 0) SFAIL("the MTP block's logits after the load differ");
+    /* the same stream into a session at another position, twice */
+    rl_qwen4_metal_reset(m);
+    for (int round = 0; round < 2; ++round) {
+        FILE *f = fmemopen(blob, blob_len, "rb");
+        const int ok = f && rl_qwen4_metal_state_load(m, with_mtp, f, blob_len, err, sizeof(err));
+        if (f) fclose(f);
+        if (!ok) SFAIL("second load: %s", err);
+        RUN(got, mgot);
+        if (memcmp(ref, got, sizeof(ref)) != 0) SFAIL("round %d: the logits differ", round);
+    }
+    /* refusals: a stream shorter than its header says, one that ends inside the payload (the session ends reset), a flipped
+     * payload byte (the hash), a header of another model, and the other MTP setting */
+    const size_t cuts[] = {7u, blob_len / 2u, blob_len - 1u};
+    for (size_t k = 0; k < 3u; ++k) {
+        FILE *f = fmemopen(blob, cuts[k], "rb");
+        const int ok = f && rl_qwen4_metal_state_load(m, with_mtp, f, cuts[k], err, sizeof(err));
+        if (f) fclose(f);
+        if (ok) SFAIL("a stream cut to %zu of %zu bytes was accepted", cuts[k], blob_len);
+    }
+    {
+        FILE *f = fmemopen(blob, blob_len / 2u, "rb");   /* claims blob_len bytes, holds half */
+        const int ok = f && rl_qwen4_metal_state_load(m, with_mtp, f, blob_len, err, sizeof(err));
+        if (f) fclose(f);
+        if (ok) SFAIL("a stream that ends inside its payload was accepted");
+        if (rl_qwen4_metal_position(m) != 0u) SFAIL("the session is at %u after a truncated load, not reset", rl_qwen4_metal_position(m));
+    }
+    {
+        char *bad = (char *)malloc(blob_len);
+        if (!bad) SFAIL("out of memory");
+        memcpy(bad, blob, blob_len);
+        bad[blob_len - 8u - 5u] ^= 0x40;
+        FILE *f = fmemopen(bad, blob_len, "rb");
+        int ok = f && rl_qwen4_metal_state_load(m, with_mtp, f, blob_len, err, sizeof(err));
+        if (f) fclose(f);
+        if (ok) { free(bad); SFAIL("a stream with a flipped payload byte was accepted"); }
+        if (rl_qwen4_metal_position(m) != 0u) { free(bad); SFAIL("the session is at %u after a corrupt load, not reset", rl_qwen4_metal_position(m)); }
+        memcpy(bad, blob, blob_len);
+        bad[12] ^= 1;   /* the header's n_layer */
+        f = fmemopen(bad, blob_len, "rb");
+        ok = f && rl_qwen4_metal_state_load(m, with_mtp, f, blob_len, err, sizeof(err));
+        if (f) fclose(f);
+        free(bad);
+        if (ok) SFAIL("a header of another model was accepted");
+        f = fmemopen(blob, blob_len, "rb");
+        ok = f && rl_qwen4_metal_state_load(m, !with_mtp, f, blob_len, err, sizeof(err));
+        if (f) fclose(f);
+        if (ok) SFAIL("a stream was accepted by a load with the other MTP setting");
+    }
+#undef RUN
+#undef SFAIL
+    printf("redlite-qwen4 Metal state stream test (pooled blocks of %u, MTP rows %s): OK (saved at %u of %d, %zu bytes (%llu for the state alone at 0): %d steps after a load over other tokens,\n"
+           "  twice more after a reset, bit-identical to the uninterrupted session%s; truncated, corrupt and foreign streams refused)\n",
+           fx->kpool, with_mtp ? "on" : "off", at, STEPS, blob_len, (unsigned long long)rl_qwen4_metal_state_size(m, 0u, with_mtp), NEXT,
+           with_mtp ? " (the block's logits too)" : "");
+    rc = 0;
+out:
+    free(blob);
+    rl_qwen4_metal_close(m);
+    rl_qwen4_close(m);
+    return rc;
+}
+
 int main(int argc, char **argv) {
     char path[256], err[512] = "";
     if (argc == 3 && strcmp(argv[1], "--write") == 0) {   /* keep the synthetic model, e.g. for `redlite-qwen4 metal-parity` */
@@ -597,7 +715,9 @@ int main(int argc, char **argv) {
     verify_fused.ffn = 512u;
     const int rc2 = rc || verify_check(path, &with_verify, 64u, 1u) || verify_check(path, &verify_fused, 64u, 1u) ||
                     verify_check(path, &with_verify, 64u, 2u) || verify_check(path, &verify_fused, 64u, 2u) ||
-                    mark_check(path, &fixture, 13u) || mark_check(path, &kpool4, 13u);
+                    mark_check(path, &fixture, 13u) || mark_check(path, &kpool4, 13u) ||
+                    state_check(path, &fixture, 64u, 0, 21u) || state_check(path, &kpool4, 64u, 0, 21u) ||
+                    state_check(path, &with_verify, 64u, 1, 21u) || state_check(path, &with_mtp, 64u, 1, 13u);
     rl_qwen4_fixture_temp_remove(path);
     return rc2;
 }
