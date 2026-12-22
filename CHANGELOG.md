@@ -6,6 +6,10 @@ Checked with model-free tests (`make test`, the server core's selftest, the fake
 of the reference ids, and on the Apple M4 Max 48 GiB with ISTA IQ3_S: `qwen4_server_check.py --mtp` YES, and one
 Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
 
+- **`qwen4_chat_check.py` follows the data-span encoding** (dev87, `docs/REDLITE_DEV87_SERVER.md`). The server core's
+  ids must detokenize to llama.cpp's template text byte for byte with the same control tokens; ids that differ from its
+  joint encoding at a data boundary are counted, not failed. ISTA IQ3_S, CPU only: 10 conversations OK, 8 with
+  llama.cpp's ids.
 - **Qwen4 chunks of 20 to 31 tokens on the dequant + MPS products** (dev87, `docs/REDLITE_DEV87_PROMPT.md`). The
   threshold was 32; the row kernels below it cost about 5 ms a token against a fixed 75 ms (`RL_QWEN4_GEMM_MIN=32`
   restores it). M4 Max, ISTA IQ3_S: chunks of 20 +9.8 % prompt speed, of 24 about +29 %; parity run

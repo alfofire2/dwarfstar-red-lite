@@ -22,8 +22,11 @@ as plain text and the protocol around it with special tokens:
 
 Ids can now differ from llama.cpp's joint encoding where whitespace or punctuation would merge across a data/protocol
 boundary: a tool result ending in a newline or in `.` before the template's `\n<|im_end|>`, `}}` before the newline
-after a tool's JSON, data starting with a newline. `scripts/dev/qwen4_chat_check.py` compares with llama.cpp's
-`/tokenize`, so it is expected to report the conversations with tools until it is taught the difference.
+after a tool's JSON, data starting with a newline. `scripts/dev/qwen4_chat_check.py` therefore no longer asks for
+llama.cpp's ids: our ids must detokenize (llama-server's `/detokenize`) to the text of its `/apply-template` byte for
+byte, with the same control tokens in the same order as its `/tokenize`; it counts the conversations whose ids differ.
+On ISTA IQ3_S (2026-12-22, CPU only) the 10 conversations pass, 1851 ids; 8 have llama.cpp's ids, the two with tool
+results differ by one and two ids (318 against 317, 593 against 591).
 
 Check: `scripts/dev/qwen4_segment_ids_check.py MODEL` compares three chats with the ids of Qwen's own encoder (the
 literal fixtures of ds4's `tests/test_qwen4_35b_tokenizer.py`, Qwen/Qwen4-35B-A3B revision 849378c8), one of them with
@@ -101,8 +104,8 @@ proof that the route works, not a measure of how well the model does as Claude C
 - Real model, Apple M4 Max 48 GiB, 2026-12-22, ISTA IQ3_S: `scripts/dev/qwen4_server_check.py MODEL --ple TABLE --mtp`
   answers YES with the new tokenization (stream, tool round trip, SIGINT, reuse and rewind equal to cold); the
   Anthropic route answered a plain request and a streamed tool call through curl, and one Claude Code task (above).
-- Not done: `scripts/dev/qwen4_chat_check.py` (it compares with llama.cpp's joint encoding and needs to be taught the
-  difference first); no Anthropic SDK client; Claude Code only on the one task above, without Bash or sub-agents.
+- `scripts/dev/qwen4_chat_check.py` (same text and control tokens as llama.cpp's template, section 1): OK on ISTA IQ3_S.
+- Not done: no Anthropic SDK client; Claude Code only on the one task above, without Bash or sub-agents.
 
 ## Scope boundary
 
