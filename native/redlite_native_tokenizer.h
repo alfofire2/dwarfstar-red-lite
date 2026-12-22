@@ -43,7 +43,8 @@ int32_t rl_tokenizer_encode(const rl_tokenizer *t, const char *text, size_t text
 
 /* dev87: text covered by consecutive spans; a data span is encoded as plain text (parse_special 0), a control span with
  * special tokens parsed, each run of same-kind spans on its own and the ids appended. Same return as rl_tokenizer_encode
- * (out_cap must hold the ids: text_len + 1 is always enough). */
+ * except that with out set, more ids than out_cap is an error (-1). 2 * text_len + 1 ids always fit: a byte that is not
+ * valid UTF-8 is encoded as a code point of two bytes, so it can give two ids. */
 typedef struct { size_t offset, length; int data; } rl_text_span;
 int32_t rl_tokenizer_encode_spans(const rl_tokenizer *t, const char *text, const rl_text_span *spans, uint32_t span_count,
                                   uint32_t *out, size_t out_cap, char *error, size_t error_cap);

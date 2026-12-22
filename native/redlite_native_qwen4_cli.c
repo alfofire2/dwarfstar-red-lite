@@ -147,8 +147,9 @@ static uint32_t *encode(const rl_tokenizer *tk, const char *text, size_t len, in
         if (!wrapped || !rl_tokenizer_qwen4_chat_prompt(text, wrapped, wcap)) { free(wrapped); snprintf(err, cap, "chat prompt allocation failed"); return NULL; }
         text = wrapped; len = strlen(wrapped);
     }
-    uint32_t *ids = (uint32_t *)malloc((len + 1u) * sizeof(uint32_t));   /* a token covers at least one byte */
-    const int32_t n = ids ? rl_tokenizer_encode(tk, text, len, special, ids, len + 1u, err, cap) : -1;
+    const size_t ids_cap = 2u * len + 1u;   /* a valid byte gives at most one id, an invalid one at most two */
+    uint32_t *ids = (uint32_t *)malloc(ids_cap * sizeof(uint32_t));
+    const int32_t n = ids ? rl_tokenizer_encode(tk, text, len, special, ids, ids_cap, err, cap) : -1;
     free(wrapped);
     if (n < 0) { free(ids); if (!ids) snprintf(err, cap, "out of memory"); return NULL; }
     *count = (uint32_t)n;
@@ -387,8 +388,9 @@ static uint32_t *encode_request(const rl_tokenizer *tk, const char *body, size_t
     rl_chat_request_free(&req);
     if (!prompt) { if (!err[0]) snprintf(err, cap, "out of memory"); return NULL; }
     const size_t plen = strlen(prompt);
-    uint32_t *ids = (uint32_t *)malloc((plen + 1u) * sizeof(uint32_t));
-    const int32_t n = ids ? rl_tokenizer_encode_spans(tk, prompt, spans, span_count, ids, plen + 1u, err, cap) : -1;
+    const size_t ids_cap = 2u * plen + 1u;   /* a valid byte gives at most one id, an invalid one at most two */
+    uint32_t *ids = (uint32_t *)malloc(ids_cap * sizeof(uint32_t));
+    const int32_t n = ids ? rl_tokenizer_encode_spans(tk, prompt, spans, span_count, ids, ids_cap, err, cap) : -1;
     free(prompt); free(spans);
     if (n < 0) { free(ids); if (!err[0]) snprintf(err, cap, "out of memory"); return NULL; }
     *count = (uint32_t)n;
