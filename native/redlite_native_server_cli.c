@@ -191,7 +191,7 @@ static int engine_generate(void *user, const rl_chat_request *req, rl_server_emi
     result->prompt_tokens = (uint32_t)needed;
     if ((uint64_t)needed + req->max_tokens > c->info->context) {
         free(prompt);
-        *status = 400;
+        *status = RL_SERVER_CONTEXT_EXCEEDED;
         snprintf(error, cap, "prompt (%d tokens) + max_tokens (%u) exceed the server context (%u); start the server with a larger --context",
             needed, req->max_tokens, c->info->context);
         return 0;

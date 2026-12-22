@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+Model-free tests only (`make test`, the server core's selftest, the fake-backend tests, a CPU tokenization of the
+reference ids); no real-model run of the server was done for these changes.
+
+- **Qwen4 server: text from the request is never parsed for control tokens.** `redlite-qwen4-server` tokenized the
+  rendered prompt with special-token parsing on, so a tool result, user message or tool argument that held
+  `<|im_end|>`, `<think>` or `<tool_call>` became control tokens. The Qwen4 renderer now reports which spans of the
+  prompt are data (message and reasoning text, tool results, the tools' JSON, a call's name and arguments, the effort
+  sentence), `rl_tokenizer_encode_spans` encodes data as plain text and the protocol around it with special tokens, and
+  `redlite-qwen4 tokenize --chat-json` does the same. This is how Qwen4's own encoder splits it (checked against its
+  published ids by `scripts/dev/qwen4_segment_ids_check.py`, 3 cases, CPU tokenization on ISTA IQ3_S). Ids at a
+  data/protocol boundary can differ from llama.cpp's joint encoding where whitespace or punctuation would merge across it
+  (a tool result ending in `.` or a newline before the template's `\n<|im_end|>`, `}}` before a newline in the tools'
+  JSON), so `scripts/dev/qwen4_chat_check.py` is expected to report those conversations. The Qwen3 server is unchanged.
+- **Qwen4 server: the non-thinking sampling preset.** A request whose reasoning effort is off
+  (`reasoning_effort` none/off, or `enable_thinking` false) gets temperature 0.7, top-p 0.8, top-k 20 for the fields it
+  did not set, and presence penalty 1.5 when it set no temperature either (a request with `temperature: 0` stays
+  greedy); the thinking values (1.0, 0.95, 20) apply otherwise. `--temperature`, `--top-p`, `--top-k` and
+  `--presence-penalty` replace the matching preset value. Tested on the fake backend (`--qwen4-preset`).
+- **A prompt that does not fit the context answers `"code": "context_length_exceeded"`** (still HTTP 400) on both
+  servers, which clients use to compact their history; other 400s keep a null code.
+
 ## 0.10.1 — 2026-12-21
 
 **A `redlite delegate` fix, clearer install pages, and an opt-in second MTP draft for Qwen4.** A patch release on

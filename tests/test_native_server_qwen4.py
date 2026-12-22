@@ -137,6 +137,25 @@ class Qwen4FormatTests(unittest.TestCase):
         prompt = self.rendered(messages + [{"role": "user", "content": "__prompt__"}], tools, extra)
         self.assertLess(prompt.index("tool\nA\n"), prompt.index("tool\nB\n"))
 
+    def test_non_thinking_preset_applies_when_the_effort_is_off(self):
+        """dev87: --qwen4-preset gives the fake the Qwen4 server's non-thinking sampling; only for effort off, only for unset fields."""
+        srv = FakeServer(self.binary, "--tool-format", "qwen4", "--qwen4-preset")
+        try:
+            def params(**extra):
+                _, data = srv.request("POST", "/v1/chat/completions",
+                                      {"messages": [{"role": "user", "content": "__params__"}], "max_tokens": 200, **extra})
+                return json.loads(data)["choices"][0]["message"]
+            def line(m):   # thinking comes back as reasoning_content, off as content
+                return m["content"] or m["reasoning_content"]
+            self.assertIn("temperature=0.70 top_p=0.80 top_k=20", line(params(reasoning_effort="none")))
+            self.assertIn("presence=1.50", line(params(reasoning_effort="none")))
+            self.assertIn("temperature=0.00 top_p=0.80 top_k=20", line(params(reasoning_effort="none", temperature=0)))
+            self.assertIn("presence=0.00", line(params(reasoning_effort="none", temperature=0)))
+            self.assertIn("temperature=0.70 top_p=0.95 top_k=40", line(params()))   # thinking: the config defaults
+            self.assertIn("presence=0.00", line(params()))
+        finally:
+            srv.stop()
+
     def test_unknown_effort_is_ignored_by_the_core(self):
         """The fake renders any request; the Qwen4 backend answers 400 to an effort the template refuses."""
         status, out = self.chat([{"role": "user", "content": "hi"}], reasoning_effort="medium")

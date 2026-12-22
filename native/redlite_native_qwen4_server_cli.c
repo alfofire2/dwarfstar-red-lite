@@ -120,18 +120,20 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
     q4srv *c = (q4srv *)user;
     const double t_request = now_ms();
     if (!rl_server_qwen4_effort(req, error, cap)) { *status = 400; return 0; }
-    char *prompt = rl_server_prompt(req, RL_TOOLS_QWEN4);
+    rl_text_span *spans = NULL;
+    uint32_t span_count = 0;
+    char *prompt = rl_server_prompt_spans(req, RL_TOOLS_QWEN4, &spans, &span_count);
     if (!prompt) { snprintf(error, cap, "out of memory"); return 0; }
     const size_t plen = strlen(prompt);
     uint32_t *ids = (uint32_t *)malloc((plen + 1u) * sizeof(uint32_t));   /* a token covers at least one byte */
-    const int32_t needed = ids ? rl_tokenizer_encode(c->tk, prompt, plen, 1, ids, plen + 1u, error, cap) : -1;
-    free(prompt);
+    const int32_t needed = ids ? rl_tokenizer_encode_spans(c->tk, prompt, spans, span_count, ids, plen + 1u, error, cap) : -1;
+    free(prompt); free(spans);
     if (needed <= 0) { free(ids); if (!error[0]) snprintf(error, cap, "out of memory"); return 0; }
     result->prompt_tokens = (uint32_t)needed;
     const uint32_t context = c->info->context;
     if ((uint32_t)needed >= context) {
         free(ids);
-        *status = 400;
+        *status = RL_SERVER_CONTEXT_EXCEEDED;
         snprintf(error, cap, "the prompt (%d tokens) does not fit the server context (%u); start the server with a larger --context", needed, context);
         return 0;
     }
@@ -292,6 +294,9 @@ static void usage(FILE *out) {
         "  --top-p P           default top-p (default 0.95)\n"
         "  --min-p M           default min-p (default 0)\n"
         "  --presence-penalty P, --frequency-penalty F   defaults, -2..2 (default 0)\n"
+        "                      A request whose reasoning effort is off (reasoning_effort none, enable_thinking false) gets the model card's\n"
+        "                      non-thinking preset instead for what it did not set: temperature 0.7, top-p 0.8, top-k 20 and, when it\n"
+        "                      set no temperature, presence penalty 1.5; the option of the same name replaces that value too\n"
         "  --queue N           chat requests that may wait behind the running one (default 16; more get 503)\n"
         "  --no-reuse          reset the state for every request\n"
         "  --threads N         CPU threads of the reference path (default: the library's)\n\n"
@@ -326,6 +331,10 @@ int main(int argc, char **argv) {
     scfg.default_temperature = 1.0f;
     scfg.default_top_k = 20u;
     scfg.default_top_p = 0.95f;
+    scfg.nothinking_temperature = 0.7f;   /* the model card's non-thinking preset, for requests whose effort is off */
+    scfg.nothinking_top_p = 0.8f;
+    scfg.nothinking_top_k = 20;
+    scfg.nothinking_presence_penalty = 1.5f;
     uint32_t context = 32768u, cache_mib = 18432u, batch = 512u, threads = 0u;
     int reuse = 1, mtp = 0;
     uint32_t depth = 1u;
@@ -348,11 +357,11 @@ int main(int argc, char **argv) {
         else if (strcmp(o, "--batch") == 0) good = parse_u32(v, &batch) && batch > 0u;
         else if (strcmp(o, "--threads") == 0) good = parse_u32(v, &threads) && threads <= 256u;
         else if (strcmp(o, "--max-tokens") == 0) good = parse_u32(v, &scfg.default_max_tokens) && scfg.default_max_tokens > 0u;
-        else if (strcmp(o, "--temperature") == 0) good = parse_f32(v, &scfg.default_temperature) && scfg.default_temperature >= 0.0f;
-        else if (strcmp(o, "--top-k") == 0) good = parse_u32(v, &scfg.default_top_k);
-        else if (strcmp(o, "--top-p") == 0) good = parse_f32(v, &scfg.default_top_p) && scfg.default_top_p > 0.0f && scfg.default_top_p <= 1.0f;
+        else if (strcmp(o, "--temperature") == 0) { good = parse_f32(v, &scfg.default_temperature) && scfg.default_temperature >= 0.0f; scfg.nothinking_temperature = -1.0f; }
+        else if (strcmp(o, "--top-k") == 0) { good = parse_u32(v, &scfg.default_top_k); scfg.nothinking_top_k = -1; }
+        else if (strcmp(o, "--top-p") == 0) { good = parse_f32(v, &scfg.default_top_p) && scfg.default_top_p > 0.0f && scfg.default_top_p <= 1.0f; scfg.nothinking_top_p = -1.0f; }
         else if (strcmp(o, "--min-p") == 0) good = parse_f32(v, &scfg.default_min_p) && scfg.default_min_p >= 0.0f && scfg.default_min_p <= 1.0f;
-        else if (strcmp(o, "--presence-penalty") == 0) good = parse_f32(v, &scfg.default_presence_penalty) && fabsf(scfg.default_presence_penalty) <= 2.0f;
+        else if (strcmp(o, "--presence-penalty") == 0) { good = parse_f32(v, &scfg.default_presence_penalty) && fabsf(scfg.default_presence_penalty) <= 2.0f; scfg.nothinking_presence_penalty = NAN; }
         else if (strcmp(o, "--frequency-penalty") == 0) good = parse_f32(v, &scfg.default_frequency_penalty) && fabsf(scfg.default_frequency_penalty) <= 2.0f;
         else if (strcmp(o, "--queue") == 0) good = parse_u32(v, &scfg.queue_max);
         else if (strcmp(o, "--mtp-depth") == 0) good = parse_u32(v, &depth) && (depth == 1u || depth == 2u);

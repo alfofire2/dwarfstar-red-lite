@@ -419,6 +419,22 @@ int32_t rl_tokenizer_encode(const rl_tokenizer *t, const char *text, size_t text
     return (int32_t)count;
 }
 
+int32_t rl_tokenizer_encode_spans(const rl_tokenizer *t, const char *text, const rl_text_span *spans, uint32_t span_count,
+                                  uint32_t *out, size_t out_cap, char *error, size_t error_cap) {
+    size_t total = 0;
+    for (uint32_t i = 0; i < span_count;) {
+        size_t end = spans[i].offset + spans[i].length;
+        uint32_t j = i + 1u;
+        while (j < span_count && !spans[j].data == !spans[i].data) { end = spans[j].offset + spans[j].length; j++; }   /* a run of one kind */
+        const int32_t n = rl_tokenizer_encode(t, text + spans[i].offset, end - spans[i].offset, !spans[i].data,
+                                              out ? out + total : NULL, out_cap > total ? out_cap - total : 0, error, error_cap);
+        if (n < 0) return -1;
+        total += (size_t)n;
+        i = j;
+    }
+    return (int32_t)total;
+}
+
 int32_t rl_tokenizer_decode(const rl_tokenizer *t, uint32_t id, char *out, size_t out_cap) {
     if (!t || id >= t->vocab || !out) return -1;
     const char *piece = t->model->tokens[id];

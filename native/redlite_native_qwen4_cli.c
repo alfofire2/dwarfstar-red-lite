@@ -381,11 +381,17 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
 static uint32_t *encode_request(const rl_tokenizer *tk, const char *body, size_t len, uint32_t *count, char *err, size_t cap) {
     rl_chat_request req;
     if (!rl_chat_request_parse(body, len, &req, err, cap)) return NULL;
-    char *prompt = rl_server_qwen4_effort(&req, err, cap) ? rl_server_prompt(&req, RL_TOOLS_QWEN4) : NULL;
+    rl_text_span *spans = NULL;
+    uint32_t span_count = 0;
+    char *prompt = rl_server_qwen4_effort(&req, err, cap) ? rl_server_prompt_spans(&req, RL_TOOLS_QWEN4, &spans, &span_count) : NULL;
     rl_chat_request_free(&req);
     if (!prompt) { if (!err[0]) snprintf(err, cap, "out of memory"); return NULL; }
-    uint32_t *ids = encode(tk, prompt, strlen(prompt), 0, 1, count, err, cap);
-    free(prompt);
+    const size_t plen = strlen(prompt);
+    uint32_t *ids = (uint32_t *)malloc((plen + 1u) * sizeof(uint32_t));
+    const int32_t n = ids ? rl_tokenizer_encode_spans(tk, prompt, spans, span_count, ids, plen + 1u, err, cap) : -1;
+    free(prompt); free(spans);
+    if (n < 0) { free(ids); if (!err[0]) snprintf(err, cap, "out of memory"); return NULL; }
+    *count = (uint32_t)n;
     return ids;
 }
 

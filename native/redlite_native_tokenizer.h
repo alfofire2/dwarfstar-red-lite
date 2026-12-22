@@ -41,6 +41,13 @@ int rl_tokenizer_is_eog(const rl_tokenizer *t, uint32_t id); /* end-of-generatio
 int32_t rl_tokenizer_encode(const rl_tokenizer *t, const char *text, size_t text_len, int parse_special,
                             uint32_t *out, size_t out_cap, char *error, size_t error_cap);
 
+/* dev87: text covered by consecutive spans; a data span is encoded as plain text (parse_special 0), a control span with
+ * special tokens parsed, each run of same-kind spans on its own and the ids appended. Same return as rl_tokenizer_encode
+ * (out_cap must hold the ids: text_len + 1 is always enough). */
+typedef struct { size_t offset, length; int data; } rl_text_span;
+int32_t rl_tokenizer_encode_spans(const rl_tokenizer *t, const char *text, const rl_text_span *spans, uint32_t span_count,
+                                  uint32_t *out, size_t out_cap, char *error, size_t error_cap);
+
 /* Decode one token to UTF-8 bytes (control tokens decode to their literal text). Returns bytes written or -1. */
 int32_t rl_tokenizer_decode(const rl_tokenizer *t, uint32_t id, char *out, size_t out_cap);
 
