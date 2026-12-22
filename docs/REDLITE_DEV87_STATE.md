@@ -43,10 +43,13 @@ the file length before it is used. `--state-max-mib` (default 8192) trims the di
 
 - A request whose prompt neither extends the live state nor returns to the mark looks in the store for the longest prefix
   strictly shorter than the prompt (the last token's logits come from the prefill), loads it and prefills the rest.
-- That prefill stores two checkpoints (skipped when the file exists): at the largest chunk-aligned position at or before
+- That prefill stores two checkpoints (skipped when the file exists): at the largest position on the grid at or before
   the **first user turn** (system prompt and tools: a new task with the same system prompt and tools hits it) and at the
-  largest chunk-aligned position before the end. Only from a chunk-aligned start (0 or a restored checkpoint), so the
-  chunks equal a cold run's.
+  largest position on the grid before the end. The grid is 512 tokens (the chunk, when `--batch` is smaller): since the
+  default chunk became 2048 ([DEV87 prompt](REDLITE_DEV87_PROMPT.md)) the grid no longer is the chunk, so a system
+  prompt shorter than 2048 tokens keeps its checkpoint. A chunk ends at each checkpoint position, with or without
+  `--state-dir`, and only from a start on the grid (0 or a restored checkpoint): a restored run, the run that stored
+  and a cold run on a server without the store ingest the same chunks.
 - The first user turn is found in the ids: the first `<|im_start|>` followed by `user`. Control tokens come only from the
   template (message text, tool results and the system prompt are encoded as data since the data-spans change), so no
   second render and no search in the text is needed, and a "user" line inside the system prompt cannot match.
@@ -94,7 +97,7 @@ refuses to start; the Qwen3 server and `redlite-generate`, which share the store
 - Checkpoints are written only by a prefill that starts from nothing or from a restored checkpoint, as dev43; a long
   conversation that grows through the in-memory reuse stores nothing after its first prompt.
 - A file is valid for one build of the server (the build tag), one chunk size, one n-gram table and MTP on or off.
-- No checkpoint inside a chunk, none for a prompt shorter than one chunk, nothing at the end of an answer.
+- No checkpoint off the 512-token grid, none for a prompt shorter than 512 tokens, nothing at the end of an answer.
 - Not measured: 24 GiB Macs, depth 2 with `--state-dir` (the checkpoint is taken at prefill, before any draft), a store on
   a slow disk, the Qwen4 server under `redlite delegate`.
 - The size is the float32 cache's; see above for the one reduction proposed.

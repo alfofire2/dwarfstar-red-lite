@@ -279,6 +279,42 @@ static NSString * const kQwen4Source = @
 "    }\n"
 "    for (uint m = 0; m < nm; ++m) rp[m * 32u] = s[m];\n"
 "}\n"
+/* dev87: q4_dn_state_sg with four rows per SIMD group, the default (the four rows of a group are of one head: S % 4 ==
+ * 0). Lane l holds the same values of each row; the gate scalars, q and k are read and computed once for the four. Each
+ * row's sums are written in the order of q4_dn_state_sg, but under Metal's fast math the result is not bit for bit the
+ * same (docs/REDLITE_DEV87_PROMPT.md): redlite-qwen4-metal-test holds the two within a bound */
+"kernel void q4_dn_state_r4(device const float *cs [[buffer(0)]], device const float *ba [[buffer(1)]], device const float *dt [[buffer(2)]], device const float *a [[buffer(3)]],\n"
+"    device float *rec [[buffer(4)]], device float *core [[buffer(5)]], constant q4_dn_p &p [[buffer(6)]], device float *snap [[buffer(7)]], device float *snap2 [[buffer(8)]],\n"
+"    uint tg [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {\n"
+"    const uint S = p.S; const uint row = (tg * 4u + uint(sg)) * 4u; const uint h = row / S; const uint j = row - h * S; if (h >= p.nv) return;\n"
+"    const uint kh = h % p.nk; const uint key_dim = S * p.nk; const uint channels = 2u * key_dim + S * p.nv; const uint nm = S / 32u;\n"
+"    const ulong at = (ulong(h) * S + j) * S + lane; device float *rp = rec + at;\n"
+"    float s[4][4];\n"
+"    for (uint r = 0; r < 4u; ++r) for (uint m = 0; m < 4u; ++m) s[r][m] = m < nm ? rp[r * S + m * 32u] : 0.0f;\n"
+"    for (uint t = 0; t < p.ntok; ++t) {\n"
+"        device const float *ct = cs + t * channels; device const float *bt = ba + t * 2u * p.nv;\n"
+"        device const float *q = ct + kh * S + lane; device const float *k = ct + key_dim + kh * S + lane;\n"
+"        const float beta = q4_sigmoid(bt[h]);\n"
+"        const float x = bt[p.nv + h] + dt[h];\n"
+"        const float ex = exp(min(x, 20.0f));\n"
+"        const float sp = x > 20.0f ? x : (x < -8.0f ? ex * (1.0f - 0.5f * ex) : log(1.0f + ex));\n"
+"        const float decay = exp(sp * a[h]);\n"
+"        float kv[4], qv[4]; for (uint m = 0; m < 4u; ++m) { kv[m] = m < nm ? k[m * 32u] : 0.0f; qv[m] = m < nm ? q[m * 32u] : 0.0f; }\n"
+"        float part[4];\n"
+"        for (uint r = 0; r < 4u; ++r) { part[r] = 0.0f; for (uint m = 0; m < 4u; ++m) { s[r][m] *= decay; part[r] += s[r][m] * kv[m]; } }\n"
+"        float sum[4]; for (uint r = 0; r < 4u; ++r) sum[r] = simd_sum(part[r]);\n"
+"        float o[4];\n"
+"        for (uint r = 0; r < 4u; ++r) {\n"
+"            const float delta = (ct[2u * key_dim + h * S + j + r] - sum[r]) * beta;\n"
+"            o[r] = 0.0f;\n"
+"            for (uint m = 0; m < 4u; ++m) { s[r][m] += kv[m] * delta; if (m < nm) o[r] += s[r][m] * qv[m]; }\n"
+"        }\n"
+"        for (uint r = 0; r < 4u; ++r) o[r] = simd_sum(o[r]);\n"
+"        if (lane == 0) for (uint r = 0; r < 4u; ++r) core[t * S * p.nv + h * S + j + r] = o[r] * p.scale;\n"
+"        if (t < p.snap) { device float *sp = t == 0u ? snap : snap2; for (uint r = 0; r < 4u; ++r) for (uint m = 0; m < nm; ++m) sp[at + r * S + m * 32u] = s[r][m]; }\n"
+"    }\n"
+"    for (uint r = 0; r < 4u; ++r) for (uint m = 0; m < nm; ++m) rp[r * S + m * 32u] = s[r][m];\n"
+"}\n"
 /* RMSNorm per value head, times sigmoid(z); one thread per (token, value head) */
 "kernel void q4_dn_tail(device float *core [[buffer(0)]], device const float *norm [[buffer(1)]], device const float *z [[buffer(2)]],\n"
 "    constant q4_dn_p &p [[buffer(3)]], uint h [[thread_position_in_grid]]) {\n"
@@ -787,7 +823,8 @@ typedef struct {
     id<MTLComputePipelineState> p_rowsb[7];   /* stage 4: the prefill's batched row kernels, in the order q4m_mm picks them */
     id<MTLComputePipelineState> p_dq[7];      /* the prefill's whole-matrix dequantizers rl_dq_*, same order (none for F32) */
     int par_router;                           /* prefill: the CPU router of a chunk's tokens on GCD threads (RL_QWEN4_PAR_ROUTER=0: one thread) */
-    int gemm;                                 /* prefill chunks of 32 tokens or more: dequantize + MPS GEMM (RL_QWEN4_GEMM=0: rl_rowsb_*) */
+    int gemm;                                 /* prefill chunks of gemm_min tokens or more: dequantize + MPS GEMM (RL_QWEN4_GEMM=0: rl_rowsb_*) */
+    uint32_t gemm_min;                        /* RL_QWEN4_GEMM_MIN, default 20 (32 until dev87; verify rows never take this path) */
     id<MTLBuffer> wdq;                        /* the float32 matrix of the GEMM (grown to the largest one) */
     NSMutableDictionary *mps_gemm;
     id<MTLComputePipelineState> p_attn_gqa, p_attn_split, p_attn_split_g, p_attn_merge;   /* the engine's decode attention (dev18, dev26, dev35) */
@@ -799,8 +836,10 @@ typedef struct {
     int attn_engine;                          /* decode over every position: the engine's kernels (RL_QWEN4_ATTN=0: the naive ones) */
     id<MTLComputePipelineState> p_attn_fa2;
     int attn_fa;                              /* prefill chunks over every position: the engine's tiled attn_fa_b2 (RL_QWEN4_ATTN_FA=0: the naive kernels) */
-    id<MTLComputePipelineState> p_dn_state_sg;
-    int state_sg;                             /* DeltaNet recurrence: a SIMD group per state row (RL_QWEN4_STATE_SG=0: a thread) */
+    int attn_split;                           /* dev87: a chunk that crosses the indexer's top-k: its first tokens on attn_fa_b2, the rest over their
+                                               * cell rows (RL_QWEN4_ATTN_SPLIT=0: the whole chunk over cell rows) */
+    id<MTLComputePipelineState> p_dn_state_sg, p_dn_state_r4;
+    int state_sg;                             /* DeltaNet recurrence (RL_QWEN4_STATE_SG): 0 a thread per state row, 1 a SIMD group per row, 2 per 4 rows (default) */
     id<MTLComputePipelineState> p_rows_wide, p_sh_gu;
     int ffn_fuse;                             /* decode FFN in fewer dispatches: router + scalar gate, shared gate + up + SiLU,
                                                * expert down + sum + residual write (RL_QWEN4_FFN_FUSE=0: one per product) */
@@ -1254,7 +1293,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                 {&e->p_rows_iq3, e->lib, @"rl_rows_iq3"}, {&e->p_rows2_f32, e->lib, @"rl_rows2_f32"}, {&e->p_rows2_q4k, e->lib, @"rl_rows2_q4k"},
                 {&e->p_rows2_q5k, e->lib, @"rl_rows2_q5k"}, {&e->p_rows2_q6k, e->lib, @"rl_rows2_q6k"}, {&e->p_rows2_iq2xxs, e->lib, @"rl_rows2_iq2xxs"},
                 {&g->p_rms, lib, @"q4_rms"}, {&g->p_hc_lo, lib, @"q4_hc_lo"}, {&g->p_hc_mix, lib, @"q4_hc_mix"}, {&g->p_hc_write, lib, @"q4_hc_write"},
-                {&g->p_dn_conv, lib, @"q4_dn_conv"}, {&g->p_dn_state, lib, @"q4_dn_state"}, {&g->p_dn_state_sg, lib, @"q4_dn_state_sg"}, {&g->p_dn_tail, lib, @"q4_dn_tail"},
+                {&g->p_dn_conv, lib, @"q4_dn_conv"}, {&g->p_dn_state, lib, @"q4_dn_state"}, {&g->p_dn_state_sg, lib, @"q4_dn_state_sg"}, {&g->p_dn_state_r4, lib, @"q4_dn_state_r4"}, {&g->p_dn_tail, lib, @"q4_dn_tail"},
                 {&g->p_idx_pool, lib, @"q4_idx_pool"}, {&g->p_idx_qprep, lib, @"q4_idx_qprep"}, {&g->p_idx_score, lib, @"q4_idx_score"},
                 {&g->p_attn_prep, lib, @"q4_attn_prep"}, {&g->p_attn_score, lib, @"q4_attn_score"}, {&g->p_attn_soft, lib, @"q4_attn_soft"},
                 {&g->p_attn_out, lib, @"q4_attn_out"}, {&g->p_sh_act, lib, @"q4_sh_act"}, {&g->p_rows_wide, lib, @"q4_rows_wide"}, {&g->p_sh_gu, lib, @"q4_sh_gu"}, {&g->p_ple_gate, lib, @"q4_ple_gate"}, {&g->p_ple_conv, lib, @"q4_ple_conv"},
@@ -1356,15 +1395,20 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
             g->prefill_gather = (!pg || atoi(pg) != 0) && g->attn_gather && D == 256u && in->n_head % in->n_head_kv == 0u &&
                                 in->n_head / in->n_head_kv <= 8u && g->p_attn_gsplit_gb.maxTotalThreadsPerThreadgroup >= 256u &&
                                 g->p_attn_gmerge.maxTotalThreadsPerThreadgroup >= D;
+            const char *sp = getenv("RL_QWEN4_ATTN_SPLIT");
+            g->attn_split = (!sp || atoi(sp) != 0) && g->attn_fa && g->prefill_gather;
             g->attn_ml = q4m_buf(g, (size_t)in->n_head * nblocks * 2u * sizeof(float));
             g->attn_acc = q4m_buf(g, (size_t)in->n_head * nblocks * D * sizeof(float));
             if (!g->attn_ml || !g->attn_acc) { snprintf(error, cap, "attention partial allocation failed"); goto fail; }
             const char *se = getenv("RL_QWEN4_STATE_SG");
-            g->state_sg = (!se || atoi(se) != 0) && S % 32u == 0u && S <= 128u;
+            const int sv = se ? atoi(se) : 2;
+            g->state_sg = S % 32u != 0u || S > 128u || sv == 0 ? 0 : sv == 1 ? 1 : 2;
             const char *pr = getenv("RL_QWEN4_PAR_ROUTER");
             g->par_router = !pr || atoi(pr) != 0;
             const char *ge = getenv("RL_QWEN4_GEMM");
             g->gemm = !ge || atoi(ge) != 0;
+            const char *gm = getenv("RL_QWEN4_GEMM_MIN");
+            g->gemm_min = gm && atoi(gm) > 3 ? (uint32_t)atoi(gm) : 20u;   /* dev87: the row kernels cost about 5 ms a token, this path about 75 ms a chunk */
             g->mps_gemm = [NSMutableDictionary dictionary];
             const char *we = getenv("RL_QWEN4_ROWS_WIDE");
             g->rows_wide = (!we || atoi(we) != 0) && g->p_rows_wide.maxTotalThreadsPerThreadgroup >= 256u;
@@ -1860,7 +1904,7 @@ static void q4m_rows(Q4Metal *g, const mweight *w, id<MTLBuffer> x, NSUInteger x
 /* out[t][r] = W[r] . x[t] for t < ntok, one dispatch: the batched row kernels of the Qwen3-Next prefill (rl_rowsb_*,
  * enc_rowsb of redmetal_engine_prefill.m), which decode each weight block once for eight tokens. One token takes the
  * decode kernels above. */
-/* out (ntok x rows) = x (ntok x cols) W^T for a chunk of 32 tokens or more, as the Qwen3-Next prefill's enc_gemm does it:
+/* out (ntok x rows) = x (ntok x cols) W^T for a chunk of gemm_min tokens or more, as the Qwen3-Next prefill's enc_gemm does it:
  * the matrix dequantized to float32 (rl_dq_*; an F32 matrix as it is), then Apple's f32 GEMM. 0: not done (shape, memory) */
 /* the MTP verify: out rows of nv = 2 or 3 activation vectors (vector r at x + xoff + r * cols floats into out + ooff + r *
  * rows floats) in one dispatch, each row's sum in the order q4m_rows computes it for one vector (q4_rows_wide2 and the
@@ -1914,7 +1958,7 @@ static void q4m_rowsv(Q4Metal *g, const mweight *w, id<MTLBuffer> x, NSUInteger 
 }
 
 static int q4m_gemm(Q4Metal *g, const mweight *w, int k, id<MTLBuffer> x, NSUInteger xoff, id<MTLBuffer> out, NSUInteger ooff, uint32_t ntok) {
-    if (!g->gemm || ntok < 32u || w->cols % 8u || (k && !g->p_dq[k]) || (!k && w->off % 16u) || xoff % 16u || ooff % 16u) return 0;
+    if (!g->gemm || ntok < g->gemm_min || w->cols % 8u || (k && !g->p_dq[k]) || (!k && w->off % 16u) || xoff % 16u || ooff % 16u) return 0;
     const NSUInteger floats = (NSUInteger)w->rows * w->cols;
     if (k && g->wdq.length < floats * 4u) {
         g->wdq = [g->eng->dev newBufferWithLength:floats * 4u options:MTLResourceStorageModePrivate];
@@ -2035,10 +2079,12 @@ static void q4m_deltanet(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t
     [enc setBytes:&p length:sizeof(p) atIndex:6]; [enc setBuffer:g->vrows ? t->rec_snap : t->rec_state offset:0 atIndex:7];
     [enc setBuffer:g->vrows == 3u ? t->rec_snap2 : t->rec_state offset:0 atIndex:8];
     /* each state row steps through the chunk: a SIMD group per row, 4 rows per threadgroup (else one thread per row) */
-    if (g->state_sg) {
-        [enc setComputePipelineState:g->p_dn_state_sg];
-        [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)nv * S / 4u, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    if (g->state_sg) {   /* 2: 4 rows per SIMD group, 16 per threadgroup */
+        const int r4 = g->state_sg == 2;
+        [enc setComputePipelineState:r4 ? g->p_dn_state_r4 : g->p_dn_state_sg];
+        [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)nv * S / (r4 ? 16u : 4u), 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
         g->n_disp++;
+        g->stats.dn_r4 += (uint64_t)r4;
     } else q4m_1d(g, g->p_dn_state, (NSUInteger)nv * S);
     [enc setBuffer:g->core offset:0 atIndex:0]; [enc setBuffer:t->ssm_norm offset:0 atIndex:1];
     [enc setBuffer:g->qkvz offset:(NSUInteger)channels * 4u atIndex:2]; [enc setBytes:&p length:sizeof(p) atIndex:3];
@@ -2210,18 +2256,28 @@ static void q4m_attention(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *
         q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
         return;
     }
-    if (ntok > 1u && g->attn_fa && (p0 + ntok) / in->kpool <= in->idx_top_k / in->kpool) {
-        /* a chunk whose tokens all attend every position 0..own: the Qwen3-Next prefill's tiled attention (dev65's
+    /* the chunk's first nd tokens attend every position 0..own ((pos + 1) / kpool <= top-k blocks): the whole chunk, or
+     * (dev87) the part of a chunk that crosses that position before it, when the rest has the split-K path below */
+    const uint32_t gb_blk = 256u, gb_nbmax = (g->max_cells + gb_blk - 1u) / gb_blk;
+    const uint32_t gb_room = (uint32_t)(((size_t)in->context + 31u) / 32u / gb_nbmax);   /* tokens whose partials fit attn_ml / attn_acc */
+    const uint32_t dense_end = (in->idx_top_k / in->kpool + 1u) * in->kpool - 1u;
+    uint32_t nd = ntok > 1u && g->attn_fa && p0 < dense_end ? (ntok < dense_end - p0 ? ntok : dense_end - p0) : 0u;
+    if (nd < ntok && !(g->attn_split && gb_room >= 1u)) nd = 0u;
+    if (nd) {
+        /* tokens that all attend every position 0..own: the Qwen3-Next prefill's tiled attention (dev65's
          * attn_fa_b2, 16 tokens x a query head per threadgroup, key blocks of 32) on the same K/V and gate layout */
         [enc setComputePipelineState:g->p_attn_fa2];
         [enc setBuffer:g->query offset:0 atIndex:0]; [enc setBuffer:t->kcache offset:0 atIndex:1]; [enc setBuffer:t->vcache offset:0 atIndex:2];
         [enc setBuffer:g->agate offset:0 atIndex:3]; [enc setBuffer:g->gated offset:0 atIndex:4];
         [enc setBytes:&D length:4 atIndex:5]; [enc setBytes:&nq length:4 atIndex:6]; [enc setBytes:&nkv length:4 atIndex:7];
-        [enc setBytes:&p0 length:4 atIndex:8]; [enc setBytes:&ntok length:4 atIndex:9];
-        [enc dispatchThreadgroups:MTLSizeMake(nq, (ntok + 15u) / 16u, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        [enc setBytes:&p0 length:4 atIndex:8]; [enc setBytes:&nd length:4 atIndex:9];
+        [enc dispatchThreadgroups:MTLSizeMake(nq, (nd + 15u) / 16u, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
         g->n_disp++;
-        q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
-        return;
+        if (nd == ntok) {
+            q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
+            return;
+        }
+        g->stats.attn_split++;
     }
     /* past the indexer's top-k: split-K over the cell rows (q4_attn_gsplit[_g] for a decode step, q4_attn_gsplit_gb
      * for a prefill chunk); the naive kernels below (a thread per score, one per output value; 1.2 ms per layer for one
@@ -2232,11 +2288,9 @@ static void q4m_attention(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *
         q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
         return;
     }
-    const uint32_t gb_blk = 256u, gb_nbmax = (g->max_cells + gb_blk - 1u) / gb_blk;
-    const uint32_t gb_room = (uint32_t)(((size_t)in->context + 31u) / 32u / gb_nbmax);   /* tokens whose partials fit attn_ml / attn_acc */
     if (g->prefill_gather && gb_room >= 1u) {   /* split-K over each token's cell row, gb_room tokens per dispatch */
         const uint32_t blk = gb_blk, nbmax = gb_nbmax, mc = g->max_cells, T = gb_room;
-        for (uint32_t z0 = 0; z0 < ntok; z0 += T) {
+        for (uint32_t z0 = nd; z0 < ntok; z0 += T) {
             const uint32_t nz = ntok - z0 < T ? ntok - z0 : T;
             const NSUInteger qo = (NSUInteger)z0 * nq * D * 4u;
             [enc setComputePipelineState:g->p_attn_gsplit_gb];

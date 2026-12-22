@@ -1,0 +1,186 @@
+{
+  "id": "dev87-qwen4-deltanet-r4",
+  "machine": "Apple M4 Max 48 GiB",
+  "os": "macOS 27.3.1",
+  "date": "2026-12-22",
+  "commit": "8b1da41 plus working tree",
+  "power": "100 W charger, battery 77 to 80 %",
+  "model": "Qwen4-35B-A3B, ISTA-DASLab GSQ-RCO IQ3_S part 1 with UD-Q4_K_XL part 2 as --ple",
+  "commands": {
+    "speed": "RL_QWEN4_STATE_SG=1|2 redlite-qwen4 generate MODEL --ple TABLE --prompt TEXT --chat --metal --batch 512 --cache-mib 18432 --threads 12 --max-tokens N [--mtp]",
+    "decode": "N = 400, TEXT = the interval-tree code prompt (plain and mtp)",
+    "long": "N = 16, TEXT = 30167 bytes of repeated docs/FINDINGS.md paragraphs, 9744 prompt tokens",
+    "short": "N = 16, TEXT = the first 6200 bytes of the long text, 1912 prompt tokens",
+    "profiles": "RL_QWEN4_PROFILE=1 (decode), 3 and 4 (the 9744-token prompt)",
+    "metal_check": "REDLITE_QWEN4_CACHE_MIB=18432 REDLITE_QWEN4_PLE=TABLE scripts/dev/qwen4_metal_check.sh MODEL --long",
+    "server_check": "python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --mtp"
+  },
+  "protocol": "per series one discarded warm-up (sg2), then 1 2 2 1 1 2 2 1; 30 s apart (decode), 45 s (prefill)",
+  "series": {
+    "plain": {
+      "figure": "decode tok/s",
+      "warmup_discarded_sg2": 56.24,
+      "sg1": [
+        68.71,
+        71.35,
+        71.33,
+        71.35
+      ],
+      "sg2": [
+        71.5,
+        71.42,
+        71.9,
+        71.16
+      ],
+      "median_sg1": 71.34,
+      "median_sg2": 71.46,
+      "gain_percent": 0.17
+    },
+    "mtp": {
+      "figure": "decode tok/s",
+      "warmup_discarded_sg2": 84.93,
+      "sg1": [
+        84.9,
+        84.79,
+        85.74,
+        84.78
+      ],
+      "sg2": [
+        84.94,
+        86.16,
+        86.06,
+        85.07
+      ],
+      "median_sg1": 84.84,
+      "median_sg2": 85.56,
+      "gain_percent": 0.85
+    },
+    "long": {
+      "figure": "prompt tok/s",
+      "warmup_discarded_sg2": 442.65,
+      "sg1": [
+        822.71,
+        798.65,
+        819.07,
+        817.77
+      ],
+      "sg2": [
+        872.33,
+        865.36,
+        864.09,
+        860.12
+      ],
+      "median_sg1": 818.42,
+      "median_sg2": 864.73,
+      "gain_percent": 5.66
+    },
+    "short": {
+      "figure": "prompt tok/s",
+      "warmup_discarded_sg2": 849.33,
+      "sg1": [
+        818.31,
+        806.32,
+        815.48,
+        804.46
+      ],
+      "sg2": [
+        851.68,
+        855.38,
+        846.48,
+        855.52
+      ],
+      "median_sg1": 810.9,
+      "median_sg2": 853.53,
+      "gain_percent": 5.26
+    }
+  },
+  "coordinator_series_3_alternated_rounds_1_2": {
+    "decode_400": {
+      "figure": "decode tok/s",
+      "sg1": [
+        62.62,
+        72.21,
+        70.69
+      ],
+      "sg2": [
+        72.89,
+        72.56,
+        73.56
+      ],
+      "median_sg1": 70.69,
+      "median_sg2": 72.89,
+      "gain_percent": 3.11,
+      "note": "first run of sg1 is the first after a pause (outlier)"
+    },
+    "prefill_9744": {
+      "figure": "prompt tok/s",
+      "sg1": [
+        404.14,
+        784.76,
+        782.61
+      ],
+      "sg2": [
+        827.28,
+        822.54,
+        821.99
+      ],
+      "median_sg1": 782.61,
+      "median_sg2": 822.54,
+      "gain_percent": 5.1,
+      "note": "first run of sg1 is the first after a pause (outlier)"
+    }
+  },
+  "texts": "identical between sg1 and sg2 in every series; plain equals --mtp",
+  "profile_per_step_or_chunk_ms": {
+    "profile1_decode_wall": {
+      "sg1": 14.037,
+      "sg2": 13.935
+    },
+    "profile1_decode_gpu_busy": {
+      "sg1": 13.501,
+      "sg2": 13.404
+    },
+    "profile3_chunk_wall": {
+      "sg1": 603.788,
+      "sg2": 594.538
+    },
+    "profile3_chunk_gpu_busy": {
+      "sg1": 558.512,
+      "sg2": 527.427
+    },
+    "profile4_chunk_deltanet_kernels": {
+      "sg1": 60.602,
+      "sg2": 32.707
+    },
+    "profile4_chunk_deltanet_products": {
+      "sg1": 116.488,
+      "sg2": 120.83
+    }
+  },
+  "model_free_logit_difference_sg2_vs_sg1": {
+    "state_64": {
+      "worst_rel": 1.176e-05,
+      "max_abs": 6.723e-05
+    },
+    "state_128": {
+      "worst_rel": 6.553e-06,
+      "max_abs": 4.959e-05
+    },
+    "bound_rel": 0.0002
+  },
+  "real_model_worst_vs_cpu_reference_2545_ids": {
+    "sg2": {
+      "logit_abs": 0.0001221,
+      "layer_rel": 0.00037,
+      "router_near_ties": 6,
+      "block_near_ties": 1
+    },
+    "sg1": {
+      "logit_abs": 0.0001249,
+      "layer_rel": 0.000842,
+      "router_near_ties": 3,
+      "block_near_ties": 1,
+      "source": "same OS, the same day, before this change"
+    }
+  }
+}

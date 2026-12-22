@@ -186,11 +186,12 @@ static void q4_state_store(q4srv *c, const uint32_t *ids, uint32_t n) {
     else fprintf(stderr, "[redlite-qwen4-server] state checkpoint at %u tokens not stored: %s\n", n, err[0] ? err : "write failed");
 }
 
-/* prefill ids[reused .. needed) and store the checkpoints on the way: the position the first user turn starts at, and the end,
- * each rounded down to a chunk (a restored run then ingests the rest in the chunks of a cold one). Only from a chunk-aligned
- * start (0 or a restored checkpoint). */
+/* prefill ids[reused .. needed) from a start on the grid (0 or a restored checkpoint), with a chunk ending at each checkpoint
+ * position: where the first user turn starts, and the end, each rounded down to the grid (512 tokens, or the chunk when
+ * smaller, so a system prompt shorter than a chunk of 2048 has one). With --state-dir the state is stored there. The cuts
+ * depend on the ids alone, so a restored run, the run that stored and a server without --state-dir ingest the same chunks. */
 static int prefill_stored(q4srv *c, const uint32_t *ids, uint32_t needed, uint32_t reused, char *error, size_t cap) {
-    const uint32_t chunk = c->batch;
+    const uint32_t chunk = c->batch < 512u ? c->batch : 512u;
     uint32_t cps[2] = {0u, needed / chunk * chunk}, at = reused;
     for (uint32_t i = 0; i + 1u < needed; ++i)   /* control tokens only come from the template: a user turn in the system prompt is data */
         if (ids[i] == c->special[0] && c->user_id >= 0 && ids[i + 1u] == (uint32_t)c->user_id) { cps[0] = i / chunk * chunk; break; }
@@ -198,7 +199,7 @@ static int prefill_stored(q4srv *c, const uint32_t *ids, uint32_t needed, uint32
         if (cps[k] <= at || cps[k] < chunk || reused % chunk) continue;
         if (!prefill(c, ids + at, cps[k] - at, error, cap)) return 0;
         at = cps[k];
-        q4_state_store(c, ids, at);
+        if (c->states.dir) q4_state_store(c, ids, at);
     }
     return prefill(c, ids + at, needed - at, error, cap);
 }
@@ -252,7 +253,7 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
     }
     error[0] = '\0';
     uint32_t from_disk = 0;
-    const int stored = c->states.dir && !reused;   /* dev87: the disk store takes over where the in-memory state does not apply */
+    const int cold = !reused, stored = c->states.dir && cold;   /* dev87: the disk store takes over where the in-memory state does not apply */
     if (!reused) {
         rl_qwen4_metal_reset(c->m);
         if (c->mtp) memset(c->h_prev, 0, c->W * sizeof(float));
@@ -261,7 +262,7 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
     c->mark_len = 0;
     c->history_len = 0;   /* invalid until this request's ids are in the state */
     const double t_prefill = now_ms();
-    int ok = stored ? prefill_stored(c, ids, (uint32_t)needed, reused, error, cap) : prefill(c, ids + reused, (uint32_t)needed - reused, error, cap);
+    int ok = cold ? prefill_stored(c, ids, (uint32_t)needed, reused, error, cap) : prefill(c, ids + reused, (uint32_t)needed - reused, error, cap);
     const double prefill_ms = now_ms() - t_prefill;
     if (ok) {
         memcpy(c->history, ids, (size_t)needed * sizeof(uint32_t));
@@ -379,7 +380,7 @@ static void usage(FILE *out) {
         "                      FILE (no key on the command line: the process list would show it)\n"
         "  --context N         positions of state (default 32768); a request's prompt must fit, its answer stops at the end\n"
         "  --cache-mib N       routed-expert cache in MiB (default 18432: every expert of ISTA IQ3_S and the MTP block's)\n"
-        "  --batch N           prompt tokens per prefill chunk (default 512, at most 32768 / top-k)\n"
+        "  --batch N           prompt tokens per prefill chunk (default 2048, at most 32768 / top-k)\n"
         "  --mtp               speculative decoding with the file's MTP block (needs every expert resident; exact)\n"
         "  --mtp-depth N       drafts per pass, 1 or 2 (default 1; 2: the second only while the block is sure of both)\n"
         "  --mtp-pmin P        depth 2: the block's least probability of each draft for a second one (default 0.9; 0 = always)\n"
@@ -434,7 +435,7 @@ int main(int argc, char **argv) {
     scfg.nothinking_top_p = 0.8f;
     scfg.nothinking_top_k = 20;
     scfg.nothinking_presence_penalty = 1.5f;
-    uint32_t context = 32768u, cache_mib = 18432u, batch = 512u, threads = 0u;
+    uint32_t context = 32768u, cache_mib = 18432u, batch = 2048u, threads = 0u;
     int reuse = 1, mtp = 0;
     uint32_t depth = 1u;
     float pmin = 0.9f;
