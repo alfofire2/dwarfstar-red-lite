@@ -162,6 +162,9 @@ void rl_qwen4_metal_get_stats(const rl_qwen4 *m, rl_qwen4_metal_stats *out);
  * trace (or NULL): router_ids ([top_k]). Needs stats.mtp. */
 int rl_qwen4_metal_mtp_step(rl_qwen4 *m, const float *h, uint32_t token, uint32_t position, float *logits, float *h_out,
                             rl_qwen4_trace *trace, char *error, size_t cap);
+/* dev87: the next rl_qwen4_metal_mtp_step scores only the first `rows` rows of the output head (0 = all; the logits past
+ * them are -inf), then the setting is cleared. The trunk's head and every verify row stay full. */
+void rl_qwen4_metal_mtp_rows(rl_qwen4 *m, uint32_t rows);
 /* The MTP block over the n tokens of a prompt chunk at positions position.. (its K/V and indexer keys, for the drafts
  * that follow), in one pass as the batched prefill runs a chunk; token i with the trunk's residual at h + i * hc *
  * hidden (the trunk's residual at the position before it). No logits. n = 1 is rl_qwen4_metal_mtp_step without them. */
@@ -199,6 +202,12 @@ void rl_qwen4_print_audit(const rl_qwen4 *m, FILE *out);
 /* The PLE table rows of a token given its predecessors (most recent first, a negative id = none): exposed for tests. */
 void rl_qwen4_ple_rows(const rl_qwen4_info *in, const uint64_t *multipliers, const uint64_t *offsets, const uint64_t *vocab_sizes,
                        uint32_t token, const int32_t *prev, uint64_t *rows);
+
+/* dev87: head rows for one MTP draft, from RL_QWEN4_MTP_DRAFT_ROWS (read once): unset = the rule, 0 = the full head (returns 0),
+ * N = N rows (clamped to vocab). The rule: ids[n - 1] is the token being fed, the 31 before it count too; an id >= 98304
+ * is a miss unless it is one of special[4] (<|im_start|>, <|im_end|>, <think>, </think>); two misses: 0 (the full head),
+ * else 98304. Decided again for every draft. */
+uint32_t rl_qwen4_draft_rows(const uint32_t *ids, uint32_t n, uint32_t vocab, const uint32_t special[4]);
 
 #ifdef __cplusplus
 }

@@ -1,0 +1,160 @@
+{
+  "id": "dev87-qwen4-mtp-draft-head",
+  "machine": "Apple M4 Max 48 GiB",
+  "os": "macOS 27.0.1",
+  "date": "2026-12-22",
+  "commit": "e4d728a plus working tree",
+  "power": "100 W charger, battery 78 %",
+  "model": "Qwen4-35B-A3B, ISTA-DASLab GSQ-RCO IQ3_S part 1 with UD-Q4_K_XL part 2 as --ple",
+  "command": "redlite-qwen4 generate MODEL --ple TABLE --chat --metal --batch 512 --cache-mib 18432 --threads 12 --max-tokens 400 --mtp [--mtp-depth 2] --prompt TEXT (prompts: scripts/dev/qwen4_bench.py CODE_PROMPT and PROSE_PROMPT)",
+  "protocol": "alternated A B A B A B per prompt and depth, 40 s apart; A = RL_QWEN4_MTP_DRAFT_ROWS=0 (full head), B = default rule (98304 rows)",
+  "note": "absolute tok/s are about half of the dev86 record (plain decode 38 here); same binary for A and B, so only the ratio is claimed",
+  "plain_decode_tok_s": {
+    "code": 38.58,
+    "prose": 37.74
+  },
+  "cases": {
+    "depth1_code": {
+      "full_head": {
+        "decode_tok_s": [
+          42.87,
+          44.28,
+          44.13
+        ],
+        "median": 44.13,
+        "mtp_block_ms_per_step": [
+          2.15,
+          2.19,
+          2.21
+        ],
+        "first_draft": "draft kept in 188 (88.7 %)",
+        "fallback": "full head in 212 of 212"
+      },
+      "prefix_head": {
+        "decode_tok_s": [
+          45.18,
+          46.32,
+          47.51
+        ],
+        "median": 46.32,
+        "mtp_block_ms_per_step": [
+          1.59,
+          1.55,
+          1.55
+        ],
+        "first_draft": "draft kept in 188 (88.7 %)",
+        "fallback": "full head in 0 of 212"
+      },
+      "gain_pct": 4.96,
+      "text_identical_A_B_and_plain": true
+    },
+    "depth1_prose": {
+      "full_head": {
+        "decode_tok_s": [
+          39.29,
+          42.15,
+          40.22
+        ],
+        "median": 40.22,
+        "mtp_block_ms_per_step": [
+          2.22,
+          2.21,
+          2.33
+        ],
+        "first_draft": "draft kept in 166 (70.9 %)",
+        "fallback": "full head in 234 of 234"
+      },
+      "prefix_head": {
+        "decode_tok_s": [
+          42.57,
+          42.46,
+          42.56
+        ],
+        "median": 42.56,
+        "mtp_block_ms_per_step": [
+          1.59,
+          1.6,
+          1.58
+        ],
+        "first_draft": "draft kept in 166 (70.9 %)",
+        "fallback": "full head in 0 of 234"
+      },
+      "gain_pct": 5.82,
+      "text_identical_A_B_and_plain": true
+    },
+    "depth2_code": {
+      "full_head": {
+        "decode_tok_s": [
+          43.95,
+          44.26,
+          44.03
+        ],
+        "median": 44.03,
+        "mtp_block_ms_per_step": [
+          2.31,
+          2.31,
+          2.3
+        ],
+        "first_draft": "draft kept in 141 (83.9 %)",
+        "fallback": "full head in 288 of 288"
+      },
+      "prefix_head": {
+        "decode_tok_s": [
+          47.6,
+          47.49,
+          46.85
+        ],
+        "median": 47.49,
+        "mtp_block_ms_per_step": [
+          1.61,
+          1.62,
+          1.64
+        ],
+        "first_draft": "draft kept in 141 (83.9 %)",
+        "fallback": "full head in 0 of 288"
+      },
+      "gain_pct": 7.86,
+      "text_identical_A_B_and_plain": true
+    },
+    "depth2_prose": {
+      "full_head": {
+        "decode_tok_s": [
+          40.06,
+          40.32,
+          40.13
+        ],
+        "median": 40.13,
+        "mtp_block_ms_per_step": [
+          2.42,
+          2.38,
+          2.4
+        ],
+        "first_draft": "draft kept in 151 (70.2 %)",
+        "fallback": "full head in 303 of 303"
+      },
+      "prefix_head": {
+        "decode_tok_s": [
+          43.25,
+          42.71,
+          43.0
+        ],
+        "median": 43.0,
+        "mtp_block_ms_per_step": [
+          1.64,
+          1.66,
+          1.64
+        ],
+        "first_draft": "draft kept in 151 (70.2 %)",
+        "fallback": "full head in 0 of 303"
+      },
+      "gain_pct": 7.15,
+      "text_identical_A_B_and_plain": true
+    }
+  },
+  "exactness": {
+    "qwen4_metal_check": "all lines OK at cache 18432 (decode, prefill x3, greedy chat, verify d1, verify d2, mtp greedy, mtp2 greedy)",
+    "server_check": "QWEN4 SERVER CHECK: YES (--mtp --mtp-depth 1) and YES (--mtp --mtp-depth 2)",
+    "model_free": "redlite-qwen4-metal-test: MTP draft head OK, 205 python tests OK"
+  },
+  "machine_state_note": "2026-12-22: the M4 Max ran in a slow GPU state for most runs of that day (plain decode 35 to 41 tok/s, 24.2 ms of GPU time per token; one run of the same command gave 72.5 tok/s, 13.2 ms). The released 0.10.1 binary gave 38.1 tok/s too, so it is not the code. No thermal warning, 100 W charger, 29 days of uptime. Only the A/B ratio is claimed."
+}

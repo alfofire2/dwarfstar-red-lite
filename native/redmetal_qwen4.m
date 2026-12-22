@@ -814,6 +814,7 @@ typedef struct {
     NSMutableArray *keep;
     q4m_layer *layers;                  /* the trunk's, then the MTP block's when the file has one */
     mweight output, out_hc_di, out_hc_up;
+    uint32_t draft_rows;   /* dev87: head rows of the next rl_qwen4_metal_mtp_step (0 = all), one-shot */
     id<MTLBuffer> out_hc_norm;
     /* the MTP block (dev86): layers[n_layer], eh_proj and the head mixer; mtp: rl_qwen4_metal_mtp_step runs */
     int mtp;
@@ -2312,7 +2313,7 @@ static void q4m_rope_table(uint32_t n_rot, uint32_t position, float freq_base, f
 
 /* the MTP block over n tokens (rl_qwen4_metal_mtp_step, rl_qwen4_metal_mtp_fill): token i's trunk residual at h + i * W,
  * the block's own positions from position */
-typedef struct { const float *h; uint32_t position; } q4m_mtp;
+typedef struct { const float *h; uint32_t position; uint32_t rows; } q4m_mtp;   /* rows: head rows to score (0 = all) */
 
 static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *logits, rl_qwen4_trace *traces, int decode, const q4m_mtp *mtp,
                        char *error, size_t cap) {
@@ -2603,7 +2604,11 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
             if (mtp) q4m_hc_read(g, in, g->mtp_head_norm, &g->mtp_head_di, &g->mtp_head_up, g->final, 0u, 1u);
             else if (g->vrows) q4m_hc_read(g, in, g->out_hc_norm, &g->out_hc_di, &g->out_hc_up, g->final, 0u, g->vrows);   /* every row's logits */
             else q4m_hc_read(g, in, g->out_hc_norm, &g->out_hc_di, &g->out_hc_up, g->final, (NSUInteger)(n - 1u) * W * 4u, 1u);
-            if (logits) q4m_mm(g, &g->output, g->final, 0, g->logits, 0, g->vrows ? g->vrows : 1u);
+            /* dev87: a draft scores only the first mtp->rows rows of the head (the rows are contiguous, w->rows is read by every kernel) */
+            const uint32_t drows = mtp && mtp->rows && mtp->rows < in->vocab ? mtp->rows : 0u;
+            mweight ohead = g->output;
+            ohead.rows = drows ? drows : ohead.rows;
+            if (logits) q4m_mm(g, &ohead, g->final, 0, g->logits, 0, g->vrows ? g->vrows : 1u);
             q4m_split(g, Q4P_HEAD, -1);
             if (!q4m_wait(g, q4m_end(g), "output head", error, cap)) goto out;
             Q4M_T0();
@@ -2632,7 +2637,10 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
                     if (traces[i].sel_out && (p0 + i + 1u) / kp > n_top)
                         memcpy(traces[i].sel_out + (size_t)a * n_top, (const int32_t *)g->sel_dev.contents + ((size_t)a * g->scratch_tokens + i) * n_top, (size_t)n_top * sizeof(int32_t));
             }
-            if (logits) memcpy(logits, g->logits.contents, (g->vrows ? g->vrows : 1u) * (size_t)in->vocab * sizeof(float));
+            if (logits && drows) {
+                memcpy(logits, g->logits.contents, (size_t)drows * sizeof(float));
+                for (uint32_t i = drows; i < in->vocab; ++i) logits[i] = -INFINITY;   /* never drafted: argmax and top_prob ignore them */
+            } else if (logits) memcpy(logits, g->logits.contents, (g->vrows ? g->vrows : 1u) * (size_t)in->vocab * sizeof(float));
             Q4M_CPU(Q4C_LOGITS);
         }
         for (uint32_t i = 0; !mtp && i < n; ++i) {
@@ -2684,6 +2692,10 @@ int rl_qwen4_metal_prefill(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, floa
     return q4m_forward(m, tokens, n, logits, traces, 0, NULL, error, cap);
 }
 
+void rl_qwen4_metal_mtp_rows(rl_qwen4 *m, uint32_t rows) {
+    if (m && m->metal) ((__bridge Q4Metal *)m->metal)->draft_rows = rows;
+}
+
 int rl_qwen4_metal_mtp_step(rl_qwen4 *m, const float *h, uint32_t token, uint32_t position, float *logits, float *h_out,
                             rl_qwen4_trace *trace, char *error, size_t cap) {
     if (!m || !m->metal || !((__bridge Q4Metal *)m->metal)->mtp) {
@@ -2695,14 +2707,15 @@ int rl_qwen4_metal_mtp_step(rl_qwen4 *m, const float *h, uint32_t token, uint32_
     rl_qwen4_trace t;
     if (trace) t = *trace; else memset(&t, 0, sizeof(t));
     t.residual = h_out;
-    const q4m_mtp in = { h, position };
+    const q4m_mtp in = { h, position, ((__bridge Q4Metal *)m->metal)->draft_rows };
+    ((__bridge Q4Metal *)m->metal)->draft_rows = 0;
     return q4m_forward(m, &token, 1u, logits, &t, 1, &in, error, cap);
 }
 
 int rl_qwen4_metal_mtp_fill(rl_qwen4 *m, const float *h, const uint32_t *tokens, uint32_t n, uint32_t position, char *error, size_t cap) {
     if (!m || !m->metal || !((__bridge Q4Metal *)m->metal)->mtp) { snprintf(error, cap, "the Metal backend runs no MTP block"); return 0; }
     if (!h) { snprintf(error, cap, "no trunk residuals for the MTP block"); return 0; }
-    const q4m_mtp in = { h, position };
+    const q4m_mtp in = { h, position, 0u };
     return q4m_forward(m, tokens, n, NULL, NULL, n == 1u, &in, error, cap);
 }
 

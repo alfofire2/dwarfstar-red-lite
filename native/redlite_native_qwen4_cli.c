@@ -167,7 +167,24 @@ typedef struct {
      * depth 1 and 2 both equal; the MTP block's wall time (prompt positions and the two draft steps of each round).
      * --mtp: passes, first drafts kept, second drafts kept and passes of three rows (depth 2) */
     uint32_t mtp_rounds, mtp_hit1, mtp_hit2, mtp_three, mtp_steps; double mtp_prompt_s, mtp_ms;
+    uint32_t mtp_drafts, mtp_full;   /* dev87: drafts with logits, of them on the full head */
 } gen_result;
+
+#ifdef RL_QWEN4_METAL
+/* dev87: the head rows of the next draft. The ids seen are prompt ++ out[0..no) ++ extra (when has_extra); the last one is the token being fed. */
+static void draft_rows(rl_qwen4 *m, const uint32_t *prompt, uint32_t np, const uint32_t *out, uint32_t no, int has_extra, uint32_t extra,
+                       const uint32_t sp[4], gen_result *res) {
+    const uint32_t L = np + no + (has_extra ? 1u : 0u), c = L < 32u ? L : 32u;
+    uint32_t w[32];
+    for (uint32_t i = 0; i < c; ++i) {
+        const uint32_t k = L - c + i;
+        w[i] = k < np ? prompt[k] : k < np + no ? out[k - np] : extra;
+    }
+    const uint32_t rows = rl_qwen4_draft_rows(w, c, rl_qwen4_get_info(m)->vocab, sp);
+    res->mtp_drafts++; res->mtp_full += rows == 0u;
+    rl_qwen4_metal_mtp_rows(m, rows);
+}
+#endif
 
 /* Greedy generation: the prompt ids through the CPU reference or the Metal backend, then the argmax of each step until
  * an end-of-generation token or max_new tokens (out holds max_new ids). The text goes to `text` as it is produced
@@ -204,6 +221,8 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
     const char *fe = getenv("RL_QWEN4_MTP_FILL");   /* 0: the block over the prompt one position at a time */
     const int fill = !fe || atoi(fe) != 0;
     uint32_t *d1 = NULL, *d2 = NULL;
+    const uint32_t sp[4] = { (uint32_t)rl_tokenizer_lookup(tk, "<|im_start|>"), (uint32_t)rl_tokenizer_lookup(tk, "<|im_end|>"),
+                             (uint32_t)rl_tokenizer_lookup(tk, "<think>"), (uint32_t)rl_tokenizer_lookup(tk, "</think>") };
     rl_qwen4_trace *tr = NULL;
     if (ok && mtp) {
         rl_qwen4_metal_stats st;
@@ -269,6 +288,7 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
         if (res->n_new == max_new) break;
         const uint32_t pos = n_prompt + res->n_new - 1u;   /* the position of next; h_prev: the trunk's residual before it */
         double tm = now_ms();
+        draft_rows(m, prompt, n_prompt, out, res->n_new, 0, 0u, sp, res);
         if (!(ok = MTP(next, pos, mlog, depth == 2 ? h_mtp : NULL))) break;
         uint32_t toks[3] = { next, argmax(mlog, vocab), 0u }, n = 2u;
         /* depth 2: a second draft only when the block is sure of the first (p >= pmin), verified only when it is sure
@@ -276,6 +296,7 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
         float p1 = depth == 2 && (pmin > 0.0f || trace) ? top_prob(mlog, vocab, toks[1]) : 1.0f, p2 = 0.0f;
         if (depth == 2 && p1 >= pmin) {   /* the second draft: the block again from its own output and the first draft */
             res->mtp_steps++;
+            draft_rows(m, prompt, n_prompt, out, res->n_new, 1, toks[1], sp, res);
             if (!(ok = rl_qwen4_metal_mtp_step(m, h_mtp, toks[1], pos + 1u, mlog, NULL, NULL, err, cap))) break;
             toks[2] = argmax(mlog, vocab);
             p2 = pmin > 0.0f || trace ? top_prob(mlog, vocab, toks[2]) : 1.0f;
@@ -332,11 +353,13 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
         if (mtp) {   /* a round at the position of `next`: depth 1 from the trunk's residual, depth 2 from the block's own */
             const uint32_t j = res->n_new - 1u, pos = n_prompt + j;
             const double tm = now_ms();
+            draft_rows(m, prompt, n_prompt, out, res->n_new, 0, 0u, sp, res);
             ok = MTP(next, pos, mlog, h_mtp);
             d1[j + 1u] = ok ? argmax(mlog, vocab) : 0u;
             if (ok) {
                 float *keep = h_prev;
                 h_prev = h_mtp;
+                draft_rows(m, prompt, n_prompt, out, res->n_new, 1, d1[j + 1u], sp, res);
                 ok = MTP(d1[j + 1u], pos + 1u, mlog, NULL);
                 h_prev = keep;
                 d2[j + 2u] = ok ? argmax(mlog, vocab) : 0u;
@@ -475,6 +498,9 @@ static int text_command(int argc, char **argv) {
             fprintf(stderr, "%s%s: prompt %u tokens in %.2f s (%.2f tokens/s); generated %u tokens, %u steps in %.2f s (%.2f tokens/s); %s\n",
                     metal ? "Metal backend" : "CPU reference", metal && batch ? " (prompt in prefill chunks)" : "", n, res.prompt_s, res.prompt_s > 0.0 ? n / res.prompt_s : 0.0, res.n_new, res.steps, res.gen_s,
                     res.gen_s > 0.0 && res.steps ? (mtp == 2 ? (double)(res.n_new > 1u ? res.n_new - 1u : 0u) : (double)res.steps) / res.gen_s : 0.0, !ok ? "FAILED" : res.eos ? "stopped at the end-of-generation token" : "stopped at --max-tokens");
+            if (mtp && res.mtp_drafts)
+                fprintf(stderr, "MTP draft head: the full head in %u of %u drafts (%.1f %%), the others on a row prefix (RL_QWEN4_MTP_DRAFT_ROWS)\n",
+                        res.mtp_full, res.mtp_drafts, 100.0 * res.mtp_full / res.mtp_drafts);
             if (mtp == 2 && depth == 1)
                 fprintf(stderr, "MTP speculation: %u two-token passes, draft kept in %u (%.1f %%), %u single steps; %.3f tokens per pass; MTP block %.2f ms per step (%u steps; %.2f s over the prompt positions, in the prompt time)\n",
                         res.mtp_rounds, res.mtp_hit1, res.mtp_rounds ? 100.0 * res.mtp_hit1 / res.mtp_rounds : 0.0, res.steps - res.mtp_rounds,

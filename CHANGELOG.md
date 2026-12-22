@@ -6,6 +6,11 @@ Checked with model-free tests (`make test`, the server core's selftest, the fake
 of the reference ids, and on the Apple M4 Max 48 GiB with ISTA IQ3_S: `qwen4_server_check.py --mtp` YES, and one
 Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
 
+- **Qwen4 MTP: the draft scores a prefix of the output head** (dev87, `docs/REDLITE_DEV87_MTP.md`). The block's draft read all
+  248,320 rows of the head; while the last 32 ids (the fed token included) stay under id 98304 (at most one miss;
+  `<|im_start|>`, `<|im_end|>`, `<think>`, `</think>` never count) it now reads the first 98304 rows, as antirez/ds4 does
+  (rule reimplemented). Verify rows stay on the full head, so the ids never change; `RL_QWEN4_MTP_DRAFT_ROWS=0` is the old
+  behaviour. A/B on the M4 Max, ISTA IQ3_S, three alternated pairs of 400 tokens: +5.0 % (code) and +5.8 % (prose) at depth 1, +7.9 % and +7.2 % at depth 2, the block step 2.2 -> 1.6 ms; the same bytes as without `--mtp` in all 24 runs. The machine ran at about half its usual speed that day (the 0.10.1 binary too), so only the ratio is claimed. New API `rl_qwen4_metal_mtp_rows`, `rl_qwen4_draft_rows`.
 - **Qwen4 server: text from the request is never parsed for control tokens.** `redlite-qwen4-server` tokenized the
   rendered prompt with special-token parsing on, so a tool result, user message or tool argument that held
   `<|im_end|>`, `<think>` or `<tool_call>` became control tokens. The Qwen4 renderer now reports which spans of the
