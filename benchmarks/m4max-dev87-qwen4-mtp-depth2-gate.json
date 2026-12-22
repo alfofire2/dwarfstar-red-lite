@@ -1,0 +1,108 @@
+{
+  "id": "dev87-qwen4-mtp-depth2-gate",
+  "machine": "Apple M4 Max 48 GiB",
+  "os": "macOS 27.0.1",
+  "date": "2026-12-22",
+  "commit": "3772d24 plus working tree",
+  "power": "100 W charger (pmset -g ac)",
+  "model": "Qwen4-35B-A3B, ISTA-DASLab GSQ-RCO IQ3_S part 1 with UD-Q4_K_XL part 2 as --ple",
+  "command": "redlite-qwen4 generate MODEL --ple TABLE --chat --metal --batch 512 --cache-mib 18432 --threads 12 --max-tokens 400 --prompt TEXT + variant flags (prompts: scripts/dev/qwen4_bench.py CODE_PROMPT and PROSE_PROMPT)",
+  "variants": {
+    "V1": "--mtp",
+    "V2": "RL_QWEN4_MTP_HIST=0 --mtp --mtp-depth 2 (pmin 0.9 alone)",
+    "V3": "--mtp --mtp-depth 2 (history gate and pmin 0.9)",
+    "V4": "--mtp --mtp-depth 2 --mtp-pmin 0 (history gate alone)"
+  },
+  "protocol": "rounds of V1 V2 V3 V4, three rounds per prompt, 40 s apart, one job at a time",
+  "machine_state": {
+    "plain_decode_120_tok_code_tok_s": [
+      67.44,
+      31.64
+    ],
+    "note": "the two plain runs, 40 s apart, gave a fast and a slow GPU state; the variant runs ran at roughly 45 tok/s (depth 1 code), i.e. mostly the slow state, so only ratios between variants are claimed"
+  },
+  "exactness": "all 12 generated texts of each prompt are byte-identical across variants and rounds; qwen4_metal_check.sh (cache 18432): every line OK; qwen4_server_check.py --mtp --mtp-depth 2: QWEN4 SERVER CHECK: YES",
+  "cases": {
+    "code_V1": {
+      "decode_tok_s": [
+        41.88,
+        45.53,
+        46.47
+      ],
+      "median": 45.53,
+      "spread": 4.59,
+      "stats_line": "MTP speculation: 212 two-token passes, draft kept in 188 (88.7 %), 0 single steps; 1.887 tokens per pass; MTP block 1.60 ms per step (453 steps; 0.01 s over the prompt positions, in the prompt time)"
+    },
+    "code_V2": {
+      "decode_tok_s": [
+        47.74,
+        47.28,
+        49.97
+      ],
+      "median": 47.74,
+      "spread": 2.69,
+      "stats_line": "MTP speculation, depth 2: 168 passes (92 of three tokens), first draft kept in 141 (83.9 %), both in 90 (53.6 %), 0 single steps; 2.375 tokens per pass; second drafts tried 92, kept 90, history gate open in 168 passes; MTP block 1.64 ms per step (573 steps; 0.01 s over the prompt positions, in the prompt time)"
+    },
+    "code_V3": {
+      "decode_tok_s": [
+        47.35,
+        47.52,
+        49.57
+      ],
+      "median": 47.52,
+      "spread": 2.22,
+      "stats_line": "MTP speculation, depth 2: 173 passes (82 of three tokens), first draft kept in 146 (84.4 %), both in 80 (46.2 %), 0 single steps; 2.306 tokens per pass; second drafts tried 82, kept 80, history gate open in 128 passes; MTP block 1.62 ms per step (556 steps; 0.04 s over the prompt positions, in the prompt time)"
+    },
+    "code_V4": {
+      "decode_tok_s": [
+        45.92,
+        47.13,
+        47.27
+      ],
+      "median": 47.13,
+      "spread": 1.35,
+      "stats_line": "MTP speculation, depth 2: 169 passes (106 of three tokens), first draft kept in 146 (86.4 %), both in 85 (50.3 %), 0 single steps; 2.367 tokens per pass; second drafts tried 106, kept 85, history gate open in 106 passes; MTP block 1.57 ms per step (559 steps; 0.01 s over the prompt positions, in the prompt time)"
+    },
+    "prose_V1": {
+      "decode_tok_s": [
+        43.21,
+        39.27,
+        42.45
+      ],
+      "median": 42.45,
+      "spread": 3.94,
+      "stats_line": "MTP speculation: 234 two-token passes, draft kept in 166 (70.9 %), 0 single steps; 1.709 tokens per pass; MTP block 1.53 ms per step (456 steps; 0.04 s over the prompt positions, in the prompt time)"
+    },
+    "prose_V2": {
+      "decode_tok_s": [
+        41.36,
+        44.75,
+        42.51
+      ],
+      "median": 42.51,
+      "spread": 3.39,
+      "stats_line": "MTP speculation, depth 2: 215 passes (42 of three tokens), first draft kept in 151 (70.2 %), both in 34 (15.8 %), 0 single steps; 1.860 tokens per pass; second drafts tried 42, kept 34, history gate open in 215 passes; MTP block 1.57 ms per step (544 steps; 0.01 s over the prompt positions, in the prompt time)"
+    },
+    "prose_V3": {
+      "decode_tok_s": [
+        42.56,
+        43.82,
+        41.6
+      ],
+      "median": 42.56,
+      "spread": 2.22,
+      "stats_line": "MTP speculation, depth 2: 229 passes (11 of three tokens), first draft kept in 161 (70.3 %), both in 10 (4.4 %), 0 single steps; 1.747 tokens per pass; second drafts tried 11, kept 10, history gate open in 64 passes; MTP block 1.61 ms per step (481 steps; 0.01 s over the prompt positions, in the prompt time)"
+    },
+    "prose_V4": {
+      "decode_tok_s": [
+        31.07,
+        41.64,
+        41.21
+      ],
+      "median": 41.21,
+      "spread": 10.57,
+      "stats_line": "MTP speculation, depth 2: 225 passes (48 of three tokens), first draft kept in 157 (69.8 %), both in 18 (8.0 %), 0 single steps; 1.778 tokens per pass; second drafts tried 48, kept 18, history gate open in 48 passes; MTP block 1.59 ms per step (504 steps; 0.01 s over the prompt positions, in the prompt time)"
+    }
+  },
+  "outcome": "negative: the history gate added nothing over --mtp-pmin alone and was removed from the tree (docs/WHAT_DID_NOT_WORK.md); the variants V3 and V4 cannot be reproduced with the committed code"
+}

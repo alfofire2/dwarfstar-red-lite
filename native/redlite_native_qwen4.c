@@ -1034,3 +1034,18 @@ void rl_qwen4_print_audit(const rl_qwen4 *m, FILE *out) {
     fprintf(out, "Metal backend by type: float32 copies of %.2f MiB (limit 4096 MiB), %u layers of routed experts without a decoder\n",
             (double)copy / 1048576.0, no_decoder);
 }
+
+uint32_t rl_qwen4_draft_rows(const uint32_t *ids, uint32_t n, uint32_t vocab, const uint32_t special[4]) {
+    static int read; static long env = -1;   /* -1: unset = the rule */
+    if (!read) { const char *e = getenv("RL_QWEN4_MTP_DRAFT_ROWS"); env = e && *e ? atol(e) : -1; read = 1; }
+    if (env >= 0) return env == 0 || (unsigned long)env >= vocab ? 0u : (uint32_t)env;
+    const uint32_t prefix = 98304u;
+    if (vocab <= prefix) return 0u;
+    uint32_t misses = 0;
+    for (uint32_t i = 0; i < 32u && i < n; ++i) {
+        const uint32_t id = ids[n - 1u - i];
+        if (id < prefix || id == special[0] || id == special[1] || id == special[2] || id == special[3]) continue;
+        if (++misses == 2u) return 0u;
+    }
+    return prefix;
+}

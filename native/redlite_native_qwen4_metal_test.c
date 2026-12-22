@@ -286,6 +286,8 @@ static int mtp_check(const char *path, const rl_qwen4_fixture *fx, uint32_t cach
             memcpy(hp_m, res_m, sizeof(hp_m));
         }
     }
+    static float hs_last_h[W];
+    uint32_t hs_last_tok = 0;
     {   /* the block over the first STEPS - 1 positions in one chunk (rl_qwen4_metal_mtp_fill), then the last position's
          * draft against the one after a step per position (mfirst); the chunk sums in another order */
         static float hs[STEPS][W];
@@ -304,10 +306,31 @@ static int mtp_check(const char *path, const rl_qwen4_fixture *fx, uint32_t cach
             !rl_qwen4_metal_mtp_step(m, hs[STEPS - 1u], toks[STEPS - 1u], STEPS - 1u, mlog_m, NULL, NULL, err, sizeof(err))) {
             fprintf(stderr, "qwen4 metal test failed: MTP fill: %s\n", err); goto out;
         }
+        memcpy(hs_last_h, hs[STEPS - 1u], sizeof(hs_last_h)); hs_last_tok = toks[STEPS - 1u];
         const double rf = rel_diff(mlog_m, mfirst[STEPS - 1u], VOCAB, NULL);
         if (rf > TOL) { fprintf(stderr, "qwen4 metal test failed: the draft after a chunked MTP fill differs by %.3e\n", rf); goto out; }
         printf("redlite-qwen4 Metal MTP fill (expert cache %u MiB): OK (the block over %d positions in one chunk, the next draft within %.2e)\n",
                cache_mib, STEPS - 1, rf);
+    }
+    {   /* dev87: a draft over a row prefix (the last position again, as a rejected draft is overwritten): the first VOCAB / 2 logits
+         * are the full head's, the rest -inf, so the argmax is the prefix's, and the setting is one-shot */
+        static float full[VOCAB];
+        const uint32_t half = VOCAB / 2u;
+        memcpy(full, mlog_m, sizeof(full));
+        rl_qwen4_metal_mtp_rows(m, half);
+        if (!rl_qwen4_metal_mtp_step(m, hs_last_h, hs_last_tok, STEPS - 1u, mlog_m, NULL, NULL, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: MTP prefix draft: %s\n", err); goto out; }
+        uint32_t best = 0;
+        for (uint32_t i = 0; i < VOCAB; ++i) {
+            if (i < half ? mlog_m[i] != full[i] : mlog_m[i] != -INFINITY) { fprintf(stderr, "qwen4 metal test failed: the prefix draft's logit %u is %g, not %g\n", i, mlog_m[i], i < half ? full[i] : -INFINITY); goto out; }
+            if (i < half && full[i] > full[best]) best = i;
+        }
+        uint32_t arg = 0;
+        for (uint32_t i = 1; i < VOCAB; ++i) if (mlog_m[i] > mlog_m[arg]) arg = i;
+        if (arg != best) { fprintf(stderr, "qwen4 metal test failed: the prefix draft's argmax %u is not the full head's best of the prefix %u\n", arg, best); goto out; }
+        if (!rl_qwen4_metal_mtp_step(m, hs_last_h, hs_last_tok, STEPS - 1u, mlog_m, NULL, NULL, err, sizeof(err)) || memcmp(mlog_m, full, sizeof(full)) != 0) {
+            fprintf(stderr, "qwen4 metal test failed: the draft after a prefix draft is not the full head's\n"); goto out;
+        }
+        printf("redlite-qwen4 Metal MTP draft head (expert cache %u MiB): OK (a prefix of %u of %d rows: its logits are the full head's, argmax %u, one-shot)\n", cache_mib, half, VOCAB, arg);
     }
     rl_qwen4_metal_get_stats(m, &st);
     printf("redlite-qwen4 Metal MTP test (expert cache %u MiB): OK (%d positions, the block from each backend's own trunk residual: router ids equal,\n"

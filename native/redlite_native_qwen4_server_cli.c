@@ -72,6 +72,7 @@ typedef struct {
     rl_qwen4 *m;
     const rl_qwen4_info *info;
     rl_tokenizer *tk;
+    uint32_t special[4];         /* dev87: <|im_start|>, <|im_end|>, <think>, </think> (the draft head's prefix rule) */
     int reuse, mtp, depth;       /* depth: drafts per pass, 1 or 2 */
     float pmin;                  /* depth 2: the second draft only while the block's probability of each draft is pmin or more */
     uint32_t batch;
@@ -83,6 +84,19 @@ typedef struct {
     uint32_t history_len;
     uint32_t mark_len;           /* the mark is the state after history[0 .. mark_len) (the last prompt) */
 } q4srv;
+
+/* dev87: the head rows of the next draft: history ++ u (the token being fed) ++ extra (the first draft, for the second) */
+static void draft_rows(const q4srv *c, uint32_t u, int has_extra, uint32_t extra, uint32_t *drafts, uint32_t *full) {
+    uint32_t w[32], L = c->history_len + 1u + (has_extra ? 1u : 0u);
+    const uint32_t n = L < 32u ? L : 32u;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t k = L - n + i;
+        w[i] = k < c->history_len ? c->history[k] : k == c->history_len ? u : extra;
+    }
+    const uint32_t rows = rl_qwen4_draft_rows(w, n, c->info->vocab, c->special);
+    (*drafts)++; *full += rows == 0u;
+    rl_qwen4_metal_mtp_rows(c->m, rows);
+}
 
 /* ids through the trunk in chunks of batch (the MTP block over them too, from h_prev); logits: the last token's */
 static int prefill(q4srv *c, const uint32_t *ids, uint32_t n, char *error, size_t cap) {
@@ -184,7 +198,7 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
     free(ids);
     result->cached_tokens = reused;
 
-    uint32_t generated = 0, passes = 0, three = 0, kept = 0, kept2 = 0, singles = 0;
+    uint32_t generated = 0, passes = 0, three = 0, kept = 0, kept2 = 0, singles = 0, drafts = 0, full = 0;
     double first_ms = -1.0;
     int fin = 0;
     const double t_gen = now_ms();
@@ -212,9 +226,11 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
          * trunk runs u and the drafts in one pass; a draft is kept when it is the token sampled from the row before it,
          * and the next token is sampled from the last kept row */
         const uint32_t pos = rl_qwen4_metal_position(c->m), V = c->info->vocab;
+        draft_rows(c, u, 0, 0u, &drafts, &full);
         if (!(ok = rl_qwen4_metal_mtp_step(c->m, c->h_prev, u, pos, c->mlog, c->depth == 2 ? c->h_mtp : NULL, NULL, error, cap))) break;
         uint32_t toks[3] = {u, argmax(c->mlog, V), 0u}, n = 2u;
         if (c->depth == 2 && (c->pmin <= 0.0f || top_prob(c->mlog, V, toks[1]) >= c->pmin)) {
+            draft_rows(c, u, 1, toks[1], &drafts, &full);
             if (!(ok = rl_qwen4_metal_mtp_step(c->m, c->h_mtp, toks[1], pos + 1u, c->mlog, NULL, NULL, error, cap))) break;
             toks[2] = argmax(c->mlog, V);
             if (c->pmin <= 0.0f || top_prob(c->mlog, V, toks[2]) >= c->pmin) n = 3u;
@@ -264,6 +280,7 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
         fprintf(stderr, "[redlite-qwen4-server] prefill %u tok (%u cached%s) %.0f ms (%.1f tok/s), ttft %.0f ms, decode %u tok %.0f ms (%.1f tok/s)\n",
                 fed, reused, rewound ? ", back to the previous prompt's mark" : "", prefill_ms, prefill_ms > 0 ? fed * 1000.0 / prefill_ms : 0.0,
                 first_ms >= 0.0 ? first_ms - t_request : 0.0, generated, gen_ms, generated > 1u ? (generated - 1u) * 1000.0 / gen_ms : 0.0);
+        if (drafts) fprintf(stderr, "[redlite-qwen4-server] MTP draft head: the full head in %u of %u drafts\n", full, drafts);
         if ((passes || singles) && c->depth == 1)
             fprintf(stderr, "[redlite-qwen4-server] MTP: %u two-token passes, draft kept in %u (%.1f %%), %u single steps\n",
                     passes, kept, passes ? 100.0 * kept / passes : 0.0, singles);
@@ -397,6 +414,8 @@ int main(int argc, char **argv) {
     memset(&c, 0, sizeof(c));
     c.tk = tk;
     c.reuse = reuse;
+    { static const char *const nm[4] = { "<|im_start|>", "<|im_end|>", "<think>", "</think>" };
+      for (int i = 0; i < 4; ++i) c.special[i] = (uint32_t)rl_tokenizer_lookup(tk, nm[i]); }
     int rc = 1;
     if (!rl_qwen4_open(model, ple, context, (int)threads, &c.m, error, sizeof(error))) { fprintf(stderr, "Qwen4 open failed: %s\n", error); goto done; }
     c.info = rl_qwen4_get_info(c.m);
