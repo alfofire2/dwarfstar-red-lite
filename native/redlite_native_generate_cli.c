@@ -538,6 +538,7 @@ int main(int argc, char **argv) {
     if (interactive && tokens_out) { fprintf(stderr, "--tokens-out is not supported in interactive mode\n"); return 2; }
     if (interactive && state_dir) { fprintf(stderr, "--state-dir is not supported in interactive mode (use redlite-server)\n"); return 2; }
     if (!max_tokens) { fprintf(stderr, "--max-tokens must be greater than zero\n"); return 2; }
+    if (state_dir && !rl_statecache_dir_ok(state_dir)) fprintf(stderr, "warning: --state-dir %s is not a directory of yours that group and others cannot write: nothing is stored or restored\n", state_dir);
 
     /* no SA_RESTART: Ctrl-C at the interactive prompt interrupts getline() */
     struct sigaction sa;

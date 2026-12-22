@@ -14,7 +14,7 @@ Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
   `rl_qwen4_metal_state_size` / `_save` / `_load`; the store of dev43 gained a generic part the Qwen4 server uses. Cost:
   50.7 KiB per token with `--mtp` (46.7 without) plus 64 MiB, about 708 MiB at 13,000 tokens. Model-free state stream test
   (bit-identical continuation, refused truncated, corrupt and foreign streams); on the M4 Max `qwen4_server_check.py --state`
-  (with and without `--mtp`) YES: the restored request's first token in 0.3 to 1.2 s against 9.7 to 22 s cold (7,168 tokens; observations, the machine's GPU speed varied that day). Checkpoint files are created with mode 0600 (they hold the prompt's ids; the Qwen3 server's too) and the Qwen4 server warns on a state directory that others can write.
+  (with and without `--mtp`) YES: the restored request's first token in 0.3 to 1.2 s against 9.7 to 22 s cold (7,168 tokens; observations, the machine's GPU speed varied that day). Checkpoint files are created with mode 0600 (they hold the prompt's ids; the Qwen3 server's too) and the store works only in a directory of the current user that group and others cannot write: the Qwen4 server refuses any other, the Qwen3 server and `redlite-generate` warn and leave the store off.
 - **Tried and removed: Qwen4 MTP depth 2 gated on acceptance history** (dev87, `docs/REDLITE_DEV87_MTP.md`,
   `docs/WHAT_DID_NOT_WORK.md`). The second draft only after 8 kept first drafts in a row, off below 6 of 8 or after two
   rejected second drafts, as antirez/ds4 does (rule reimplemented). On the M4 Max, ISTA IQ3_S, three alternated rounds

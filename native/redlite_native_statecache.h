@@ -45,6 +45,8 @@ typedef struct {
     void *ctx;
 } rl_statekey;
 
+/* 1 when dir is a directory of the current user that group and others cannot write; find and create refuse any other */
+int rl_statecache_dir_ok(const char *dir);
 void rl_statecache_path(const rl_statecache *c, const rl_statekey *k, const uint32_t *ids, uint32_t n, char *out, size_t cap);
 /* the longest stored prefix of ids[0..count) that fits the key (its length, 0 if none), its file in best */
 uint32_t rl_statecache_find(const rl_statecache *c, const rl_statekey *k, const uint32_t *ids, uint32_t count, char *best, size_t cap);

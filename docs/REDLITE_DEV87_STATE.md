@@ -84,9 +84,10 @@ the restored state would not be the cold one; that needs a float16 cache first (
 ## Privacy of the directory
 
 A checkpoint holds the ids of the prompt it was taken from (the conversation's text) and the state computed from them.
-The files are created with mode 0600 (the Qwen3 server's too, since the store is shared), and the Qwen4 server warns at
-start when the directory belongs to another user or is writable by group or others. Keep `--state-dir` in a directory of
-your own.
+They are also loaded as session state, so a file planted by someone else would steer the model. The files are created
+with mode 0600, and the store works only in a directory that the current user owns and that group and others cannot
+write (`rl_statecache_dir_ok`); a file must be a regular file of the same user. In any other directory the Qwen4 server
+refuses to start; the Qwen3 server and `redlite-generate`, which share the store, warn and neither store nor restore.
 
 ## Scope boundary
 

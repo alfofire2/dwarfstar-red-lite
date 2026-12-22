@@ -557,6 +557,7 @@ int main(int argc, char **argv) {
     pthread_mutex_init(&ctx.mu, NULL);
     pthread_cond_init(&ctx.cv, NULL);
     ctx.states.dir = state_dir;
+    if (state_dir && !rl_statecache_dir_ok(state_dir)) fprintf(stderr, "warning: --state-dir %s is not a directory of yours that group and others cannot write: nothing is stored or restored\n", state_dir);
     {
         double pre_ms = 0.0;
         ctx.speculate = !use_cpu && rl_engine_mtp_enabled(e) && rl_engine_experts_preloaded(e, &pre_ms);

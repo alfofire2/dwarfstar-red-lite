@@ -48,8 +48,16 @@ static int header_ok(const rl_state_header *h, const rl_statekey *k) {
            h->vocab == k->vocab && h->extra == k->extra && h->state_bytes == k->bytes(k->ctx, h->n_ids);
 }
 
+/* dev87: checkpoints hold prompts and are loaded as session state, so the store only works in a directory that the
+ * current user owns and nobody else can write: anything else could hold files planted by another user */
+int rl_statecache_dir_ok(const char *dir) {
+    struct stat sb;
+    return dir && stat(dir, &sb) == 0 && S_ISDIR(sb.st_mode) && sb.st_uid == geteuid() && !(sb.st_mode & (S_IWGRP | S_IWOTH));
+}
+
 /* longest stored prefix of ids[0..count) for this key; 0 if none */
 uint32_t rl_statecache_find(const rl_statecache *c, const rl_statekey *k, const uint32_t *ids, uint32_t count, char *best, size_t cap) {
+    if (!rl_statecache_dir_ok(c->dir)) return 0;
     DIR *d = opendir(c->dir);
     if (!d) return 0;
     char prefix[32];
@@ -89,6 +97,7 @@ FILE *rl_statecache_open(const char *path, const rl_statekey *k, uint32_t n_ids,
     rl_state_header h;
     struct stat st;
     if (fread(&h, sizeof(h), 1, f) == 1 && h.n_ids == n_ids && header_ok(&h, k) && fstat(fileno(f), &st) == 0 &&
+        S_ISREG(st.st_mode) && st.st_uid == geteuid() &&
         (uint64_t)st.st_size == sizeof(h) + (uint64_t)n_ids * sizeof(uint32_t) + between + h.state_bytes &&
         fseeko(f, (off_t)sizeof(h) + (off_t)n_ids * (off_t)sizeof(uint32_t), SEEK_SET) == 0) {
         utimensat(AT_FDCWD, path, NULL, 0);   /* recency for the trim */
@@ -125,6 +134,7 @@ static int load_file(rl_engine *e, rl_engine_backend b, const rl_statekey *k, co
 /* dev87: a temporary file with the header and the ids written; the caller writes the payload (state_bytes of it) and commits */
 FILE *rl_statecache_create(const rl_statecache *c, const rl_statekey *k, const uint32_t *ids, uint32_t n, char *tmp, size_t tmp_cap,
                            char *path, size_t path_cap) {
+    if (!rl_statecache_dir_ok(c->dir)) return NULL;
     rl_statecache_path(c, k, ids, n, path, path_cap);
     snprintf(tmp, tmp_cap, "%s.%d.tmp", path, (int)getpid());
     /* a checkpoint holds the prompt's ids: the owner alone reads it (rename keeps the mode), and O_EXCL refuses a name that exists, a planted link included */

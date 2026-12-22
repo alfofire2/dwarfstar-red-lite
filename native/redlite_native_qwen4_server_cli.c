@@ -530,8 +530,10 @@ int main(int argc, char **argv) {
         for (size_t i = 0; i < sizeof(v) / sizeof(v[0]); ++i) for (int b = 0; b < 8; ++b) { t ^= (v[i] >> (8 * b)) & 0xffu; t *= 1099511628211ull; }
         c.model_tag = t;
         if (stat(state_dir, &sb) != 0 || !S_ISDIR(sb.st_mode)) { fprintf(stderr, "--state-dir %s is not a directory\n", state_dir); goto done; }
-        if (sb.st_uid != getuid() || (sb.st_mode & (S_IWGRP | S_IWOTH)))
-            fprintf(stderr, "[redlite-qwen4-server] warning: --state-dir %s is not yours alone to write; its files hold the prompts' tokens\n", state_dir);
+        if (!rl_statecache_dir_ok(state_dir)) {
+            fprintf(stderr, "--state-dir %s must be a directory of yours that group and others cannot write (chmod go-w): its files hold prompts and are loaded as state\n", state_dir);
+            goto done;
+        }
     }
     c.depth = (int)depth;
     c.pmin = pmin;
