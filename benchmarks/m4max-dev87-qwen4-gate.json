@@ -1,0 +1,718 @@
+{
+ "name": "dev87 Qwen4 first-draft gate (--mtp-pmin1)",
+ "date": "2026-12-23",
+ "machine": "Apple M4 Max 48 GiB",
+ "os": "macOS 27.3.1",
+ "power": "100 W charger",
+ "model": "ISTA-DASLab Qwen4-35B-A3B IQ3_S, n-gram table of UD-Q4_K_XL",
+ "tool": "redlite-qwen4-server --mtp [--mtp-pmin1 P], expert cache 18432 MiB, greedy, at most 600 tokens, the eight requests of scripts/dev/qwen4_mtp_depth_bench.py",
+ "method": "one server per cell, a discarded warm-up, three rounds with the order reversed every other round; tok/s from the server's log; medians; counts from round 0",
+ "doc": "docs/REDLITE_DEV87_GATE.md",
+ "note": "answers identical across configurations; the default stays 0 (off)",
+ "series": [
+  {
+   "series": "1",
+   "time": "17:58 to 18:09 CET",
+   "configs": {
+    "off": [
+     {
+      "request": "code",
+      "tokens": 600,
+      "tok_s_median": 93.4,
+      "tok_s_runs": [
+       93.4,
+       93.9,
+       93.2
+      ],
+      "passes": 313,
+      "kept": 287,
+      "single_steps": 0,
+      "gated": 0
+     },
+     {
+      "request": "prose",
+      "tokens": 600,
+      "tok_s_median": 82.8,
+      "tok_s_runs": [
+       84.4,
+       82.6,
+       82.8
+      ],
+      "passes": 356,
+      "kept": 243,
+      "single_steps": 0,
+      "gated": 0
+     },
+     {
+      "request": "code, thinking",
+      "tokens": 600,
+      "tok_s_median": 91.0,
+      "tok_s_runs": [
+       92.2,
+       90.3,
+       91.0
+      ],
+      "passes": 323,
+      "kept": 277,
+      "single_steps": 0,
+      "gated": 0
+     },
+     {
+      "request": "italian",
+      "tokens": 522,
+      "tok_s_median": 72.6,
+      "tok_s_runs": [
+       72.6,
+       72.9,
+       72.1
+      ],
+      "passes": 342,
+      "kept": 181,
+      "single_steps": 0,
+      "gated": 0
+     },
+     {
+      "request": "agent turn, 2 files read, thinking",
+      "tokens": 28,
+      "tok_s_median": 81.1,
+      "tok_s_runs": [
+       81.7,
+       81.1,
+       80.8
+      ],
+      "passes": 15,
+      "kept": 14,
+      "single_steps": 0,
+      "gated": 0
+     },
+     {
+      "request": "rewrite a file with type hints",
+      "tokens": 600,
+      "tok_s_median": 97.6,
+      "tok_s_runs": [
+       98.5,
+       97.6,
+       97.1
+      ],
+      "passes": 300,
+      "kept": 299,
+      "single_steps": 0,
+      "gated": 0
+     },
+     {
+      "request": "json extraction",
+      "tokens": 167,
+      "tok_s_median": 94.9,
+      "tok_s_runs": [
+       94.7,
+       94.9,
+       94.9
+      ],
+      "passes": 84,
+      "kept": 83,
+      "single_steps": 0,
+      "gated": 0
+     },
+     {
+      "request": "logic puzzle, thinking",
+      "tokens": 600,
+      "tok_s_median": 91.5,
+      "tok_s_runs": [
+       91.5,
+       91.8,
+       91.3
+      ],
+      "passes": 320,
+      "kept": 279,
+      "single_steps": 0,
+      "gated": 0
+     }
+    ],
+    "pmin1_0.60": [
+     {
+      "request": "code",
+      "tokens": 600,
+      "tok_s_median": 93.2,
+      "tok_s_runs": [
+       93.2,
+       92.9,
+       93.8
+      ],
+      "passes": 295,
+      "kept": 280,
+      "single_steps": 25,
+      "gated": 25
+     },
+     {
+      "request": "prose",
+      "tokens": 600,
+      "tok_s_median": 82.0,
+      "tok_s_runs": [
+       82.0,
+       82.8,
+       81.8
+      ],
+      "passes": 271,
+      "kept": 210,
+      "single_steps": 118,
+      "gated": 118
+     },
+     {
+      "request": "code, thinking",
+      "tokens": 600,
+      "tok_s_median": 90.5,
+      "tok_s_runs": [
+       89.6,
+       91.1,
+       90.5
+      ],
+      "passes": 289,
+      "kept": 265,
+      "single_steps": 46,
+      "gated": 46
+     },
+     {
+      "request": "italian",
+      "tokens": 522,
+      "tok_s_median": 76.4,
+      "tok_s_runs": [
+       76.4,
+       76.4,
+       77.0
+      ],
+      "passes": 224,
+      "kept": 165,
+      "single_steps": 134,
+      "gated": 134
+     },
+     {
+      "request": "agent turn, 2 files read, thinking",
+      "tokens": 28,
+      "tok_s_median": 81.7,
+      "tok_s_runs": [
+       81.6,
+       81.8,
+       81.7
+      ],
+      "passes": 14,
+      "kept": 14,
+      "single_steps": 1,
+      "gated": 1
+     },
+     {
+      "request": "rewrite a file with type hints",
+      "tokens": 600,
+      "tok_s_median": 97.1,
+      "tok_s_runs": [
+       96.1,
+       97.4,
+       97.1
+      ],
+      "passes": 299,
+      "kept": 297,
+      "single_steps": 3,
+      "gated": 3
+     },
+     {
+      "request": "json extraction",
+      "tokens": 167,
+      "tok_s_median": 95.3,
+      "tok_s_runs": [
+       96.4,
+       95.3,
+       95.1
+      ],
+      "passes": 83,
+      "kept": 83,
+      "single_steps": 1,
+      "gated": 1
+     },
+     {
+      "request": "logic puzzle, thinking",
+      "tokens": 600,
+      "tok_s_median": 92.2,
+      "tok_s_runs": [
+       91.3,
+       92.2,
+       92.2
+      ],
+      "passes": 281,
+      "kept": 267,
+      "single_steps": 52,
+      "gated": 52
+     }
+    ],
+    "pmin1_0.85": [
+     {
+      "request": "code",
+      "tokens": 600,
+      "tok_s_median": 92.5,
+      "tok_s_runs": [
+       91.7,
+       93.7,
+       92.5
+      ],
+      "passes": 276,
+      "kept": 268,
+      "single_steps": 56,
+      "gated": 56
+     },
+     {
+      "request": "prose",
+      "tokens": 600,
+      "tok_s_median": 81.9,
+      "tok_s_runs": [
+       81.9,
+       81.8,
+       82.1
+      ],
+      "passes": 194,
+      "kept": 176,
+      "single_steps": 229,
+      "gated": 229
+     },
+     {
+      "request": "code, thinking",
+      "tokens": 600,
+      "tok_s_median": 89.3,
+      "tok_s_runs": [
+       89.2,
+       89.3,
+       89.6
+      ],
+      "passes": 247,
+      "kept": 241,
+      "single_steps": 112,
+      "gated": 112
+     },
+     {
+      "request": "italian",
+      "tokens": 522,
+      "tok_s_median": 74.9,
+      "tok_s_runs": [
+       75.1,
+       74.9,
+       74.5
+      ],
+      "passes": 158,
+      "kept": 132,
+      "single_steps": 233,
+      "gated": 233
+     },
+     {
+      "request": "agent turn, 2 files read, thinking",
+      "tokens": 28,
+      "tok_s_median": 83.5,
+      "tok_s_runs": [
+       86.6,
+       83.5,
+       83.1
+      ],
+      "passes": 13,
+      "kept": 13,
+      "single_steps": 2,
+      "gated": 2
+     },
+     {
+      "request": "rewrite a file with type hints",
+      "tokens": 600,
+      "tok_s_median": 95.9,
+      "tok_s_runs": [
+       99.2,
+       95.9,
+       95.8
+      ],
+      "passes": 297,
+      "kept": 295,
+      "single_steps": 7,
+      "gated": 7
+     },
+     {
+      "request": "json extraction",
+      "tokens": 167,
+      "tok_s_median": 96.9,
+      "tok_s_runs": [
+       97.2,
+       94.8,
+       96.9
+      ],
+      "passes": 83,
+      "kept": 83,
+      "single_steps": 1,
+      "gated": 1
+     },
+     {
+      "request": "logic puzzle, thinking",
+      "tokens": 600,
+      "tok_s_median": 89.3,
+      "tok_s_runs": [
+       91.7,
+       89.3,
+       89.0
+      ],
+      "passes": 247,
+      "kept": 244,
+      "single_steps": 109,
+      "gated": 109
+     }
+    ]
+   },
+   "geomean_vs_off_percent": {
+    "pmin1_0.60": 0.6,
+    "pmin1_0.85": -0.0
+   }
+  },
+  {
+   "series": "2",
+   "time": "18:10 to 18:22 CET",
+   "configs": {
+    "off": [
+     {
+      "request": "code",
+      "tokens": 600,
+      "tok_s_median": 93.5,
+      "tok_s_runs": [
+       93.5,
+       94.0,
+       93.2
+      ],
+      "passes": 313,
+      "kept": 287,
+      "single_steps": 0,
+      "gated": 0
+     },
+     {
+      "request": "prose",
+      "tokens": 600,
+      "tok_s_median": 82.6,
+      "tok_s_runs": [
+       82.5,
+       82.6,
+       83.0
+      ],
+      "passes": 356,
+      "kept": 243,
+      "single_steps": 0,
+      "gated": 0
+     },
+     {
+      "request": "code, thinking",
+      "tokens": 600,
+      "tok_s_median": 90.7,
+      "tok_s_runs": [
+       91.0,
+       90.7,
+       90.5
+      ],
+      "passes": 323,
+      "kept": 277,
+      "single_steps": 0,
+      "gated": 0
+     },
+     {
+      "request": "italian",
+      "tokens": 522,
+      "tok_s_median": 72.6,
+      "tok_s_runs": [
+       72.6,
+       72.4,
+       72.7
+      ],
+      "passes": 342,
+      "kept": 181,
+      "single_steps": 0,
+      "gated": 0
+     },
+     {
+      "request": "agent turn, 2 files read, thinking",
+      "tokens": 28,
+      "tok_s_median": 82.2,
+      "tok_s_runs": [
+       82.2,
+       84.1,
+       80.7
+      ],
+      "passes": 15,
+      "kept": 14,
+      "single_steps": 0,
+      "gated": 0
+     },
+     {
+      "request": "rewrite a file with type hints",
+      "tokens": 600,
+      "tok_s_median": 97.5,
+      "tok_s_runs": [
+       97.5,
+       96.9,
+       98.0
+      ],
+      "passes": 300,
+      "kept": 299,
+      "single_steps": 0,
+      "gated": 0
+     },
+     {
+      "request": "json extraction",
+      "tokens": 167,
+      "tok_s_median": 95.4,
+      "tok_s_runs": [
+       95.4,
+       96.2,
+       95.0
+      ],
+      "passes": 84,
+      "kept": 83,
+      "single_steps": 0,
+      "gated": 0
+     },
+     {
+      "request": "logic puzzle, thinking",
+      "tokens": 600,
+      "tok_s_median": 91.1,
+      "tok_s_runs": [
+       92.0,
+       91.0,
+       91.1
+      ],
+      "passes": 320,
+      "kept": 279,
+      "single_steps": 0,
+      "gated": 0
+     }
+    ],
+    "pmin1_0.45": [
+     {
+      "request": "code",
+      "tokens": 600,
+      "tok_s_median": 93.2,
+      "tok_s_runs": [
+       93.1,
+       93.2,
+       93.2
+      ],
+      "passes": 309,
+      "kept": 284,
+      "single_steps": 7,
+      "gated": 7
+     },
+     {
+      "request": "prose",
+      "tokens": 600,
+      "tok_s_median": 83.2,
+      "tok_s_runs": [
+       83.2,
+       82.7,
+       83.2
+      ],
+      "passes": 321,
+      "kept": 234,
+      "single_steps": 44,
+      "gated": 44
+     },
+     {
+      "request": "code, thinking",
+      "tokens": 600,
+      "tok_s_median": 91.2,
+      "tok_s_runs": [
+       90.6,
+       91.5,
+       91.2
+      ],
+      "passes": 308,
+      "kept": 276,
+      "single_steps": 16,
+      "gated": 16
+     },
+     {
+      "request": "italian",
+      "tokens": 522,
+      "tok_s_median": 74.3,
+      "tok_s_runs": [
+       74.2,
+       74.8,
+       74.3
+      ],
+      "passes": 266,
+      "kept": 172,
+      "single_steps": 85,
+      "gated": 85
+     },
+     {
+      "request": "agent turn, 2 files read, thinking",
+      "tokens": 28,
+      "tok_s_median": 82.5,
+      "tok_s_runs": [
+       82.6,
+       82.5,
+       80.9
+      ],
+      "passes": 14,
+      "kept": 14,
+      "single_steps": 1,
+      "gated": 1
+     },
+     {
+      "request": "rewrite a file with type hints",
+      "tokens": 600,
+      "tok_s_median": 96.8,
+      "tok_s_runs": [
+       96.5,
+       98.2,
+       96.8
+      ],
+      "passes": 300,
+      "kept": 299,
+      "single_steps": 0,
+      "gated": 0
+     },
+     {
+      "request": "json extraction",
+      "tokens": 167,
+      "tok_s_median": 95.0,
+      "tok_s_runs": [
+       94.7,
+       95.0,
+       96.0
+      ],
+      "passes": 84,
+      "kept": 83,
+      "single_steps": 0,
+      "gated": 0
+     },
+     {
+      "request": "logic puzzle, thinking",
+      "tokens": 600,
+      "tok_s_median": 91.0,
+      "tok_s_runs": [
+       91.0,
+       91.7,
+       90.4
+      ],
+      "passes": 301,
+      "kept": 272,
+      "single_steps": 26,
+      "gated": 26
+     }
+    ],
+    "pmin1_0.70": [
+     {
+      "request": "code",
+      "tokens": 600,
+      "tok_s_median": 93.4,
+      "tok_s_runs": [
+       95.6,
+       93.4,
+       93.1
+      ],
+      "passes": 284,
+      "kept": 277,
+      "single_steps": 39,
+      "gated": 39
+     },
+     {
+      "request": "prose",
+      "tokens": 600,
+      "tok_s_median": 82.8,
+      "tok_s_runs": [
+       82.5,
+       83.3,
+       82.8
+      ],
+      "passes": 242,
+      "kept": 202,
+      "single_steps": 155,
+      "gated": 155
+     },
+     {
+      "request": "code, thinking",
+      "tokens": 600,
+      "tok_s_median": 90.4,
+      "tok_s_runs": [
+       90.4,
+       90.3,
+       90.6
+      ],
+      "passes": 273,
+      "kept": 256,
+      "single_steps": 71,
+      "gated": 71
+     },
+     {
+      "request": "italian",
+      "tokens": 522,
+      "tok_s_median": 75.6,
+      "tok_s_runs": [
+       75.9,
+       75.6,
+       75.4
+      ],
+      "passes": 205,
+      "kept": 153,
+      "single_steps": 165,
+      "gated": 165
+     },
+     {
+      "request": "agent turn, 2 files read, thinking",
+      "tokens": 28,
+      "tok_s_median": 83.3,
+      "tok_s_runs": [
+       83.0,
+       83.7,
+       83.3
+      ],
+      "passes": 13,
+      "kept": 13,
+      "single_steps": 2,
+      "gated": 2
+     },
+     {
+      "request": "rewrite a file with type hints",
+      "tokens": 600,
+      "tok_s_median": 96.7,
+      "tok_s_runs": [
+       96.7,
+       96.2,
+       97.0
+      ],
+      "passes": 298,
+      "kept": 296,
+      "single_steps": 5,
+      "gated": 5
+     },
+     {
+      "request": "json extraction",
+      "tokens": 167,
+      "tok_s_median": 95.0,
+      "tok_s_runs": [
+       95.8,
+       94.7,
+       95.0
+      ],
+      "passes": 83,
+      "kept": 83,
+      "single_steps": 1,
+      "gated": 1
+     },
+     {
+      "request": "logic puzzle, thinking",
+      "tokens": 600,
+      "tok_s_median": 91.3,
+      "tok_s_runs": [
+       91.3,
+       91.1,
+       91.7
+      ],
+      "passes": 270,
+      "kept": 260,
+      "single_steps": 70,
+      "gated": 70
+     }
+    ]
+   },
+   "geomean_vs_off_percent": {
+    "pmin1_0.45": 0.3,
+    "pmin1_0.70": 0.52
+   }
+  }
+ ]
+}

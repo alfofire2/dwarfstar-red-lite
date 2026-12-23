@@ -17,6 +17,14 @@ Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
   (decode 2 to 4 % lower). The default stays float32, byte-identical to before, and the default context stays 131072.
   State files carry the precision and one precision refuses the other's. `--kv` with `--qwen4` and without `--native`
   is now refused (it was ignored). `metal-parity` prints the worst and mean KL of the logits.
+- **`--mtp-pmin1 P`: a first MTP draft the block is unsure of is not verified (opt-in)** (dev87,
+  `docs/REDLITE_DEV87_GATE.md`). On `redlite-qwen4 generate` and `redlite-qwen4-server`: when the block's probability
+  of its draft is under `P` the pass is one plain step. The same ids. On the M4 Max (ISTA IQ3_S, eight kinds of
+  request, medians of three): at 0.7 Italian prose 72.6 to 75.6 tok/s (+4.1 %; +5.2 % at 0.6), which puts one draft
+  above no draft there (74.0), code -0.1 %, prose +0.2 %, the others -0.8 to +1.3 %, geometric mean +0.5 %. The default
+  stays 0 (off): one request of eight gains and the rest move by the run-to-run spread. `RL_QWEN4_MTP_TRACE=FILE` now
+  also works at depth 1 and in the server (one line per pass: p1 p2 rows kept ms), and the statistics lines count the
+  gated single steps.
 - **Tried, nothing kept: cheaper extra rows in the MTP verify pass** (dev87, `docs/REDLITE_DEV87_VERIFY.md`). On the M4
   Max a plain step takes 13.4 ms, a two-token pass 20.5 and a three-token pass 27.4 (llama.cpp: 13.1, about 20 and
   about 24.5): each extra row is 41 to 43 % of a step, 42 % of it the row's own routed experts. Three kernel attempts

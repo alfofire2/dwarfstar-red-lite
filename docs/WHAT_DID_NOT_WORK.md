@@ -720,3 +720,11 @@ them.
 - **Leaving long background jobs to the Mac's idle sleep (dev87): a trap.** The M4 Max idle-slept from 15:47 to 16:14
   on 2026-12-23 while jobs waited and ran in the background: every job paused and any timing across it is void (none
   was reported). The lock that serializes GPU jobs now runs each job under `caffeinate -is`.
+- **A confidence gate on the first MTP draft as a default (dev87): too little.** `--mtp-pmin1 P` runs one plain step
+  when the block gives its draft less than `P`. A model built from a calibration run (kept drafts by probability, times
+  of a pass and of a step) predicted +3.6 to +4.4 % as the geometric mean of eight requests and +13 to +17 % on
+  Italian; that run's GPU was slow (code at 80 tok/s against 93), which made a pass look dearer than it is. Measured
+  on the M4 Max: +0.3 % at 0.45, +0.6 % at 0.6, +0.5 % at 0.7, 0.0 % at 0.85; Italian +2.3 to +5.2 %, prose -1.1 to
+  +0.7 %, code -1.0 to -0.1 %. A pass costs about 21.5 ms for one or two tokens and a step 14.4 for one, so the gate
+  only pays under a kept chance of about 0.5, and the drafts it removes sit close to that. It stays an option, off by
+  default (`docs/REDLITE_DEV87_GATE.md`).

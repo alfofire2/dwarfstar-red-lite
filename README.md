@@ -251,7 +251,9 @@ model's own summary, the files it changed and the run's numbers.
 - **The same runtime, unreleased (dev87, macOS 27.3.1, the same texts):** about 74.5 tok/s without MTP, 92.6 on code
   and 83.3 on prose with one draft; a 9744-token prompt read at about 1080 tok/s and a 19,466-token one at about
   1030. Two drafts per pass (`--mtp-depth 2`, opt-in) gain 2.6 % as the geometric mean of eight kinds of request and
-  lose 2.6 % on Italian prose, so one draft stays the default. Context 131072: the server peaks at 26.2 GiB (22.8 at
+  lose 2.6 % on Italian prose, so one draft stays the default; the opt-in `--mtp-pmin1 0.7` skips the drafts the block
+  is unsure of and takes Italian prose from 72.6 to 75.6 tok/s with the rest unchanged
+  (`docs/REDLITE_DEV87_GATE.md`). Context 131072: the server peaks at 26.2 GiB (22.8 at
   65536, 26.0 before an unused copy of the state was removed), a 128K-token prompt is read in 173 to 235 s and
   three codes hidden in it are found; Metal matches the CPU reference from a state copied at positions 65,500 and
   131,000 (`docs/REDLITE_DEV87_DECODE.md`, `docs/REDLITE_DEV87_CONTEXT.md`). With the opt-in `--kv f16` (K/V stored
