@@ -35,6 +35,7 @@
 #include "redlite_native_server.h"
 #include "redlite_native_statecache.h"
 #include "redlite_native_tokenizer.h"
+#include "redlite_native_scan.h"
 
 #include <errno.h>
 #include <math.h>
@@ -57,12 +58,6 @@ static double now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1.0e6;
-}
-
-static uint32_t argmax(const float *x, uint32_t n) {
-    uint32_t best = 0;
-    for (uint32_t i = 1; i < n; ++i) if (x[i] > x[best]) best = i;
-    return best;
 }
 
 /* the softmax probability of x[top] (the argmax), for the depth-2 gate only (speed, never the output): logits more
@@ -306,11 +301,11 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
         const uint32_t pos = rl_qwen4_metal_position(c->m), V = c->info->vocab;
         draft_rows(c, u, 0, 0u, &drafts, &full);
         if (!(ok = rl_qwen4_metal_mtp_step(c->m, c->h_prev, u, pos, c->mlog, c->depth == 2 ? c->h_mtp : NULL, NULL, error, cap))) break;
-        uint32_t toks[3] = {u, argmax(c->mlog, V), 0u}, n = 2u;
+        uint32_t toks[3] = {u, rl_argmax_ab(c->mlog, V), 0u}, n = 2u;
         if (c->depth == 2 && (c->pmin <= 0.0f || top_prob(c->mlog, V, toks[1]) >= c->pmin)) {
             draft_rows(c, u, 1, toks[1], &drafts, &full);
             if (!(ok = rl_qwen4_metal_mtp_step(c->m, c->h_mtp, toks[1], pos + 1u, c->mlog, NULL, NULL, error, cap))) break;
-            toks[2] = argmax(c->mlog, V);
+            toks[2] = rl_argmax_ab(c->mlog, V);
             if (c->pmin <= 0.0f || top_prob(c->mlog, V, toks[2]) >= c->pmin) n = 3u;
         }
         const int v = rl_qwen4_metal_verify(c->m, toks, n, c->lg2, c->h2, error, cap);

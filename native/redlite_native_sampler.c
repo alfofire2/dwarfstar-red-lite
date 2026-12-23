@@ -1,4 +1,5 @@
 #include "redlite_native_sampler.h"
+#include "redlite_native_scan.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -150,18 +151,12 @@ static uint32_t candidates(rl_sampler *s, const float *logits, double *sum_out) 
     return count;
 }
 
-static uint32_t argmax(const float *logits, uint32_t n) {
-    uint32_t best = 0;
-    for (uint32_t i = 1; i < n; ++i) if (logits[i] > logits[best]) best = i;
-    return best;
-}
-
 uint32_t rl_sampler_distribution(rl_sampler *s, const float *logits, const uint32_t **ids, const float **probs) {
     logits = penalize(s, logits);
     double sum = 0.0;
     uint32_t count = candidates(s, logits, &sum);
     if (!count) {
-        s->index[0] = argmax(logits, s->vocab);
+        s->index[0] = rl_argmax_ab(logits, s->vocab);
         s->probs[0] = 1.0f;
         count = 1u;
     } else {
@@ -176,7 +171,7 @@ uint32_t rl_sampler_sample(rl_sampler *s, const float *logits) {
     logits = penalize(s, logits);
     double sum = 0.0;
     const uint32_t count = candidates(s, logits, &sum);
-    if (!count) return argmax(logits, s->vocab);
+    if (!count) return rl_argmax_ab(logits, s->vocab);
     /* like llama.cpp's dist: the first candidate whose running weight reaches u * sum, u in [0, 1) */
     const double target = (double)(splitmix64(&s->rng_state) >> 11) * (1.0 / 9007199254740992.0) * sum;
     double acc = 0.0;
