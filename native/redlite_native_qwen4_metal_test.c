@@ -319,6 +319,33 @@ static int mtp_check(const char *path, const rl_qwen4_fixture *fx, uint32_t cach
         if (rf > TOL) { fprintf(stderr, "qwen4 metal test failed: the draft after a chunked MTP fill differs by %.3e\n", rf); goto out; }
         printf("redlite-qwen4 Metal MTP fill (expert cache %u MiB): OK (the block over %d positions in one chunk, the next draft within %.2e)\n",
                cache_mib, STEPS - 1, rf);
+        /* dev87: a step without logits or residual (K/V only, not waited for) leaves the block's state of a whole step: the saved
+         * state byte for byte, and the last position's draft */
+        char *blob[2] = {NULL, NULL}; size_t len[2] = {0, 0};
+        uint64_t kv0 = 0;
+        int ok = 1, same = 0;
+        for (int k = 0; ok && k < 2; ++k) {
+            for (uint32_t i = 0; ok && i < STEPS; ++i)   /* other tokens first, so a row left unwritten shows */
+                ok = rl_qwen4_metal_mtp_step(m, hs[STEPS - 1u - i], (toks[i] + 5u) % VOCAB, i, NULL, ho_m, NULL, err, sizeof(err));
+            rl_qwen4_metal_get_stats(m, &st); kv0 = st.mtp_kv;
+            for (uint32_t i = 0; ok && i < STEPS; ++i) ok = rl_qwen4_metal_mtp_step(m, hs[i], toks[i], i, NULL, k ? NULL : ho_m, NULL, err, sizeof(err));
+            rl_qwen4_metal_get_stats(m, &st); kv0 = st.mtp_kv - kv0;
+            FILE *f = ok ? open_memstream(&blob[k], &len[k]) : NULL;
+            ok = f && rl_qwen4_metal_state_save(m, 1, f, err, sizeof(err));
+            if (f) fclose(f);
+            if (ok && k == 0 && kv0) { ok = 0; snprintf(err, sizeof(err), "a step with a residual took the K/V path"); }
+        }
+        same = ok && len[0] == len[1] && memcmp(blob[0], blob[1], len[0]) == 0;
+        free(blob[0]); free(blob[1]);
+        const char *sw = getenv("RL_QWEN4_MTP_KV");
+        const uint64_t want = sw && atoi(sw) == 0 ? 0u : STEPS;
+        if (!same || kv0 != want || !rl_qwen4_metal_mtp_step(m, hs[STEPS - 1u], toks[STEPS - 1u], STEPS - 1u, mlog_m, NULL, NULL, err, sizeof(err)) ||
+            memcmp(mlog_m, mfirst[STEPS - 1u], sizeof(mlog_m)) != 0) {
+            fprintf(stderr, "qwen4 metal test failed: K/V-only MTP steps: state %s, %llu of %llu on the K/V path, or another draft (%s)\n", same ? "equal" : "different",
+                    (unsigned long long)kv0, (unsigned long long)want, err); goto out;
+        }
+        printf("redlite-qwen4 Metal MTP K/V step (expert cache %u MiB): OK (%llu of %d steps without logits wrote only the block's K/V, up to two in flight; the\n"
+               "  saved state and the next draft bit-identical to whole steps)\n", cache_mib, (unsigned long long)kv0, STEPS);
     }
     {   /* dev87: a draft over a row prefix (the last position again, as a rejected draft is overwritten): the first VOCAB / 2 logits
          * are the full head's, the rest -inf, so the argmax is the prefix's, and the setting is one-shot */

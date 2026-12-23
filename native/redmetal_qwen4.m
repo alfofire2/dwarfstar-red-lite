@@ -859,6 +859,13 @@ typedef struct {
     int mtp;
     mweight mtp_eh, mtp_head_di, mtp_head_up;
     id<MTLBuffer> mtp_head_norm, mtp_in;   /* mtp_in: [hc][e ; hn_s], eh_proj's input (written by the CPU) */
+    /* dev87: a block step without logits or residual only writes its K/V and indexer key, and is not waited for
+     * (RL_QWEN4_MTP_KV=0: the whole block, waited for). kv_n of them in flight (kv_cb), each on host inputs of
+     * its own (eh_proj's input, the position's rotation, the finished block's) */
+    int mtp_kv;
+    uint32_t kv_n;
+    id<MTLCommandBuffer> kv_cb[2];
+    id<MTLBuffer> kv_in[2], kv_rope[2], kv_pool_rope[2];
     /* scratch of up to scratch_tokens tokens (q4m_scratch; one token for decode, a chunk for prefill) */
     id<MTLBuffer> res, xn, lo, act, inject, gate, mixed, branch, final, logits;
     id<MTLBuffer> qkvz, ba, cs, core;
@@ -1173,8 +1180,26 @@ static int q4m_seg(FILE *f, int load, uint64_t *hash, uint64_t *total, void *p, 
     return 1;
 }
 
+/* waits for the MTP K/V steps still in flight, before the CPU touches what they read or write */
+static int q4m_kv_drain(Q4Metal *g, char *error, size_t cap) {
+    int ok = 1;
+    for (uint32_t k = 0; k < g->kv_n; ++k) {
+        id<MTLCommandBuffer> cb = g->kv_cb[k];
+        g->kv_cb[k] = nil;
+        [cb waitUntilCompleted];
+        if (cb.status != MTLCommandBufferStatusCompleted) {
+            snprintf(error, cap, "MTP K/V command buffer failed: %s", cb.error.localizedDescription.UTF8String ?: "unknown");
+            ok = 0;
+        }
+    }
+    g->kv_n = 0;
+    return ok;
+}
+
 static int q4m_state_walk(rl_qwen4 *m, uint32_t pos, int with_mtp, FILE *f, int load, uint64_t *hash, uint64_t *total) {
     Q4Metal *g = (__bridge Q4Metal *)m->metal;
+    char err[256];
+    if (f && !q4m_kv_drain(g, err, sizeof(err))) return 0;
     const rl_qwen4_info *in = &m->info;
     *total = 0;
     const size_t kvw = (size_t)in->n_head_kv * in->head_dim * 4u, ix = (size_t)in->idx_dim * 4u;
@@ -1414,6 +1439,8 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
             g->rows_wide = (!we || atoi(we) != 0) && g->p_rows_wide.maxTotalThreadsPerThreadgroup >= 256u;
             const char *fu = getenv("RL_QWEN4_FFN_FUSE");
             g->ffn_fuse = (!fu || atoi(fu) != 0) && g->rows_wide && g->p_sh_gu.maxTotalThreadsPerThreadgroup >= 256u;
+            const char *kv = getenv("RL_QWEN4_MTP_KV");
+            g->mtp_kv = !kv || atoi(kv) != 0;
             const char *gs = getenv("RL_QWEN4_GPU_SELECT");
             g->gpu_select = (!gs || atoi(gs) != 0) && g->p_blk_select.maxTotalThreadsPerThreadgroup >= 256u;
         }
@@ -2323,6 +2350,20 @@ static void q4m_attention(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *
     q4m_mm(g, &t->o, g->gated, 0, g->branch, 0, ntok);
 }
 
+/* dev87: what one MTP block step leaves behind, from its input g->mixed: the indexer key (and the block it finishes), K and V */
+static void q4m_mtp_kv(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t, uint32_t p0) {
+    const q4_at_p p = q4m_at_params(g, in, 0u, 0u, p0);
+    const NSUInteger at = (NSUInteger)p0 * in->n_head_kv * in->head_dim * 4u;
+    q4m_indexer(g, in, t, p0, 1u, 0);
+    q4m_rows(g, &t->k, g->mixed, 0, g->kraw, 0);
+    q4m_rows(g, &t->v, g->mixed, 0, t->vcache, at);
+    id<MTLComputeCommandEncoder> enc = g->enc;   /* the kernel's query rows read and write scratch only */
+    [enc setBuffer:g->qfull offset:0 atIndex:0]; [enc setBuffer:g->kraw offset:0 atIndex:1]; [enc setBuffer:t->q_norm offset:0 atIndex:2];
+    [enc setBuffer:t->k_norm offset:0 atIndex:3]; [enc setBuffer:g->rope offset:0 atIndex:4]; [enc setBuffer:g->query offset:0 atIndex:5];
+    [enc setBuffer:t->kcache offset:at atIndex:6]; [enc setBytes:&p length:sizeof(p) atIndex:7]; [enc setBuffer:g->agate offset:0 atIndex:8];
+    q4m_1d(g, g->p_attn_prep, (NSUInteger)in->n_head + in->n_head_kv);
+}
+
 /* router logits and the shared expert of the FFN input g->mixed */
 static void q4m_ffn_pre(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t, uint32_t ntok) {
     if (ntok == 1u && g->ffn_fuse && t->router.type == 0u && t->sh_gate_inp.type == 0u && t->sh_gate_inp.rows == 1u &&
@@ -2451,7 +2492,7 @@ static int q4m_wait(Q4Metal *g, id<MTLCommandBuffer> cb, const char *what, char 
         snprintf(error, cap, "%s command buffer failed: %s", what, cb.error.localizedDescription.UTF8String ?: "unknown");
         return 0;
     }
-    return 1;
+    return q4m_kv_drain(g, error, cap);   /* committed before cb: done too, or about to be */
 }
 
 /* cos[n_rot / 2] then sin[n_rot / 2] of a position, with the arithmetic of the reference's q4_rope */
@@ -2467,7 +2508,7 @@ static void q4m_rope_table(uint32_t n_rot, uint32_t position, float freq_base, f
 
 /* the MTP block over n tokens (rl_qwen4_metal_mtp_step, rl_qwen4_metal_mtp_fill): token i's trunk residual at h + i * W,
  * the block's own positions from position */
-typedef struct { const float *h; uint32_t position; uint32_t rows; } q4m_mtp;   /* rows: head rows to score (0 = all) */
+typedef struct { const float *h; uint32_t position; uint32_t rows; int kv; } q4m_mtp;   /* rows: head rows to score (0 = all); kv: q4m_mtp_kv only */
 
 static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *logits, rl_qwen4_trace *traces, int decode, const q4m_mtp *mtp,
                        char *error, size_t cap) {
@@ -2493,6 +2534,18 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
     if (mtp && g->mtp_in.length < (NSUInteger)n * W * 2u * sizeof(float)) {   /* eh_proj's input of every token */
         g->mtp_in = q4m_buf(g, (size_t)n * W * 2u * sizeof(float));
         if (!g->mtp_in) { snprintf(error, cap, "Qwen4 Metal allocation failed"); return 0; }
+    }
+    const int kv = mtp && mtp->kv;
+    if (g->kv_n && (!mtp || n > 1u || (kv && g->kv_n == 2u)) && !q4m_kv_drain(g, error, cap)) return 0;
+    id<MTLBuffer> own_in[3] = {g->mtp_in, g->rope, g->pool_rope};   /* back in place at the end */
+    if (kv) {
+        const uint32_t k = g->kv_n;
+        if (!g->kv_in[k]) {
+            g->kv_in[k] = q4m_buf(g, (size_t)W * 2u * sizeof(float));
+            g->kv_rope[k] = q4m_buf(g, (size_t)R * sizeof(float)); g->kv_pool_rope[k] = q4m_buf(g, (size_t)R * sizeof(float));
+            if (!g->kv_in[k] || !g->kv_rope[k] || !g->kv_pool_rope[k]) { g->kv_in[k] = nil; snprintf(error, cap, "Qwen4 Metal allocation failed"); return 0; }
+        }
+        g->mtp_in = g->kv_in[k]; g->rope = g->kv_rope[k]; g->pool_rope = g->kv_pool_rope[k];
     }
     const uint32_t n_top = in->idx_top_k / kp, nf0 = p0 / kp, nf1 = (p0 + n) / kp;
     const int sparse = nf1 > n_top;   /* the last token has more finished blocks than the indexer keeps: the CPU chooses them */
@@ -2572,6 +2625,7 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
                     Q4M_CPU(Q4C_NGRAM);
                 }
                 q4m_rope_table(R, pos, in->rope_freq_base, rope + (size_t)i * R);
+                if (kv) continue;   /* no attention, no cells */
                 if ((pos + 1u) / kp <= n_top) {
                     for (uint32_t c = 0; c <= pos; ++c) cells[(size_t)i * g->max_cells + c] = c;
                     ncells[i] = pos + 1u;
@@ -2590,6 +2644,7 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
             if (mtp && n > 1u) q4m_mm(g, &g->mtp_eh, g->mtp_in, 0u, g->res, 0u, n * hc);   /* a chunk: every (token, stream) row at once */
             q4m_split(g, Q4P_HC_READ, -1);
             q4m_hc_read(g, in, t->hc_norm[0], &t->hc_di[0], &t->hc_up[0], g->mixed, 0, n);
+            if (kv) { q4m_mtp_kv(g, in, t, p0); break; }
             if (src->recurrent) {
                 q4m_split(g, Q4P_DN, -1);
                 q4m_deltanet(g, in, t, n);
@@ -2753,7 +2808,8 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
             }
             Q4M_T0();
         }
-        {   /* the final read of the last token stands in for the output norm */
+        if (kv) { g->kv_cb[g->kv_n++] = q4m_end(g); g->stats.mtp_kv++; }   /* the next wait, or q4m_kv_drain, sees it done */
+        else {   /* the final read of the last token stands in for the output norm */
             if (!g->enc) q4m_open(g, Q4P_HEAD); else q4m_split(g, Q4P_HEAD, -1);
             if (mtp) q4m_hc_read(g, in, g->mtp_head_norm, &g->mtp_head_di, &g->mtp_head_up, g->final, 0u, 1u);
             else if (g->vrows) q4m_hc_read(g, in, g->out_hc_norm, &g->out_hc_di, &g->out_hc_up, g->final, 0u, g->vrows);   /* every row's logits */
@@ -2833,6 +2889,7 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
 #undef Q4M_CPU
 #undef Q4M_T0
 done:
+    g->mtp_in = own_in[0]; g->rope = own_in[1]; g->pool_rope = own_in[2];
     free(probs); free(wts); free(ids); free(scored); free(plan);
     free(umap); free(uid); free(expert_start); free(fill); free(pair_token); free(tok_pair); free(zero_w); free(pair_weight);
     return ok;
@@ -2861,7 +2918,8 @@ int rl_qwen4_metal_mtp_step(rl_qwen4 *m, const float *h, uint32_t token, uint32_
     rl_qwen4_trace t;
     if (trace) t = *trace; else memset(&t, 0, sizeof(t));
     t.residual = h_out;
-    const q4m_mtp in = { h, position, ((__bridge Q4Metal *)m->metal)->draft_rows };
+    const q4m_mtp in = { h, position, ((__bridge Q4Metal *)m->metal)->draft_rows,
+                         ((__bridge Q4Metal *)m->metal)->mtp_kv && !logits && !h_out && !trace };
     ((__bridge Q4Metal *)m->metal)->draft_rows = 0;
     return q4m_forward(m, &token, 1u, logits, &t, 1, &in, error, cap);
 }
@@ -2869,7 +2927,7 @@ int rl_qwen4_metal_mtp_step(rl_qwen4 *m, const float *h, uint32_t token, uint32_
 int rl_qwen4_metal_mtp_fill(rl_qwen4 *m, const float *h, const uint32_t *tokens, uint32_t n, uint32_t position, char *error, size_t cap) {
     if (!m || !m->metal || !((__bridge Q4Metal *)m->metal)->mtp) { snprintf(error, cap, "the Metal backend runs no MTP block"); return 0; }
     if (!h) { snprintf(error, cap, "no trunk residuals for the MTP block"); return 0; }
-    const q4m_mtp in = { h, position, 0u };
+    const q4m_mtp in = { h, position, 0u, n == 1u && ((__bridge Q4Metal *)m->metal)->mtp_kv };
     return q4m_forward(m, tokens, n, NULL, NULL, n == 1u, &in, error, cap);
 }
 

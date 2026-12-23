@@ -126,6 +126,7 @@ typedef struct {
     uint32_t mtp;                          /* 1: rl_qwen4_metal_mtp_step runs (the file has the block, its experts have a
                                             * decoder and, with GPU routing, the cache holds them too) */
     uint64_t mtp_steps;
+    uint64_t mtp_kv;                       /* dev87: those of them that only wrote the block's K/V (no logits, no residual asked) */
     uint32_t verify;                       /* 1: rl_qwen4_metal_verify2 runs (stats.mtp, GPU routing, the fused decode) */
     uint64_t verify_passes, verify_rejects;
     uint32_t verify3;                      /* 1: the three-row pass of depth 2 runs too (rl_qwen4_metal_verify with n = 3) */
