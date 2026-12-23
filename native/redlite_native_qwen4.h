@@ -136,8 +136,11 @@ typedef struct {
     uint64_t idx_mm;                       /* dev87: prefill chunks' block scores on q4_idx_score_mm, one per attention layer (RL_QWEN4_IDX_MM) */
     uint32_t gpu_select;                   /* 1: past the indexer's top-k the kept blocks are chosen on the GPU (stage 6) */
     uint32_t ex_spec;                      /* dev87: layers whose fused expert kernels are compiled for their weight types */
+    uint32_t kv_f16;                       /* dev87: the K/V rows are stored in half (RL_QWEN4_KV_F16=1) */
 } rl_qwen4_metal_stats;
 
+/* dev87: RL_QWEN4_KV_F16=1 in the environment stores the K/V rows of every attention layer and of the MTP block in half
+ * (the indexer's keys stay float32): 29,568 instead of 52,096 bytes per position on Qwen4-35B-A3B, outputs can differ. */
 int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap);
 /* The checks of rl_qwen4_metal_open that need no GPU and read only the file's tensor directory (`redlite-qwen4 audit`):
  * the shape limits, every dense matrix (read in place by a row kernel, or a float32 copy, at most 4 GiB of them), the
