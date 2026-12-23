@@ -638,6 +638,7 @@ out:
 #define R4_TOL 2e-4
 typedef struct {
     float log[STEPS][VOCAB], lay[STEPS][LAYERS * W], plog[3][VOCAB], play[STEPS][LAYERS * W], vlog[10][VOCAB], vres[10][W];
+    uint32_t ex_spec;
 } r4_run;
 
 static int r4_once(const char *path, const char *sw, r4_run *o) {
@@ -655,6 +656,7 @@ static int r4_once(const char *path, const char *sw, r4_run *o) {
 #define RAN(part) do { rl_qwen4_metal_get_stats(m, &st); if ((st.dn_r4 > n0) != (sw[0] == '2')) RFAIL("%s: %llu dispatches of q4_dn_state_r4", part, (unsigned long long)(st.dn_r4 - n0)); n0 = st.dn_r4; } while (0)
     rl_qwen4_metal_get_stats(m, &st);
     if (!st.verify || !st.verify3) RFAIL("no verify pass on this backend");
+    o->ex_spec = st.ex_spec;
     for (uint32_t i = 0; i < STEPS; ++i) {
         rl_qwen4_trace t;
         memset(&t, 0, sizeof(t)); t.layers = o->lay[i];
@@ -709,6 +711,34 @@ static int r4_check(const char *path, const rl_qwen4_fixture *fx) {
     printf("redlite-qwen4 Metal DeltaNet four-row test (state size %u): OK (q4_dn_state_r4 ran under 2 and never under 1; %d decode steps, a prefill in\n"
            "  chunks of 1, 7 and %d, verify passes of 3 and 2 rows with take-backs: logits against q4_dn_state_sg worst %.3e of the largest value,\n"
            "  max abs %.3e, bound %.0e)\n", fx->d_state, STEPS, STEPS - 8, rel, abs_, R4_TOL);
+    return 0;
+}
+
+/* dev87: the fused expert kernels compiled per weight type (RL_QWEN4_EX_SPEC, the default) against the general ones (0), over
+ * every type pair of the fixture: the calls of r4_once, every logits row within R4_TOL (fast math may order the sums otherwise) */
+static int spec_check(const char *path, const rl_qwen4_fixture *fx) {
+    static r4_run a, b;
+    const char *was = getenv("RL_QWEN4_EX_SPEC");
+    char keep[8] = "";
+    if (was) snprintf(keep, sizeof(keep), "%s", was);
+    CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
+    setenv("RL_QWEN4_EX_SPEC", "0", 1);
+    int bad = r4_once(path, "2", &a);
+    setenv("RL_QWEN4_EX_SPEC", "1", 1);
+    bad = bad || r4_once(path, "2", &b);
+    unsetenv("RL_QWEN4_STATE_SG");
+    if (was) setenv("RL_QWEN4_EX_SPEC", keep, 1); else unsetenv("RL_QWEN4_EX_SPEC");
+    if (bad) return 1;
+    CHECK(a.ex_spec == 0u && b.ex_spec == LAYERS + 1u, "compiled expert kernels on %u layers when off, %u of %d when on", a.ex_spec, b.ex_spec, LAYERS + 1);
+    double rel = 0.0, abs_ = 0.0;
+    for (uint32_t i = 0; i < STEPS + 10u; ++i) {
+        const double r = i < STEPS ? rel_diff(b.log[i], a.log[i], VOCAB, &abs_) : rel_diff(b.vlog[i - STEPS], a.vlog[i - STEPS], VOCAB, &abs_);
+        if (!(r <= rel)) rel = r;
+    }
+    CHECK(rel <= R4_TOL, "compiled expert kernels: logits differ by %.3e of the largest value (max abs %.3e)", rel, abs_);
+    printf("redlite-qwen4 Metal compiled expert kernels test: OK (%u layers, every type pair of the fixture; %d decode steps and verify passes of 3 and 2\n"
+           "  rows against the general kernels: %s, worst %.3e of the largest value, max abs %.3e)\n", b.ex_spec, STEPS,
+           memcmp(a.log, b.log, sizeof(a.log)) == 0 && memcmp(a.vlog, b.vlog, sizeof(a.vlog)) == 0 ? "bit-identical" : "not bit-identical", rel, abs_);
     return 0;
 }
 
@@ -841,7 +871,7 @@ int main(int argc, char **argv) {
                     state_check(path, &with_verify, 64u, 1, 21u) || state_check(path, &with_mtp, 64u, 1, 13u);
     rl_qwen4_fixture r4_64 = with_verify, r4_128 = with_verify;   /* state rows of 64 (the other checks') and of 128 (the real files') */
     r4_128.d_state = 128u;
-    const int rc3 = rc2 || r4_check(path, &r4_64) || r4_check(path, &r4_128);
+    const int rc3 = rc2 || r4_check(path, &r4_64) || r4_check(path, &r4_128) || spec_check(path, &verify_fused);
     rl_qwen4_fixture_temp_remove(path);
     return rc3;
 }

@@ -1463,6 +1463,11 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
             g->layers[l].ex_word = rl_native_expert_type_word(li.ggml_type, li.down_type);
             g->layers[l].ex_gate = lay.gate_bytes; g->layers[l].ex_up = lay.up_bytes;
         }
+        {   /* dev87: the fused expert kernels compiled per weight type of a layer (RL_QWEN4_EX_SPEC=0: the general ones) */
+            const char *es = getenv("RL_QWEN4_EX_SPEC");
+            for (uint32_t l = 0; (!es || atoi(es) != 0) && l < in->n_layer + (g->mtp ? 1u : 0u); ++l)
+                g->stats.ex_spec += (uint32_t)redmetal_topk_pool_specialize(rl_native_metal_pool_handle(g->experts), g->layers[l].ex_word, in->hidden, in->ffn_exp);
+        }
         g->flag = q4m_buf(g, 16u);
         if (!g->flag) { snprintf(error, cap, "Qwen4 Metal allocation failed"); goto fail; }
         memset(g->flag.contents, 0, 16u);

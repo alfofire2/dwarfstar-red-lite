@@ -134,6 +134,7 @@ typedef struct {
     uint64_t dn_r4;                        /* dev87: dispatches of q4_dn_state_r4 (RL_QWEN4_STATE_SG=2) */
     uint64_t attn_split;                   /* dev87: attention layers of a chunk that crossed the indexer's top-k, split in two */
     uint32_t gpu_select;                   /* 1: past the indexer's top-k the kept blocks are chosen on the GPU (stage 6) */
+    uint32_t ex_spec;                      /* dev87: layers whose fused expert kernels are compiled for their weight types */
 } rl_qwen4_metal_stats;
 
 int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap);
