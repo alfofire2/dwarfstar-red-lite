@@ -1082,8 +1082,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with --native: the server this command starts keeps state checkpoints in DIR (redlite serve "
                         "--state-dir)")
     s.add_argument("--api-key-file", metavar="FILE",
-                   help="the server's key file (redlite serve --api-key-file): sent with the health probe, read by pi, "
-                        "and given to a server this command starts")
+                   help="the server's key file (redlite serve --api-key-file): read by pi "
+                        "(delegate never opens it) and given to a server this command starts")
     s.add_argument("--build", default=os.environ.get("REDLITE_DELEGATE_BUILD") or None, metavar="NAME",
                    help="Qwen4 build of a server this command starts: a path or a name redlite serve --qwen4 takes "
                         "(default: REDLITE_DELEGATE_BUILD, else the default build for this Mac)")

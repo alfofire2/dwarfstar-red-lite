@@ -152,9 +152,11 @@ is passed on to it and is an error without `--native`; `--idle-unload` (or `REDL
 error with it. A server already running on the port is used as it is; pass `--native` or `--context 65536` for a
 native one, so that pi is told the right window.
 
-`--api-key-file FILE` sends the file's first line with the health probe, gives pi the command `!head -n 1 FILE` (as
-`setup-pi` does, so the temporary `models.json` never holds the key) and starts a server with the same option. A key
-of 8 characters or more that shows up in pi's events is replaced before they are logged or reported.
+`--api-key-file FILE` checks that the file exists, as `serve` does, gives pi the command `!head -n 1 FILE` (as
+`setup-pi` does, so the temporary `models.json` never holds the key) and starts a server with the same option.
+`delegate` never opens the file, and the health probe sends no key (`GET /health` needs none on either server). A
+tool the model runs could still print a key file it can reach, as with any file on disk, and what it prints is in the
+event log.
 
 Tested with a fake pi, a fake health endpoint and the command line of the server (`tests/test_worker.py`); neither
 option has been run against a real model or a real server.
