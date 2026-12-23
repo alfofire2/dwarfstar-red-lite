@@ -17,6 +17,22 @@ Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
   (decode 2 to 4 % lower). The default stays float32, byte-identical to before, and the default context stays 131072.
   State files carry the precision and one precision refuses the other's. `--kv` with `--qwen4` and without `--native`
   is now refused (it was ignored). `metal-parity` prints the worst and mean KL of the logits.
+- **Qwen4 native runtime: the n-gram table stays in the page cache; new text is read 20 % faster** (dev87,
+  `docs/REDLITE_DEV87_TABLE.md`). Every token needs sixteen rows of a 10.73 GiB table, one random page each, read from
+  the mapped file. Opening the model at full residency read 12.64 GiB of experts through the page cache and pushed
+  the table out, so the rows of a text the machine had not read came from the SSD: 0.4 to 1.3 ms per decode step, and
+  a prompt read at 770 to 850 tok/s where a repeated one reads at about 1000. Now, with every expert resident, the
+  pool reads the experts past the page cache (`RL_POOL_NOCACHE=0` restores it) and a background block reads the table
+  once after the preload (`RL_QWEN4_PLE_WARM=0` skips it). M4 Max, ISTA IQ3_S, texts not read before, old and new
+  alternated, medians of three: prompt 824 to 991 tok/s (+20 %), plain decode 64.5 to 68.1 tok/s (+5.6 %), the row
+  time 0.38 to 0.63 ms down to 0.013 per step. The start takes the same 3 s. No arithmetic changes. The prompt speeds
+  published before were medians over repeated runs of one prompt, so they did not show this.
+  `scripts/dev/page_cache_resident.py FILE...` prints how much of a file is in the page cache. Qwen3-Next is not
+  touched. **The agent suite did not show it:** one xhard run through the native server with the change solved 10 of
+  10 at 83.3 tok/s (82.3 and 8 of 10 without it the same evening, inside the spread of such runs), prompts were read
+  no faster, and after the 71 minutes 68.8 % of the table was resident. A long context takes the memory the table
+  sits in: one 71,000-token prompt grows the server from 18 to 26 GB and leaves 47.5 % of the table resident, while
+  with `--kv f16` (24 GB) it stays whole. Not measured: a 24 GiB Mac, a Mac with more than 48 GiB.
 - **`redlite serve --qwen4 NAME --native` drafts two tokens behind a first-draft gate** (dev87,
   `docs/REDLITE_DEV87_GATE.md`). The launcher starts the native server with `--mtp --mtp-depth 2 --mtp-pmin1 0.7`
   where it passed `--mtp` (so does `redlite delegate --native`); `redlite-qwen4-server` and `redlite-qwen4 generate`

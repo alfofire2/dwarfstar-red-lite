@@ -254,7 +254,11 @@ model's own summary, the files it changed and the run's numbers.
   and lose about 3 % on Italian prose. `--mtp-pmin1 0.7` does not verify a first draft the block is unsure of (one
   plain step, the same ids); with it two drafts are at or above one draft on all eight requests (geometric mean
   +5.2 % and +4.8 % in two series: code 93 to 99 tok/s, a file rewrite 98 to 105, Italian 72.3 to 74.1, English prose
-  level), so `redlite serve --qwen4 --native` starts the server with both (`docs/REDLITE_DEV87_GATE.md`). Context 131072: the server peaks at 26.2 GiB (22.8 at
+  level), so `redlite serve --qwen4 --native` starts the server with both (`docs/REDLITE_DEV87_GATE.md`). The prompt
+  speeds above are of a repeated prompt; a text the machine had not read was read at about 820 tok/s, because its
+  n-gram table rows came from the SSD. With the table kept in the page cache such a text is read at about 990 tok/s
+  and decoded 5.6 % faster by a server just started; an hour of agent work showed no gain, the system took a third of
+  the table back (`docs/REDLITE_DEV87_TABLE.md`). Context 131072: the server peaks at 26.2 GiB (22.8 at
   65536, 26.0 before an unused copy of the state was removed), a 128K-token prompt is read in 173 to 235 s and
   three codes hidden in it are found; Metal matches the CPU reference from a state copied at positions 65,500 and
   131,000 (`docs/REDLITE_DEV87_DECODE.md`, `docs/REDLITE_DEV87_CONTEXT.md`). With the opt-in `--kv f16` (K/V stored

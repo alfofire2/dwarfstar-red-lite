@@ -720,6 +720,23 @@ them.
 - **Leaving long background jobs to the Mac's idle sleep (dev87): a trap.** The M4 Max idle-slept from 15:47 to 16:14
   on 2026-12-23 while jobs waited and ran in the background: every job paused and any timing across it is void (none
   was reported). The lock that serializes GPU jobs now runs each job under `caffeinate -is`.
+- **Benchmarking a prompt by running it several times (dev87): a trap.** Qwen4's n-gram table gives sixteen rows per
+  token, each a random page of a 10.73 GiB mapped file. The first run of a text reads them from the SSD when the page
+  is not cached, every later run from memory, so medians over repeated runs of one prompt (the published 1030 tok/s
+  on 19,466 tokens) showed the warm case only: a text the machine had not read was read at 770 to 850 tok/s and
+  decoded 5 to 9 % slower. Reading the whole table first did not help, because opening the model read 12.64 GiB of
+  experts through the page cache and pushed the table out again (`scripts/dev/page_cache_resident.py`: 100 % to
+  47 %). Fixed at the cause ([DEV87 table](REDLITE_DEV87_TABLE.md)); a speed claimed for new text needs a text not
+  read before, one run each. `sudo purge` would empty the cache between runs but needs a password this work does
+  not have.
+- **The n-gram table kept in the page cache, as a gain in agent work (dev87): not reached.** The fix above gives
+  +20 % on the prompt and +5.6 % on decode for new text in a process just started. One xhard run through the native
+  server with it (M4 Max, 71 minutes, 131072 context, two drafts behind the gate): decode 83.3 tok/s against 82.3
+  without it the same evening, prompt tokens read at 693 against 718 tok/s, and the table 68.8 % resident at the end
+  although the server had read it whole at its start (an idle server keeps it at 100 %). The table is ordinary page
+  cache beside a state that grows with the context: one 71,000-token prompt takes the server from 18 to 26 GB and
+  the table from 100 % to 47.5 % resident; with `--kv f16` (24 GB) it stays at 100 %. Process, table and the rest
+  of the Mac do not fit in 48 GiB at long contexts with a float32 state.
 - **A confidence gate on the first MTP draft as a default at one draft (dev87): too little.** `--mtp-pmin1 P` runs one plain step
   when the block gives its draft less than `P`. A model built from a calibration run (kept drafts by probability, times
   of a pass and of a step) predicted +3.6 to +4.4 % as the geometric mean of eight requests and +13 to +17 % on
