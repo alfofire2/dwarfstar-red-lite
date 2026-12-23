@@ -6,6 +6,21 @@ Checked with model-free tests (`make test`, the server core's selftest, the fake
 of the reference ids, and on the Apple M4 Max 48 GiB with ISTA IQ3_S: `qwen4_server_check.py --mtp` YES, and one
 Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
 
+- **Opt-in half-precision K/V for the native Qwen4 state: 262144 with MTP fits 48 GiB** (dev87,
+  `docs/REDLITE_DEV87_KV16.md`). `--kv f16` on `redlite-qwen4-server`, `redlite-qwen4 generate` / `metal-parity` and
+  `redlite serve --qwen4 NAME --native` (`RL_QWEN4_KV_F16=1`): the K and V rows of the ten attention layers and of the
+  MTP block are stored as half, the indexer's keys stay float32; 29,568 against 52,096 bytes per position. On the M4
+  Max 48 GiB with ISTA IQ3_S and `--mtp`, a 254,484-token prompt at context 262144 peaks at 27.39 GiB of footprint
+  (131072: 23.46 against 26.2 in float32) and three codes hidden in it are found. **Not parity-exact:** against the
+  float32 CPU reference the strict expert-set check fails at long prompts (1 mismatch at 600 ids, 18 at 2545; 0 argmax
+  mismatches, KL worst 3.0e-07), and a 400-token answer differs from float32's from character 703. No speed gain
+  (decode 2 to 4 % lower). The default stays float32, byte-identical to before, and the default context stays 131072.
+  State files carry the precision and one precision refuses the other's. `--kv` with `--qwen4` and without `--native`
+  is now refused (it was ignored). `metal-parity` prints the worst and mean KL of the logits.
+- **Tried, nothing kept: cheaper extra rows in the MTP verify pass** (dev87, `docs/REDLITE_DEV87_VERIFY.md`). On the M4
+  Max a plain step takes 13.4 ms, a two-token pass 20.5 and a three-token pass 27.4 (llama.cpp: 13.1, about 20 and
+  about 24.5): each extra row is 41 to 43 % of a step, 42 % of it the row's own routed experts. Three kernel attempts
+  were either not bit-identical to a single step or under 1 % of the pass.
 - **Native Qwen4 context 131072 on Macs of 40 GiB or more, 3.2 GiB less memory at any context** (dev87,
   `docs/REDLITE_DEV87_CONTEXT.md`). The server kept an unused second copy of its K/V and indexer state (the CPU
   reference's, zeroed at open and at every reset): it is no longer touched when only Metal runs, 26.0 to 22.8 GiB of

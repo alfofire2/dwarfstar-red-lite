@@ -693,3 +693,30 @@ them.
   75 % to 58 % in the 56 minutes of one llama.cpp xhard run, with `pmset` reporting AC power and "charging". No
   slowdown was seen down to 58 %. The lock that serializes GPU jobs now waits below 35 % until the battery is back
   at 55 %.
+- **Half-precision K/V for the native Qwen4 state as an exact or faster path (dev87): neither.** With `--kv f16` the
+  strict expert-set check against the float32 CPU reference fails at long prompts on ISTA IQ3_S (M4 Max): 1 mismatch
+  at 600 ids and 18 at 2545, all at router near-ties, with 0 argmax mismatches and KL worst 3.0e-07. A diagnostic
+  reference that rounds its K/V to half too still has 1 at 2545. Prompt reading 981 against 967 tok/s, decode 78.8
+  against 82.3 and 90.8 against 92.9: no gain. It stays opt-in for the memory (29,568 against 52,096 bytes per
+  position), and 262144 did not become a default context: it runs at 27.4 GiB, but no parity run goes past 2545
+  positions and only a 48 GiB Mac was measured (`docs/REDLITE_DEV87_KV16.md`).
+- **A tie limit of 0 for the model-free Qwen4 Metal test in half precision (dev87):** it fails on one expert and one
+  block near-tie (gaps 2.1e-04 and 1.5e-04). In half the test follows near-ties under 1e-3 and counts them; in float32
+  the sets must be equal.
+- **A three-vector Q5_K kernel that unpacks each weight block once, for the MTP verify's third row (dev87): not
+  bit-identical.** 0.072 to 0.074 ms against 0.093 for the pair kernel plus a single on a 12288 x 2048 matrix, but 8021
+  of 12288 rows differ from the one-vector kernel and `redlite-qwen4-metal-test` fails at depth 2 (logits 4.8e-06):
+  with fast math a sum written with several accumulators is not summed in the one-vector kernel's order. Reverted.
+  The bit-identical form (three vectors through one call site of the one-vector helper) gains 5 %, under 0.2 ms of a
+  27 ms pass, and was not put in the tree. The same sharing for the Q6_K head: 1.43 against 1.66 ms, about 200,000 of
+  248,320 rows differ (`docs/REDLITE_DEV87_VERIFY.md`).
+- **A three-token verify pass at llama.cpp's 24.5 ms (dev87): not reached, 27.4 ms.** Each extra row costs 5.5 to 5.8
+  ms of trunk (41 to 43 % of a 13.4 ms step) and 1.3 ms of MTP block steps; 2.35 ms of the third row are its own
+  eight experts per layer, about 395 MiB of weights no other row reads.
+- **`RL_QWEN4_PROFILE` on a run whose prompt is read one token at a time (dev87): a trap.** The per-step averages then
+  include the prompt's single steps. A first profile of the verify pass showed 17.7 and 22.3 ms per pass and a "floor"
+  of 25 ms for three tokens; with `--batch 512` (the prompt through the prefill) the same passes are 19.1 and 24.6 ms
+  of trunk, 20.5 and 27.4 with the block steps. The decode time over the passes not adding up gave it away.
+- **Leaving long background jobs to the Mac's idle sleep (dev87): a trap.** The M4 Max idle-slept from 15:47 to 16:14
+  on 2026-12-23 while jobs waited and ran in the background: every job paused and any timing across it is void (none
+  was reported). The lock that serializes GPU jobs now runs each job under `caffeinate -is`.
