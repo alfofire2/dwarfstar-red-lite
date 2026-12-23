@@ -6,6 +6,21 @@ Checked with model-free tests (`make test`, the server core's selftest, the fake
 of the reference ids, and on the Apple M4 Max 48 GiB with ISTA IQ3_S: `qwen4_server_check.py --mtp` YES, and one
 Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
 
+- **Native Qwen4 context 131072 on Macs of 40 GiB or more, 3.2 GiB less memory at any context** (dev87,
+  `docs/REDLITE_DEV87_CONTEXT.md`). The server kept an unused second copy of its K/V and indexer state (the CPU
+  reference's, zeroed at open and at every reset): it is no longer touched when only Metal runs, 26.0 to 22.8 GiB of
+  peak footprint at 65536. `redlite serve --qwen4 --native` and `redlite delegate --native` now start at 131072 from
+  40 GiB of RAM (65536 below, where nothing was measured); the launcher warns when a full context would pass 70 % of
+  the memory. M4 Max 48 GiB, ISTA IQ3_S, `--mtp`: 26.15 GiB peak footprint at 131072 (about 29.2 with the dense
+  weights), a 128,426-token prompt read in 173 to 235 s, three hidden codes found in every run (also at 193,864 tokens
+  on a 196608 context without MTP), the same speed as a 65536 server on the same prompt. Parity from any position
+  (`metal-parity` and `parity --state-from P`, `--tokens @FILE`): Metal against the CPU reference on a copied state
+  at 65,500 and 131,000, sets equal, argmax 64 of 64, MTP verify bit-identical; model-free at 65,500 and 262,100.
+  Against llama.cpp reading the 65,500 ids itself the argmax is 64 of 64 and the KL 8.4e-6, but the strict set check
+  fails, as llama.cpp does against itself with another prefix batch (`docs/WHAT_DID_NOT_WORK.md`). A context above
+  the file's `qwen4exp.context_length` is refused; `--tokens` no longer drops ids past 65536. The server pings a
+  streaming client after 10 s of silence while it reads a prompt (pi gave up at 300 s; Claude Code still stops at
+  about 600 s), and a checkpoint larger than `--state-max-mib` is not written.
 - **Qwen4 decode +3.5 % plain, +6.6 to +8.4 % with MTP, the same ids** (dev87, `docs/REDLITE_DEV87_DECODE.md`). Three
   changes, each behind a switch. The MTP block step that only rewrites the K/V of a kept draft stops after K, V and
   the indexer key and is not waited for (`RL_QWEN4_MTP_KV=0`; bit-identical). The servers and the shared sampler's

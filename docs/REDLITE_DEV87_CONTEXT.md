@@ -21,7 +21,7 @@ MODEL is `Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf`, TABLE is `Qwen4-35B-
    and a ping (an SSE comment, or Anthropic's `ping` event). Only the Qwen4 server turns it on
    (`rl_server_config.ping_ms`); the Qwen3 server is unchanged.
 6. **`redlite serve --qwen4 --native` starts with a 131072 context on Macs of 40 GiB and more** (65536 before, and still
-   65536 below, where nothing was measured). `redlite delegate` already told pi 131072. The launcher warns when a full
+   65536 below, where nothing was measured). `redlite delegate --native` follows the same rule for the server it starts and the window it tells pi. The launcher warns when a full
    context would take more than 70 % of the Mac's memory (`qwen4_native_gib`).
 
 ## Memory
@@ -151,6 +151,15 @@ empty configuration directory:
 So the ping is needed above 300 s of silence, and Claude Code keeps a limit of about 600 s whatever the server sends. A
 request that waits in the queue behind another one still hears nothing (not changed). A client that disconnects during
 the prefill does not stop it: its retry finds the state.
+
+## After the merge
+
+On the follow-up branch with the decode work merged in (6ffd332, M4 Max 48 GiB, macOS 27.3.1): the three Qwen4 builds without a
+warning; `RL_QWEN4_LONG_TEST=262100 redlite-qwen4-metal-test` OK (streams within 8.78e-06, logits 1.21e-05);
+`scripts/dev/qwen4_metal_check.sh --long` every line OK (2545 ids also in chunks of 1000 and 2048: 0 argmax, expert set and
+block set mismatches, worst logit 1.82e-04; MTP verify at depth 1 and 2 and over the 2545 ids, 0 rows or states not
+bit-identical); `qwen4_server_check.py --mtp`, `--state --mtp` and `--mtp --mtp-depth 2` YES; `scripts/dev/local_ci.sh`
+PASS; `scripts/regress_m4.sh MODEL --quick` on Qwen3-Next IQ2_XXS pass=58 fail=0.
 
 ## Scope boundary
 

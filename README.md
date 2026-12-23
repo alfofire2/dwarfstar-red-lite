@@ -180,8 +180,9 @@ nothing can be until another 24 GiB Mac is available (the M4 Pro test machine is
 
 - **Two engines, one API.** `redlite serve --qwen4` runs a pinned llama.cpp: the default, faster, with a
   262,144-token context. `redlite serve --qwen4 NAME --native` runs Red Lite's own Metal runtime
-  (`redlite-qwen4-server`): no third-party engine, a 65,536-token context, the same reasoning and tool calls (its
-  chat template gives llama.cpp's ids on 10 conversations).
+  (`redlite-qwen4-server`): no third-party engine, a 131,072-token context on a Mac of 40 GiB or more (65,536
+  below; unreleased, 65,536 everywhere up to 0.10.1), the same reasoning and tool calls (its chat template renders
+  llama.cpp's text and control tokens on 10 conversations).
 - **What to download on a 48 GiB Mac.** For llama.cpp: `redlite download qwen4` (Unsloth's UD-Q4_K_XL, both parts,
   36.2 GB) and `redlite download qwen4-mtp` (the MTP head, 2.0 GB). For `--native`: `redlite download qwen4-ista-iq3s`
   (ISTA-DASLab's IQ3_S, 16.6 GB, the file the native runtime is measured on). That build comes without its n-gram
@@ -226,10 +227,13 @@ model's own summary, the files it changed and the run's numbers.
 - **Stop a server** with Ctrl-C in its terminal. One in the background, as `delegate` starts it:
   `kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)`.
 - **From an installed copy** the server `delegate` would start needs Qwen4's llama.cpp and exits at once without it
-  (`DELEGATE FAILED` and the log path). Start `redlite serve --qwen4 ista-iq3s --native` yourself first
-  (its default context, 131072 on a Mac of 40 GiB or more, is the window `delegate` tells pi).
-- **No API key.** `delegate` sends none, so it cannot use a server started with `--api-key-file`: keep the key for a
-  server other machines reach (`docs/REDLITE_DEV86_SUBAGENT.md`, section 2).
+  (`DELEGATE FAILED` and the log path). Up to 0.10.1: start `redlite serve --qwen4 ista-iq3s --native` yourself
+  first. Unreleased: `redlite delegate --native --build ista-iq3s ...` (or `REDLITE_DELEGATE_NATIVE=1`) starts the
+  native server itself, with its default context (131072 on a Mac of 40 GiB or more, 65536 below) as the window pi
+  is told, and `--state-dir DIR` for its checkpoints.
+- **API key.** Up to 0.10.1 `delegate` sends none, so it cannot use a server started with `--api-key-file`.
+  Unreleased: `redlite delegate --api-key-file FILE` gives the path to a server it starts and to pi, which reads the
+  key at request time; `delegate` never opens the file (`docs/REDLITE_DEV86_SUBAGENT.md`, section 2).
 - **Exit codes:** 0 done, 124 time limit, 125 loop guard, 126 a hung tool call, 1 nothing could start (pi missing,
   no server); `redlite delegate --help` lists every option.
 
@@ -238,14 +242,19 @@ model's own summary, the files it changed and the run's numbers.
   262,144-token context (three passphrases found in a 251K-token prompt, decode still 88 tok/s there). The hard agent
   suite: 12 of 12 in about 290 s per run, where CG2 takes 710 to 984 s.
 - **Red Lite's own runtime, ISTA-DASLab's IQ3_S, every expert resident:** it matches its CPU reference on two Qwen4
-  files over short prompts and on this one over 2551 tokens. Without MTP it decodes about 71 tok/s and reads a
-  1546-token prompt at about 850 tok/s; llama.cpp on the same file decodes 78 tok/s without its MTP draft and about
-  105 with it, and reads a 3440-token prompt at about 1190 tok/s. The native MTP block matches llama.cpp's; with its
-  drafts (the greedy text unchanged) the native decode reaches about 85 tok/s on code and 77 on prose (72 without
-  them). Two drafts per pass (`--mtp-depth 2`, opt-in) add 2 to 3 % on code and on a 22K-token prompt and lose 2 % on
-  prose, so one draft stays the default. Past 2048 positions it decodes about 67 tok/s at a 20K-token prompt, 78 with the MTP draft (was 30), and
-  reads such a prompt at about 730 tok/s. Through pi the hard suite took 287 s for 5 of 6 tasks at 71 tok/s decode,
-  where llama.cpp takes about 290 s at 100 tok/s (one run each). So llama.cpp stays the default.
+  files over short prompts and on this one over 2551 tokens. Release 0.10.1: about 71 tok/s decode without MTP, a
+  1546-token prompt read at about 850 tok/s; with the MTP drafts (the greedy text unchanged) about 85 tok/s on code
+  and 77 on prose; past 2048 positions about 67 tok/s at a 20K-token prompt, 78 with the draft, and such a prompt
+  read at about 730 tok/s. llama.cpp on the same file decodes 78 tok/s without its MTP draft and about 105 with it,
+  and reads a 3440-token prompt at about 1190 tok/s. Through pi the hard suite took 287 s for 5 of 6 tasks at 71
+  tok/s decode, where llama.cpp takes about 290 s at 100 tok/s (one run each). So llama.cpp stays the default.
+- **The same runtime, unreleased (dev87, macOS 27.3.1, the same texts):** about 74.5 tok/s without MTP, 92.6 on code
+  and 83.3 on prose with one draft; a 9744-token prompt read at about 1080 tok/s and a 19,466-token one at about
+  1030. Two drafts per pass (`--mtp-depth 2`, opt-in) gain 2.6 % as the geometric mean of eight kinds of request and
+  lose 2.6 % on Italian prose, so one draft stays the default. Context 131072: the server peaks at 26.2 GiB (22.8 at
+  65536, 26.0 before an unused copy of the state was removed), a 128K-token prompt is read in 173 to 235 s and
+  three codes hidden in it are found; Metal matches the CPU reference from a state copied at positions 65,500 and
+  131,000 (`docs/REDLITE_DEV87_DECODE.md`, `docs/REDLITE_DEV87_CONTEXT.md`).
 - Plan of the native port and all numbers: `docs/REDLITE_DEV86_QWEN4_PLAN.md`.
 
 **Steering** (dev52). Turn the model's style or topic with a vector added to its residual stream:
