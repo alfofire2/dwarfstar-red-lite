@@ -46,7 +46,7 @@ TASK
   them once. They do nothing when a server is already running.
 - The server it starts is always the llama.cpp one. If its log says llama.cpp for Qwen4 was not found (an installed
   copy has none), ask the user to start `redlite serve --qwen4 ista-iq3s --native` (or start it in the background if
-  they agree), then pass `--context 65536` to `redlite delegate`. A server started with `--api-key-file` cannot be
+  they agree), then run `redlite delegate` again. A server started with `--api-key-file` cannot be
   used: the command sends no key.
 - `redlite delegate --help` lists every option and the exit codes: 0 done, 124 time limit, 125 loop, 126 hung tool
   call, 1 nothing could start.

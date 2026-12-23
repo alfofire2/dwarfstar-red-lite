@@ -14,7 +14,8 @@ import sys
 from . import __version__
 from .hardware import GIB, _sysctl, detect, gpu_wired_limit_mib
 from .model_catalog import VARIANTS, resolve_variant
-from .planner import (QWEN4_DIR, QWEN4_MTP_FILE, native_defaults, native_mtp_max_context, native_plan_context, plan_for,
+from .planner import (NATIVE_WORKING_SET_FRACTION, QWEN4_DIR, QWEN4_MTP_FILE, native_defaults, native_mtp_max_context,
+                      native_plan_context, plan_for,
                       qwen4_context, qwen4_models, qwen4_table, resolve_qwen4_model, select_coder_model,
                       select_native_model, select_qwen4_model)
 from .runner import (QWEN4_LLAMA_ENV, QWEN4_MODEL_ID, ROOT, engine_status, qwen4_native_server_cmd, qwen4_server_cmd,
@@ -500,7 +501,7 @@ def _gpu_tuning(model, cache_mib, args, context: int):
             if batch != 2048:
                 print(f"[redlite] prefill chunks of {batch} tokens to fit the GPU limit ({wired} MiB) at {where}")
     if wired == 0 and full and head:   # dev64: at the default limit, MTP must fit the RAM rule at this context too
-        from .planner import NATIVE_WORKING_SET_FRACTION, native_full_residency_fits
+        from .planner import native_full_residency_fits
         if not native_full_residency_fits(detect(Path(model).parent).ram_bytes, res, 0, context, mtp=True):
             print(f"[redlite] MTP off: with it, {Path(model).name} at {where} is above "
                   f"{NATIVE_WORKING_SET_FRACTION:.0%} of RAM")
@@ -617,9 +618,17 @@ def cmd_chat(args) -> int:
 
 # dev86: redlite serve --qwen4 --native. Context: the native KV cache is float32, about 51 MiB per 1K positions with the
 # MTP block (docs/REDLITE_DEV86_QWEN4_PLAN.md, native server); the cache holds every expert of ISTA IQ3_S and the MTP
-# block's at 18432 MiB, the value measured on the M4 Max 48 GiB.
-QWEN4_NATIVE_CONTEXT = 65536
+# block's at 18432 MiB, the value measured on the M4 Max 48 GiB. dev87 (docs/REDLITE_DEV87_CONTEXT.md): 131072 from 40 GiB
+# of RAM, validated on that Mac; below, 65536 as before (never measured there).
+QWEN4_NATIVE_CONTEXT = 131072
+QWEN4_NATIVE_CONTEXT_SMALL = 65536
 QWEN4_NATIVE_CACHE_MIB = 18432
+
+
+def qwen4_native_gib(context: int, cache_mib: int) -> float:
+    """dev87: GiB the native Qwen4 server holds with its context full: the expert cache, 4.5 GiB for the dense weights and
+    the working buffers (chunks of 2048), 3.34 GiB per 65536 positions. Fitted on the M4 Max 48 GiB at 65536 and 131072."""
+    return cache_mib / 1024 + 4.5 + 3.34 * context / 65536
 
 
 def qwen4_model_arg(name: str) -> Path:
@@ -664,11 +673,16 @@ def _serve_qwen4(args) -> int:
         if args.idle_unload:
             _die("--idle-unload is a llama-server option; the native Qwen4 server keeps the model loaded")
         big = hw.ram_bytes / GIB >= 40
-        context = args.context or QWEN4_NATIVE_CONTEXT
+        context = args.context or (QWEN4_NATIVE_CONTEXT if big else QWEN4_NATIVE_CONTEXT_SMALL)
         cache = args.cache_mib or (QWEN4_NATIVE_CACHE_MIB if big else 4096)
         mtp_on = big and not args.no_mtp
         print(f"[redlite] native Qwen4 server: model {model.name}, context {context}, expert cache {cache} MiB, MTP "
               f"{'on' if mtp_on else 'off'}, thinking on (the client sets reasoning_effort: off, low, high, xhigh)")
+        need = qwen4_native_gib(context, cache)
+        if big and need > NATIVE_WORKING_SET_FRACTION * hw.ram_bytes / GIB:
+            print(f"[redlite] warning: a full context of {context} takes about {need:.0f} GiB, over "
+                  f"{NATIVE_WORKING_SET_FRACTION:.0%} of this Mac's memory: the GPU may run out (lower --context"
+                  f"{', or --no-mtp with --cache-mib 17408' if mtp_on else ''})")
         if not _loopback(args.host) and not key and "--api-key-file" not in args.extra:
             _die(f"redlite-qwen4-server on {args.host} would answer anyone who reaches it: add --api-key-file FILE (the "
                  "key is the file's first line; clients send it as Authorization: Bearer KEY), or keep --host 127.0.0.1")
@@ -976,7 +990,7 @@ def build_parser() -> argparse.ArgumentParser:
                                  "--qwen4: a path, a name (ista-iq3s, qwen4-swift-q4) or a build's folder (default: the "
                                  "best build for this Mac)",
                    context_help="context positions (default: the plan's; --native 4096; --qwen4 the build's, 262144 for "
-                                "UD-Q4_K_XL; --qwen4 --native 65536)")
+                                "UD-Q4_K_XL; --qwen4 --native 131072, 65536 below 40 GiB of RAM)")
     s.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
     s.add_argument("--port", type=int, default=8080, help="TCP port (default 8080)")
     s.add_argument("--api-key-file", default=None, metavar="FILE",
@@ -1056,7 +1070,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="the server's port (default 8080, or REDLITE_PORT)")
     s.add_argument("--context", type=int, default=131072,
                    help="context of a server this command starts, and the window pi is told (default 131072; with a "
-                        "running server that has less, pass its value: 65536 for --qwen4 --native)")
+                        "running server that has less, pass its value)")
     s.add_argument("--build", default=os.environ.get("REDLITE_DELEGATE_BUILD") or None, metavar="NAME",
                    help="Qwen4 build of a server this command starts: a path or a name redlite serve --qwen4 takes "
                         "(default: REDLITE_DELEGATE_BUILD, else the default build for this Mac)")
