@@ -638,7 +638,8 @@ def qwen4_native_context(ram_bytes: int) -> int:
 def qwen4_native_gib(context: int, cache_mib: int, kv: str = "f32") -> float:
     """dev87: GiB the native Qwen4 server holds with its context full: the expert cache, 4.5 GiB for the dense weights and
     the working buffers (chunks of 2048), 3.34 GiB per 65536 positions. Fitted on the M4 Max 48 GiB at 65536 and 131072.
-    With --kv f16 the K and V of ten attention layers and of the MTP block are half: 1.375 GiB less per 65536."""
+    With --kv f16 the K and V of ten attention layers and of the MTP block are half: 1.375 GiB less per 65536
+    (measured footprint at 131072 to 262144 on the same Mac stays about 3 GiB under this, as in float32)."""
     return cache_mib / 1024 + 4.5 + (3.34 - (1.375 if kv == "f16" else 0.0)) * context / 65536
 
 
