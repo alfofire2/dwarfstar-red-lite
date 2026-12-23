@@ -158,9 +158,10 @@ class Qwen4Tests(unittest.TestCase):
             plain = runner.qwen4_native_server_cmd("m.gguf", "127.0.0.1", 8080, 4096, mtp=False)
         self.assertEqual(cmd[:2], ["/x/redlite-qwen4-server", "m.gguf"])
         text = " ".join(cmd)
-        for part in ("--host 127.0.0.1", "--port 8080", "--context 65536", "--cache-mib 18432", "--ple t.gguf", "--batch 256", "--mtp"):
+        for part in ("--host 127.0.0.1", "--port 8080", "--context 65536", "--cache-mib 18432", "--ple t.gguf", "--batch 256",
+                     "--mtp --mtp-depth 2 --mtp-pmin1 0.7"):   # dev87: two drafts behind the first-draft gate
             self.assertIn(part, text)
-        self.assertEqual(cmd[-1], "--foo")
+        self.assertEqual(cmd[-1], "--foo")   # after the defaults: the server keeps the last value of an option
         self.assertNotIn("--mtp", plain)
         self.assertNotIn("--ple", plain)
         self.assertNotIn("--batch", plain)
@@ -254,7 +255,7 @@ class Qwen4Tests(unittest.TestCase):
         with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
             dry_run(48, "--idle-unload", "30")
         # --engine-args reach redlite-qwen4-server, which refuses an option it does not know at start
-        self.assertIn("--cache-mib 18432 --mtp --queue 4", dry_run(48, "--engine-args", "--queue", "4"))
+        self.assertIn("--cache-mib 18432 --mtp --mtp-depth 2 --mtp-pmin1 0.7 --queue 4", dry_run(48, "--engine-args", "--queue", "4"))
         self.assertNotIn("--api-key-file", text)
 
     def test_native_server_beyond_loopback_needs_a_key_file(self):
