@@ -1029,9 +1029,12 @@ static int q4m_wrap(Q4Metal *g, const rl_gguf_model *gm, const q4_mat *w, mweigh
     return 1;
 }
 
-/* The per-token scratch for B tokens (grown, never shrunk; none of it carries state from one call to the next). */
-static int q4m_scratch(Q4Metal *g, const rl_qwen4_info *in, uint32_t B, char *error, size_t cap) {
-    if (B <= g->scratch_tokens) return 1;
+/* The per-token scratch for a chunk of `tokens` (grown, never shrunk; none of it carries state from one call to the next).
+ * The sizes come from the file: B is a size_t so that every product below is 64-bit. The open allocates it for one token
+ * first, so a file whose sizes are absurd is refused there. */
+static int q4m_scratch(Q4Metal *g, const rl_qwen4_info *in, uint32_t tokens, char *error, size_t cap) {
+    if (tokens <= g->scratch_tokens) return 1;
+    const size_t B = tokens;
     const size_t H = in->hidden, W = (size_t)in->hc * H, S = in->d_state, D = in->head_dim, kvw = (size_t)in->n_head_kv * D;
     const size_t value_dim = S * in->n_v_heads, channels = 2u * S * in->n_k_heads + value_dim, FM = in->ffn_shexp;
     const size_t nb = B / in->kpool + 1u;   /* blocks a chunk of B tokens can finish */
@@ -1049,9 +1052,9 @@ static int q4m_scratch(Q4Metal *g, const rl_qwen4_info *in, uint32_t B, char *er
     };
     for (size_t i = 0; i < sizeof(bufs) / sizeof(bufs[0]); ++i) {
         *bufs[i].slot = [g->eng->dev newBufferWithLength:(bufs[i].floats ? bufs[i].floats : 4u) * sizeof(float) options:MTLResourceStorageModeShared];
-        if (!*bufs[i].slot) { g->scratch_tokens = 0; snprintf(error, cap, "Qwen4 Metal scratch allocation failed (%u tokens)", B); return 0; }
+        if (!*bufs[i].slot) { g->scratch_tokens = 0; snprintf(error, cap, "Qwen4 Metal scratch allocation failed (%u tokens)", tokens); return 0; }
     }
-    g->scratch_tokens = B;
+    g->scratch_tokens = tokens;
     return 1;
 }
 
@@ -2219,6 +2222,10 @@ static void q4m_indexer(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t,
     [enc setBuffer:g->qi offset:0 atIndex:0]; [enc setBuffer:t->idx_pool offset:0 atIndex:1]; [enc setBuffer:g->blk_score offset:0 atIndex:2];
     [enc setBytes:&p length:sizeof(p) atIndex:3];
     if (!g->idx_mm || ntok == 1u || g->vrows) { q4m_1d(g, g->p_idx_score, (NSUInteger)nf1 * ntok); return; }
+    /* Whole tiles of 32 query rows by 32 blocks. Reads: query rows below ntok * idx_heads rounded up to 32, at most 31 past
+     * the chunk (g->qi has 32 rows more than its tokens need), and pooled keys below nf1 rounded up to 32, at most 31 past
+     * the last block (nf1 <= context / kpool, t->idx_pool has 33 rows more than that). Writes: only t < ntok and
+     * b < (p0 + t + 1) / kpool <= nf1, the row stride, so inside the ntok * nf1 scores of g->blk_score. */
     const uint32_t tt = 32u / in->idx_heads;
     [enc setComputePipelineState:g->p_idx_score_mm];
     [enc setBytes:&ntok length:sizeof(ntok) atIndex:4];
