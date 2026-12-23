@@ -685,6 +685,75 @@ static int r4_check(const char *path, const rl_qwen4_fixture *fx) {
     return 0;
 }
 
+/*
+ * dev87: a prefill on q4_idx_score_mm (RL_QWEN4_IDX_MM=1) against one on q4_idx_score (0). Chunks of 3, 70, 1 and 57
+ * tokens: with blocks of 2 the indexer scores up to 65 blocks (three tiles of 32, the last of one block) for tiles of 16
+ * tokens, whole and partial, from first positions 3 and 73, neither a block's first. Router ids and kept blocks must be
+ * equal, streams and logits within TOL, and the counter must show the new kernel on the three chunks longer than one
+ * token (the first only when it goes past the top-k), never on the one-token chunk and never under 0.
+ */
+enum { IDX_T = 131 };
+typedef struct { float lay[IDX_T][LAYERS * W], log[4][VOCAB]; uint32_t ids[IDX_T][LAYERS * TOPK]; int32_t sel[IDX_T][N_ATT * MAX_TOP]; } idx_run;
+
+static int idx_once(const char *path, const char *sw, uint32_t n_top, idx_run *o) {
+    static const uint32_t chunks[4] = { 3u, 70u, 1u, 57u };
+    char err[512] = "";
+    rl_qwen4 *m = NULL;
+    int rc = 1;
+    setenv("RL_QWEN4_IDX_MM", sw, 1);
+    CHECK(rl_qwen4_open(path, NULL, IDX_T, 4, &m, err, sizeof(err)), "open: %s", err);
+    if (!rl_qwen4_metal_open(m, 64u, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: Metal open: %s\n", err); rl_qwen4_close(m); return 1; }
+    for (uint32_t c = 0, i0 = 0; c < 4u; i0 += chunks[c++]) {
+        rl_qwen4_trace tr[70];
+        uint32_t toks[70];
+        rl_qwen4_metal_stats s0, s1;
+        memset(tr, 0, sizeof(tr));
+        for (uint32_t i = 0; i < chunks[c]; ++i) {
+            toks[i] = test_token(i0 + i);
+            tr[i].layers = o->lay[i0 + i]; tr[i].router_ids = o->ids[i0 + i]; tr[i].sel_out = o->sel[i0 + i];
+        }
+        rl_qwen4_metal_get_stats(m, &s0);
+        if (!rl_qwen4_metal_prefill(m, toks, chunks[c], o->log[c], tr, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: block scores, prefill at %u: %s\n", i0, err); goto out; }
+        rl_qwen4_metal_get_stats(m, &s1);
+        const uint32_t want = sw[0] == '1' && chunks[c] > 1u && (i0 + chunks[c]) / rl_qwen4_get_info(m)->kpool > n_top ? N_ATT : 0u;
+        if (s1.idx_mm - s0.idx_mm != want) {
+            fprintf(stderr, "qwen4 metal test failed: block scores (RL_QWEN4_IDX_MM=%s), chunk at %u: %llu dispatches of q4_idx_score_mm, expected %u\n", sw, i0,
+                    (unsigned long long)(s1.idx_mm - s0.idx_mm), want);
+            goto out;
+        }
+    }
+    rc = 0;
+out:
+    rl_qwen4_metal_close(m);
+    rl_qwen4_close(m);
+    return rc;
+}
+
+static int idx_check(const char *path, const rl_qwen4_fixture *fx) {
+    static idx_run a, b;
+    const uint32_t n_top = fx->idx_top_k / fx->kpool;
+    double lay = 0.0, lg = 0.0;
+    CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
+    memset(&a, 0, sizeof(a)); memset(&b, 0, sizeof(b));
+    const int bad = idx_once(path, "0", n_top, &a) || idx_once(path, "1", n_top, &b);
+    unsetenv("RL_QWEN4_IDX_MM");
+    if (bad) return 1;
+    for (uint32_t i = 0; i < IDX_T; ++i) {
+        int d;
+        CHECK(!(d = ids_differ(b.ids[i], a.ids[i])), "block scores, token %u, layer %d: router ids differ from the scalar kernel's", i, d - 1);
+        CHECK(!(d = sel_differ(b.sel[i], a.sel[i], n_top)), "block scores, token %u, attention %d: kept blocks differ from the scalar kernel's", i, d - 1);
+        for (uint32_t l = 0; l < LAYERS; ++l) {
+            const double r = rel_diff(b.lay[i] + (size_t)l * W, a.lay[i] + (size_t)l * W, W, NULL);
+            if (!(r <= lay)) lay = r;
+        }
+    }
+    for (uint32_t c = 0; c < 4u; ++c) { const double r = rel_diff(b.log[c], a.log[c], VOCAB, NULL); if (!(r <= lg)) lg = r; }
+    CHECK(lay <= TOL && lg <= TOL, "block scores: streams differ by %.3e, logits by %.3e from the scalar kernel's, bound %.0e", lay, lg, TOL);
+    printf("redlite-qwen4 Metal block score test (blocks of %u, head size %u): OK (chunks of 3, 70, 1 and 57 tokens on q4_idx_score_mm, the one-token chunk not:\n"
+           "  router ids and kept blocks equal to q4_idx_score's, streams %.2e, logits %.2e, bound %.0e)\n", fx->kpool, fx->head_dim, lay, lg, TOL);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     char path[256], err[512] = "";
     if (argc == 3 && strcmp(argv[1], "--write") == 0) {   /* keep the synthetic model, e.g. for `redlite-qwen4 metal-parity` */
@@ -698,6 +767,9 @@ int main(int argc, char **argv) {
         printf("redlite-qwen4 Metal block choice test: OK (%u token rows of 513 to 16385 blocks, spread scores, seven values and signed zeros:\n"
                "  the kept blocks and cell rows of q4_blk_select equal the reference's order, ties to the lower block)\n", rows);
         double worst = 0.0;
+        CHECK(rl_qwen4_metal_idx_selftest(&worst, err, sizeof(err)), "block scores: %s", err);
+        printf("redlite-qwen4 Metal block score kernel test: OK (q4_idx_score_mm against q4_idx_score, 1, 2 and 4 heads, up to 1024 blocks, whole and partial tiles,\n"
+               "  NaN past the chunk: unfinished blocks unwritten, worst difference %.2e of a token's best score, bound 1e-06)\n", worst);
         CHECK(rl_qwen4_metal_gather_selftest(&worst, err, sizeof(err)), "gathered attention: %s", err);
         printf("redlite-qwen4 Metal gathered attention test: OK (split-K over 100 to 2052 gathered positions, head size 256 grouped and 64 per head,\n"
                "  and a chunk of five cell rows of 1 to 2052 positions, two tokens per dispatch,\n"
@@ -814,7 +886,7 @@ int main(int argc, char **argv) {
                     state_check(path, &with_verify, 64u, 1, 21u) || state_check(path, &with_mtp, 64u, 1, 13u);
     rl_qwen4_fixture r4_64 = with_verify, r4_128 = with_verify;   /* state rows of 64 (the other checks') and of 128 (the real files') */
     r4_128.d_state = 128u;
-    const int rc3 = rc2 || r4_check(path, &r4_64) || r4_check(path, &r4_128);
+    const int rc3 = rc2 || r4_check(path, &r4_64) || r4_check(path, &r4_128) || idx_check(path, &fixture) || idx_check(path, &head256);
     rl_qwen4_fixture_temp_remove(path);
     return rc3;
 }

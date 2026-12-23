@@ -360,6 +360,32 @@ static NSString * const kQwen4Source = @
 "    for (uint h = 0; h < p.idx_heads; ++h) { device const float *qh = qt + h * D; float d = 0.0f; for (uint i = 0; i < D; ++i) d = fma(qh[i], kb[i], d); total += max(d, 0.0f); }\n"
 "    score[gid] = total * p.idx_scale;\n"
 "}\n"
+/* dev87: the same scores for a prefill chunk, float32 throughout: one SIMD group computes the product of 32 query rows
+ * (32 / idx_heads tokens, their heads in turn) by 32 blocks on 8x8 matrices, then lane l rectifies and sums the heads of
+ * block l for each token. Bit-identity with q4_idx_score is not promised (the matrix unit orders the additions), so only for chunks. The rows past
+ * the chunk and the blocks past the last one are read (the buffers have 32 rows more) and never written; blocks not
+ * finished at a token's position are left unwritten, as there. */
+"kernel void q4_idx_score_mm(device const float *qi [[buffer(0)]], device const float *pool [[buffer(1)]], device float *score [[buffer(2)]], constant q4_at_p &p [[buffer(3)]],\n"
+"    constant uint &ntok [[buffer(4)]], uint2 tg [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {\n"
+"    threadgroup float C[32 * 32];   /* [query row][block] */\n"
+"    const uint D = p.idx_dim, H = p.idx_heads, TT = 32u / H, t0 = tg.y * TT, b0 = tg.x * 32u, t1 = min(t0 + TT, ntok);\n"
+"    if (b0 >= (p.pos0 + t1) / p.kpool) return;   /* no block of the tile is finished at its last token */\n"
+"    device const float *q = qi + ulong(t0) * H * D; device const float *k = pool + ulong(b0) * D;\n"
+"    simdgroup_float8x8 acc[4][4]; for (uint i = 0; i < 4u; ++i) for (uint j = 0; j < 4u; ++j) acc[i][j] = simdgroup_float8x8(0.0f);\n"
+"    for (uint d = 0; d < D; d += 8u) {\n"
+"        simdgroup_float8x8 a[4], b[4];\n"
+"        for (uint i = 0; i < 4u; ++i) { simdgroup_load(a[i], q + i * 8u * D + d, D); simdgroup_load(b[i], k + i * 8u * D + d, D, ulong2(0, 0), true); }\n"
+"        for (uint i = 0; i < 4u; ++i) for (uint j = 0; j < 4u; ++j) simdgroup_multiply_accumulate(acc[i][j], a[i], b[j], acc[i][j]);\n"
+"    }\n"
+"    for (uint i = 0; i < 4u; ++i) for (uint j = 0; j < 4u; ++j) simdgroup_store(acc[i][j], C + i * 8u * 32u + j * 8u, 32);\n"
+"    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"    const uint b = b0 + lane;\n"
+"    for (uint t = t0; t < t1; ++t) {\n"
+"        if (b >= (p.pos0 + t + 1u) / p.kpool) continue;\n"
+"        float total = 0.0f; for (uint h = 0; h < H; ++h) total += max(C[((t - t0) * H + h) * 32u + lane], 0.0f);\n"
+"        score[ulong(t) * p.n_vis + b] = total * p.idx_scale;\n"
+"    }\n"
+"}\n"
 /* dev86 stage 6: the kept blocks of each token past the indexer's top-k, chosen on the GPU (RL_QWEN4_GPU_SELECT). The
  * set is the reference's (q4_select, q4_scored_cmp): the n_top highest scores, equal scores to the lower block. A radix
  * select over order-preserving keys of the float scores finds the n_top-th largest key and how many blocks equal to it
@@ -836,6 +862,9 @@ typedef struct {
     int attn_engine;                          /* decode over every position: the engine's kernels (RL_QWEN4_ATTN=0: the naive ones) */
     id<MTLComputePipelineState> p_attn_fa2;
     int attn_fa;                              /* prefill chunks over every position: the engine's tiled attn_fa_b2 (RL_QWEN4_ATTN_FA=0: the naive kernels) */
+    id<MTLComputePipelineState> p_idx_score_mm;
+    int idx_mm;                               /* dev87: a prefill chunk's block scores on q4_idx_score_mm (RL_QWEN4_IDX_MM=0: q4_idx_score, as decode
+                                               * steps and the MTP verify rows always) */
     int attn_split;                           /* dev87: a chunk that crosses the indexer's top-k: its first tokens on attn_fa_b2, the rest over their
                                                * cell rows (RL_QWEN4_ATTN_SPLIT=0: the whole chunk over cell rows) */
     id<MTLComputePipelineState> p_dn_state_sg, p_dn_state_r4;
@@ -1000,9 +1029,12 @@ static int q4m_wrap(Q4Metal *g, const rl_gguf_model *gm, const q4_mat *w, mweigh
     return 1;
 }
 
-/* The per-token scratch for B tokens (grown, never shrunk; none of it carries state from one call to the next). */
-static int q4m_scratch(Q4Metal *g, const rl_qwen4_info *in, uint32_t B, char *error, size_t cap) {
-    if (B <= g->scratch_tokens) return 1;
+/* The per-token scratch for a chunk of `tokens` (grown, never shrunk; none of it carries state from one call to the next).
+ * The sizes come from the file: B is a size_t so that every product below is 64-bit. The open allocates it for one token
+ * first, so a file whose sizes are absurd is refused there. */
+static int q4m_scratch(Q4Metal *g, const rl_qwen4_info *in, uint32_t tokens, char *error, size_t cap) {
+    if (tokens <= g->scratch_tokens) return 1;
+    const size_t B = tokens;
     const size_t H = in->hidden, W = (size_t)in->hc * H, S = in->d_state, D = in->head_dim, kvw = (size_t)in->n_head_kv * D;
     const size_t value_dim = S * in->n_v_heads, channels = 2u * S * in->n_k_heads + value_dim, FM = in->ffn_shexp;
     const size_t nb = B / in->kpool + 1u;   /* blocks a chunk of B tokens can finish */
@@ -1011,7 +1043,7 @@ static int q4m_scratch(Q4Metal *g, const rl_qwen4_info *in, uint32_t B, char *er
         {&g->gate, B * W}, {&g->mixed, B * H}, {&g->branch, B * H}, {&g->final, (B < 3u ? B : 3u) * H}, {&g->logits, (B < 3u ? B : 3u) * (size_t)in->vocab},
         {&g->qkvz, B * (channels + value_dim)}, {&g->ba, B * 2u * in->n_v_heads}, {&g->cs, B * channels}, {&g->core, B * value_dim},
         {&g->qfull, B * in->n_head * 2u * D}, {&g->kraw, B * kvw}, {&g->query, B * in->n_head * D}, {&g->gated, B * in->n_head * D}, {&g->agate, B * in->n_head * D},
-        {&g->qi, B * in->idx_heads * in->idx_dim}, {&g->idx_mean, nb * in->idx_dim}, {&g->blk_score, B * ((size_t)in->context / in->kpool + 1u)},
+        {&g->qi, (B * in->idx_heads + 32u) * in->idx_dim}, {&g->idx_mean, nb * in->idx_dim}, {&g->blk_score, B * ((size_t)in->context / in->kpool + 1u)},
         {&g->cells, B * g->max_cells}, {&g->ncells, B}, {&g->att_sc, B * in->n_head * g->max_cells}, {&g->rope, B * in->rope_dims},
         {&g->pool_rope, nb * in->rope_dims}, {&g->router_logits, B * in->n_expert}, {&g->shg, B * FM}, {&g->shu, B * FM}, {&g->shact, B * FM},
         {&g->sh_out, B * H}, {&g->scalar, B}, {&g->routed, B * H},
@@ -1020,9 +1052,9 @@ static int q4m_scratch(Q4Metal *g, const rl_qwen4_info *in, uint32_t B, char *er
     };
     for (size_t i = 0; i < sizeof(bufs) / sizeof(bufs[0]); ++i) {
         *bufs[i].slot = [g->eng->dev newBufferWithLength:(bufs[i].floats ? bufs[i].floats : 4u) * sizeof(float) options:MTLResourceStorageModeShared];
-        if (!*bufs[i].slot) { g->scratch_tokens = 0; snprintf(error, cap, "Qwen4 Metal scratch allocation failed (%u tokens)", B); return 0; }
+        if (!*bufs[i].slot) { g->scratch_tokens = 0; snprintf(error, cap, "Qwen4 Metal scratch allocation failed (%u tokens)", tokens); return 0; }
     }
-    g->scratch_tokens = B;
+    g->scratch_tokens = tokens;
     return 1;
 }
 
@@ -1295,6 +1327,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                 {&g->p_rms, lib, @"q4_rms"}, {&g->p_hc_lo, lib, @"q4_hc_lo"}, {&g->p_hc_mix, lib, @"q4_hc_mix"}, {&g->p_hc_write, lib, @"q4_hc_write"},
                 {&g->p_dn_conv, lib, @"q4_dn_conv"}, {&g->p_dn_state, lib, @"q4_dn_state"}, {&g->p_dn_state_sg, lib, @"q4_dn_state_sg"}, {&g->p_dn_state_r4, lib, @"q4_dn_state_r4"}, {&g->p_dn_tail, lib, @"q4_dn_tail"},
                 {&g->p_idx_pool, lib, @"q4_idx_pool"}, {&g->p_idx_qprep, lib, @"q4_idx_qprep"}, {&g->p_idx_score, lib, @"q4_idx_score"},
+                {&g->p_idx_score_mm, lib, @"q4_idx_score_mm"},
                 {&g->p_attn_prep, lib, @"q4_attn_prep"}, {&g->p_attn_score, lib, @"q4_attn_score"}, {&g->p_attn_soft, lib, @"q4_attn_soft"},
                 {&g->p_attn_out, lib, @"q4_attn_out"}, {&g->p_sh_act, lib, @"q4_sh_act"}, {&g->p_rows_wide, lib, @"q4_rows_wide"}, {&g->p_sh_gu, lib, @"q4_sh_gu"}, {&g->p_ple_gate, lib, @"q4_ple_gate"}, {&g->p_ple_conv, lib, @"q4_ple_conv"},
                 {&g->p_ple_ring, lib, @"q4_ple_ring"}, {&g->p_attn_gqa, e->lib, @"attn_gqa"}, {&g->p_attn_split, e->lib, @"attn_gqa_split"}, {&g->p_attn_split_g, e->lib, @"attn_gqa_split_g"},
@@ -1362,7 +1395,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                 t->kcache = q4m_buf(g, ((size_t)in->context + 32u) * kvw * sizeof(float));
                 t->vcache = q4m_buf(g, ((size_t)in->context + 32u) * kvw * sizeof(float));
                 t->idx_raw = q4m_buf(g, (size_t)in->context * in->idx_dim * sizeof(float));
-                t->idx_pool = q4m_buf(g, ((size_t)(in->context / in->kpool) + 1u) * in->idx_dim * sizeof(float));
+                t->idx_pool = q4m_buf(g, ((size_t)(in->context / in->kpool) + 33u) * in->idx_dim * sizeof(float));   /* q4_idx_score_mm reads whole tiles of 32 */
                 if (!t->kcache || !t->vcache || !t->idx_raw || !t->idx_pool) { snprintf(error, cap, "attention cache allocation failed (%u positions)", in->context); goto fail; }
             }
             Q4M_WRAP(s->router, t->router, "ffn_gate_inp"); Q4M_WRAP(s->sh_gate, t->sh_gate, "ffn_gate_shexp"); Q4M_WRAP(s->sh_up, t->sh_up, "ffn_up_shexp");
@@ -1403,6 +1436,8 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
             const char *se = getenv("RL_QWEN4_STATE_SG");
             const int sv = se ? atoi(se) : 2;
             g->state_sg = S % 32u != 0u || S > 128u || sv == 0 ? 0 : sv == 1 ? 1 : 2;
+            const char *im = getenv("RL_QWEN4_IDX_MM");
+            g->idx_mm = (!im || atoi(im) != 0) && in->idx_heads && 32u % in->idx_heads == 0u && in->idx_dim % 8u == 0u && g->p_idx_score_mm.threadExecutionWidth == 32u;
             const char *pr = getenv("RL_QWEN4_PAR_ROUTER");
             g->par_router = !pr || atoi(pr) != 0;
             const char *ge = getenv("RL_QWEN4_GEMM");
@@ -1629,6 +1664,71 @@ int rl_qwen4_metal_select_selftest(uint32_t *rows, char *error, size_t cap) {
                 if (bad) { if (!error[0]) snprintf(error, cap, "the select command buffer failed"); return 0; }
             }
         if (rows) *rows = compared;
+        return 1;
+    }
+}
+
+int rl_qwen4_metal_idx_selftest(double *worst, char *error, size_t cap) {
+    @autoreleasepool {
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        NSError *le = nil;
+        id<MTLLibrary> lib = dev ? [dev newLibraryWithSource:kQwen4Source options:nil error:&le] : nil;
+        if (!lib) { snprintf(error, cap, "Metal library compile failed: %s", le.localizedDescription.UTF8String ?: "no device"); return 0; }
+        id<MTLComputePipelineState> pipe[2] = { make_pipe(dev, lib, @"q4_idx_score", error, cap), make_pipe(dev, lib, @"q4_idx_score_mm", error, cap) };
+        if (!pipe[0] || !pipe[1]) return 0;
+        id<MTLCommandQueue> queue = [dev newCommandQueue];
+        /* heads, size, block of kpool, first position, tokens: the real files' shape at and off a tile's edge, then small ones */
+        static const uint32_t cases[][5] = { { 4u, 128u, 4u, 2049u, 61u }, { 4u, 128u, 4u, 3967u, 129u }, { 4u, 128u, 4u, 0u, 256u }, { 2u, 32u, 2u, 3u, 70u }, { 1u, 8u, 4u, 5u, 2u } };
+        const float untouched = -12345.0f;
+        uint32_t seed = 999u;
+        *worst = 0.0;
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+            const uint32_t H = cases[c][0], D = cases[c][1], kp = cases[c][2], pos0 = cases[c][3], ntok = cases[c][4], nb = (pos0 + ntok) / kp, tt = 32u / H;
+            q4_at_p p;
+            memset(&p, 0, sizeof(p));
+            p.idx_heads = H; p.idx_dim = D; p.kpool = kp; p.n_vis = nb; p.idx_scale = (float)(1.0 / sqrt((double)D)); p.pos0 = pos0;
+            const size_t nq = ((size_t)ntok * H + 32u) * D, nk = ((size_t)nb + 32u) * D, ns = (size_t)ntok * nb;
+            id<MTLBuffer> qb = [dev newBufferWithLength:nq * 4u options:MTLResourceStorageModeShared], kb = [dev newBufferWithLength:nk * 4u options:MTLResourceStorageModeShared];
+            id<MTLBuffer> sb[2] = { [dev newBufferWithLength:ns * 4u options:MTLResourceStorageModeShared], [dev newBufferWithLength:ns * 4u options:MTLResourceStorageModeShared] };
+            if (!qb || !kb || !sb[0] || !sb[1]) { snprintf(error, cap, "allocation failed"); return 0; }
+            float *q = (float *)qb.contents, *k = (float *)kb.contents;
+            for (size_t i = 0; i < nq + nk; ++i) {   /* NaN past the chunk's rows and blocks: read by the tiles, never in a result */
+                seed = seed * 1664525u + 1013904223u;
+                const float v = (float)(seed >> 8) / 8388608.0f - 1.0f;
+                if (i < nq) q[i] = i < (size_t)ntok * H * D ? v : NAN; else k[i - nq] = i - nq < (size_t)nb * D ? v : NAN;
+            }
+            id<MTLCommandBuffer> cmd = [queue commandBuffer];
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            for (int v = 0; v < 2; ++v) {
+                for (size_t i = 0; i < ns; ++i) ((float *)sb[v].contents)[i] = untouched;
+                [enc setComputePipelineState:pipe[v]];
+                [enc setBuffer:qb offset:0 atIndex:0]; [enc setBuffer:kb offset:0 atIndex:1]; [enc setBuffer:sb[v] offset:0 atIndex:2];
+                [enc setBytes:&p length:sizeof(p) atIndex:3]; [enc setBytes:&ntok length:sizeof(ntok) atIndex:4];
+                if (v) [enc dispatchThreadgroups:MTLSizeMake((nb + 31u) / 32u, (ntok + tt - 1u) / tt, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+                else [enc dispatchThreads:MTLSizeMake(ns, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            }
+            [enc endEncoding]; [cmd commit]; [cmd waitUntilCompleted];
+            if (cmd.status != MTLCommandBufferStatusCompleted) { snprintf(error, cap, "case %zu: the command buffer failed", c); return 0; }
+            const float *s0 = (const float *)sb[0].contents, *s1 = (const float *)sb[1].contents;
+            for (uint32_t t = 0; t < ntok; ++t) {
+                double d = 0.0, top = 0.0;
+                for (uint32_t b = 0; b < nb; ++b) {
+                    const float x = s0[(size_t)t * nb + b], y = s1[(size_t)t * nb + b];
+                    if (b >= (pos0 + t + 1u) / kp) {
+                        if (x != untouched || y != untouched) { snprintf(error, cap, "case %zu, token %u: block %u is not finished and was written", c, t, b); return 0; }
+                        continue;
+                    }
+                    if (!(x >= 0.0f) || !(y >= 0.0f)) { snprintf(error, cap, "case %zu, token %u: block %u was not scored (%g, %g)", c, t, b, (double)x, (double)y); return 0; }
+                    const double e = fabs((double)x - y);
+                    if (e > d) d = e;
+                    if (x > top) top = x;
+                }
+                if (H * D >= 64u && t + pos0 + 1u >= 8u * kp && top <= 0.0) { snprintf(error, cap, "case %zu, token %u: every score is zero", c, t); return 0; }
+                const double r = top > 0.0 ? d / top : d;
+                if (!(r <= 1e-6)) { snprintf(error, cap, "case %zu, token %u: scores differ by %.3e of the best one", c, t, r); return 0; }
+                if (r > *worst) *worst = r;
+            }
+        }
         return 1;
     }
 }
@@ -2121,7 +2221,17 @@ static void q4m_indexer(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t,
     q4m_1d(g, g->p_idx_qprep, (NSUInteger)in->idx_heads * ntok);
     [enc setBuffer:g->qi offset:0 atIndex:0]; [enc setBuffer:t->idx_pool offset:0 atIndex:1]; [enc setBuffer:g->blk_score offset:0 atIndex:2];
     [enc setBytes:&p length:sizeof(p) atIndex:3];
-    q4m_1d(g, g->p_idx_score, (NSUInteger)nf1 * ntok);
+    if (!g->idx_mm || ntok == 1u || g->vrows) { q4m_1d(g, g->p_idx_score, (NSUInteger)nf1 * ntok); return; }
+    /* Whole tiles of 32 query rows by 32 blocks. Reads: query rows below ntok * idx_heads rounded up to 32, at most 31 past
+     * the chunk (g->qi has 32 rows more than its tokens need), and pooled keys below nf1 rounded up to 32, at most 31 past
+     * the last block (nf1 <= context / kpool, t->idx_pool has 33 rows more than that). Writes: only t < ntok and
+     * b < (p0 + t + 1) / kpool <= nf1, the row stride, so inside the ntok * nf1 scores of g->blk_score. */
+    const uint32_t tt = 32u / in->idx_heads;
+    [enc setComputePipelineState:g->p_idx_score_mm];
+    [enc setBytes:&ntok length:sizeof(ntok) atIndex:4];
+    [enc dispatchThreadgroups:MTLSizeMake((nf1 + 31u) / 32u, (ntok + tt - 1u) / tt, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    g->n_disp++;
+    g->stats.idx_mm++;
 }
 
 /* stage 6: the kept blocks of the chunk's tokens past the indexer's top-k, chosen on the GPU (q4_blk_select) from the

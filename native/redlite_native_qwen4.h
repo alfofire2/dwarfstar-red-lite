@@ -132,6 +132,7 @@ typedef struct {
     uint64_t verify3_passes;
     uint64_t dn_r4;                        /* dev87: dispatches of q4_dn_state_r4 (RL_QWEN4_STATE_SG=2) */
     uint64_t attn_split;                   /* dev87: attention layers of a chunk that crossed the indexer's top-k, split in two */
+    uint64_t idx_mm;                       /* dev87: prefill chunks' block scores on q4_idx_score_mm, one per attention layer (RL_QWEN4_IDX_MM) */
     uint32_t gpu_select;                   /* 1: past the indexer's top-k the kept blocks are chosen on the GPU (stage 6) */
 } rl_qwen4_metal_stats;
 
@@ -141,6 +142,10 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
  * routed experts (sliced per expert, a Metal decoder for each layer's types). copy_bytes (or NULL): the float32 copies
  * open would make. 0 with the error open would give. */
 int rl_qwen4_metal_check(const rl_qwen4 *m, uint64_t *copy_bytes, char *error, size_t cap);
+/* Model-free (dev87): q4_idx_score_mm against q4_idx_score on random queries and keys, whole and partial tiles; both must
+ * leave the blocks not finished at a token's position unwritten. 1 when every token's scores agree within 1e-6 of its
+ * best score; *worst is the largest difference. */
+int rl_qwen4_metal_idx_selftest(double *worst, char *error, size_t cap);
 /* Model-free (stage 6): the GPU block choice (q4_blk_select) against the reference's order (qsort with q4_scored_cmp)
  * on synthetic scores, ties and signed zeros among them, for several block counts. 1 when every kept set and cell row
  * equals the reference's; *rows (or NULL) gets the number of token rows compared. */
