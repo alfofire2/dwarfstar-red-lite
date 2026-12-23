@@ -171,6 +171,9 @@ int redmetal_topk_pool_encode_device_hc(
         void *weight_buffer, uint64_t weight_offset, uint32_t top_k, uint32_t ggml_type, uint32_t hidden_size, uint32_t ffn_size,
         uint64_t gate_bytes, uint64_t up_bytes, void *mtl_input_buffer, uint64_t input_offset,
         void *res_buffer, void *inject_buffer, void *shared_buffer, void *scalar_buffer, uint32_t hc, const uint64_t *row_offset);
+/* dev87: compiles the gate/up and down kernels of redmetal_topk_pool_encode_device_hc for one type word and shape (weight
+ * type, columns and lanes as function constants); later calls with them use these. 0: not compiled, the general kernels stay. */
+int redmetal_topk_pool_specialize(redmetal_topk_pool_t handle, uint32_t ggml_type, uint32_t hidden_size, uint32_t ffn_size);
 int redmetal_topk_pool_encode_device_into(
     redmetal_topk_pool_t pool,
     void *mtl_compute_encoder,

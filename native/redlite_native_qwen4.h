@@ -126,6 +126,7 @@ typedef struct {
     uint32_t mtp;                          /* 1: rl_qwen4_metal_mtp_step runs (the file has the block, its experts have a
                                             * decoder and, with GPU routing, the cache holds them too) */
     uint64_t mtp_steps;
+    uint64_t mtp_kv;                       /* dev87: those of them that only wrote the block's K/V (no logits, no residual asked) */
     uint32_t verify;                       /* 1: rl_qwen4_metal_verify2 runs (stats.mtp, GPU routing, the fused decode) */
     uint64_t verify_passes, verify_rejects;
     uint32_t verify3;                      /* 1: the three-row pass of depth 2 runs too (rl_qwen4_metal_verify with n = 3) */
@@ -134,6 +135,7 @@ typedef struct {
     uint64_t attn_split;                   /* dev87: attention layers of a chunk that crossed the indexer's top-k, split in two */
     uint64_t idx_mm;                       /* dev87: prefill chunks' block scores on q4_idx_score_mm, one per attention layer (RL_QWEN4_IDX_MM) */
     uint32_t gpu_select;                   /* 1: past the indexer's top-k the kept blocks are chosen on the GPU (stage 6) */
+    uint32_t ex_spec;                      /* dev87: layers whose fused expert kernels are compiled for their weight types */
 } rl_qwen4_metal_stats;
 
 int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap);

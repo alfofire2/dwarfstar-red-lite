@@ -123,6 +123,12 @@ static NSString * const kTopKSource = @
  * the single-group code unchanged) */
 "constant bool redmetal_pairs_in [[function_constant(2)]];\n"
 "constant bool redmetal_pairs = is_function_constant_defined(redmetal_pairs_in) && redmetal_pairs_in;\n"
+/* dev87: the weight types, columns and lanes of a decode expert kernel compiled for one layer type
+ * (redmetal_topk_pool_specialize), so the kernel holds one decoder and fixed loops; undefined: the buffers' values */
+"constant uint rm_c_type [[function_constant(3)]];\n"
+"constant uint rm_c_ncols [[function_constant(4)]];\n"
+"constant uint rm_c_lanes [[function_constant(5)]];\n"
+"constant bool rm_spec = is_function_constant_defined(rm_c_type);\n"
 "\n"
 "struct redmetal_topk_slots { device const uchar *slot[512]; };\n"
 "#define RM_S 4u   /* pairs per slice: one decoded weight serves RM_S tokens */\n"
@@ -208,21 +214,22 @@ static NSString * const kTopKSource = @
 /* act[e][row] = SiLU(gate_e[row].x) * up_e[row].x for every selected expert; lanes_per_row lanes per row */
 "kernel void redmetal_topk_gateup_lanes(\n"
 "    device const redmetal_topk_slots &slots [[buffer(0)]],\n"
-"    constant uint &ncols [[buffer(1)]],\n"
+"    constant uint &ncols_b [[buffer(1)]],\n"
 "    constant uint &rows [[buffer(2)]],\n"
 "    constant ulong &up_offset [[buffer(3)]],\n"
 "    device const float *x [[buffer(4)]],\n"
 "    device float *act [[buffer(5)]],\n"
 "    device const char *grid [[buffer(6)]],\n"
 "    constant uint &top_k [[buffer(7)]],\n"
-"    constant uint &type [[buffer(8)]],\n"
-"    constant uint &lanes_per_row [[buffer(9)]],\n"
+"    constant uint &type_b [[buffer(8)]],\n"
+"    constant uint &lanes_b [[buffer(9)]],\n"
 "    device const uint *rl_abort [[buffer(30), function_constant(redmetal_guard)]],\n"
 "    device const float *x1 [[buffer(11), function_constant(redmetal_two_x)]],\n"
 "    constant uint &x_split [[buffer(12), function_constant(redmetal_two_x)]],\n"
 "    uint2 tid [[thread_position_in_grid]],\n"
 "    ushort simd_lane [[thread_index_in_simdgroup]]) {\n"
 "    if (redmetal_guard) { if (rl_abort[0] != 0u) return; }\n"
+"    const uint type = rm_spec ? rm_c_type : type_b; const uint ncols = rm_spec ? rm_c_ncols : ncols_b; const uint lanes_per_row = rm_spec ? rm_c_lanes : lanes_b;\n"
 "    const uint expert = tid.y;\n"
 "    device const float *xin = x; if (redmetal_two_x) { if (expert >= x_split) xin = x1; }\n"
 "    const uint row = tid.x / lanes_per_row;\n"
@@ -284,13 +291,14 @@ static NSString * const kTopKSource = @
  * each), the arithmetic of q4_hc_write (redmetal_qwen4.m) */
 "inline float rm_q4_sigmoid(float x) { return 1.0f / (1.0f + exp(-clamp(x, -80.0f, 80.0f))); }\n"
 "kernel void redmetal_topk_down_hc(\n"
-"    device const redmetal_topk_slots &slots [[buffer(0)]], constant uint &ncols [[buffer(1)]], constant uint &nrows [[buffer(2)]],\n"
+"    device const redmetal_topk_slots &slots [[buffer(0)]], constant uint &ncols_b [[buffer(1)]], constant uint &nrows [[buffer(2)]],\n"
 "    constant ulong &down_offset [[buffer(4)]], device const float *act [[buffer(5)]], device const char *grid [[buffer(6)]],\n"
-"    constant uint &top_k [[buffer(7)]], constant uint &type [[buffer(8)]], device const float *weights [[buffer(9)]],\n"
+"    constant uint &top_k [[buffer(7)]], constant uint &type_b [[buffer(8)]], device const float *weights [[buffer(9)]],\n"
 "    device float *res [[buffer(10)]], device const float *shared [[buffer(11)]], device const float *scalar [[buffer(12)]],\n"
 "    device const float *inject [[buffer(13)]], constant uint &hc [[buffer(14)]], device const uint *rl_abort [[buffer(30)]],\n"
 "    uint tid [[thread_position_in_grid]], ushort simd_lane [[thread_index_in_simdgroup]]) {\n"
 "    if (rl_abort[0] != 0u) return;\n"
+"    const uint type = rm_spec ? rm_c_type : type_b; const uint ncols = rm_spec ? rm_c_ncols : ncols_b;\n"
 "    const uint row = tid >> 5; const uint sub = uint(simd_lane) & 7u; const uint grp = uint(simd_lane) >> 3;\n"
 "    const uint blocks = ncols / 256u; const uint dt = rm_down_type(type);\n"
 "    const ulong block_bytes = rm_block_bytes(dt); const ulong row_bytes = ulong(blocks) * block_bytes;\n"
@@ -700,6 +708,8 @@ static NSString * const kTopKSource = @
     id<MTLComputePipelineState> _gateupGPipeline, _downGPipeline, _sumGPipeline;   /* dev23 early-out variants */
     id<MTLComputePipelineState> _downTailPipeline;   /* dev75: down projection + MoE tail */
     id<MTLComputePipelineState> _downHcPipeline;     /* dev86: down projection + Qwen4 hyper-connection write */
+    id<MTLLibrary> _library;
+    NSMutableDictionary *_spec;   /* dev87: rm_spec_key -> [gate/up, down_hc] pipelines (redmetal_topk_pool_specialize) */
     id<MTLComputePipelineState> _gateupG2Pipeline;   /* dev45: guarded, two input vectors */
     id<MTLComputePipelineState> _gateupBPipeline;
     id<MTLComputePipelineState> _downBPipeline;
@@ -874,9 +884,11 @@ static NSString * const kTopKSource = @
         id<MTLFunction> dtf = [library newFunctionWithName:@"redmetal_topk_down_tail"];
         NSError *e3 = nil;
         _downTailPipeline = dtf ? [_device newComputePipelineStateWithFunction:dtf error:&e3] : nil;
-        id<MTLFunction> dhf = [library newFunctionWithName:@"redmetal_topk_down_hc"];
+        id<MTLFunction> dhf = [library newFunctionWithName:@"redmetal_topk_down_hc" constantValues:plain error:&e3];
         _downHcPipeline = dhf ? [_device newComputePipelineStateWithFunction:dhf error:&e3] : nil;
     }
+    _library = library;
+    _spec = [NSMutableDictionary dictionary];
     if (!_gateupGPipeline || !_downGPipeline || !_sumGPipeline) {
         topk_set_error("failed to create early-out top-k pipelines: %s", pipelineError.localizedDescription.UTF8String ?: "unknown Metal error");
         return nil;
@@ -1893,6 +1905,35 @@ int redmetal_topk_pool_encode_device(
     }
 }
 
+static NSNumber *rm_spec_key(uint32_t tw, uint32_t hidden, uint32_t ffn) { return @((uint64_t)tw | (uint64_t)hidden << 16 | (uint64_t)ffn << 40); }
+
+/* dev87: compiles redmetal_topk_gateup_lanes and redmetal_topk_down_hc for one type word and shape; encode_device_hc then
+ * runs them for the layers that match. 0: not compiled (the general kernels stay). */
+int redmetal_topk_pool_specialize(redmetal_topk_pool_t handle, uint32_t ggml_type, uint32_t hidden_size, uint32_t ffn_size) {
+    @autoreleasepool {
+        RMTopKPool *p = topk_obj(handle);
+        if (!p || !tw_ok(ggml_type) || ggml_type > 0xffffu || !hidden_size || !ffn_size || hidden_size % QK_IQ || ffn_size % QK_IQ) return 0;
+        NSNumber *key = rm_spec_key(ggml_type, hidden_size, ffn_size);
+        if (p->_spec[key]) return 1;
+        id<MTLComputePipelineState> made[2];
+        for (int k = 0; k < 2; ++k) {
+            const uint32_t cols = k ? ffn_size : hidden_size, lanes = k ? 8u : gate_lanes_for(hidden_size / QK_IQ);
+            const bool on = true;
+            MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
+            [cv setConstantValue:&on type:MTLDataTypeBool atIndex:0];
+            [cv setConstantValue:&ggml_type type:MTLDataTypeUInt atIndex:3];
+            [cv setConstantValue:&cols type:MTLDataTypeUInt atIndex:4];
+            [cv setConstantValue:&lanes type:MTLDataTypeUInt atIndex:5];
+            NSError *e = nil;
+            id<MTLFunction> f = [p->_library newFunctionWithName:k ? @"redmetal_topk_down_hc" : @"redmetal_topk_gateup_lanes" constantValues:cv error:&e];
+            made[k] = f ? [p->_device newComputePipelineStateWithFunction:f error:&e] : nil;
+            if (!made[k]) { topk_set_error("specialized expert kernel: %s", e.localizedDescription.UTF8String ?: "unknown Metal error"); return 0; }
+        }
+        p->_spec[key] = @[made[0], made[1]];
+        return 1;
+    }
+}
+
 static int encode_device_into_impl(
         redmetal_topk_pool_t handle,
         void *mtl_compute_encoder,
@@ -1911,7 +1952,8 @@ static int encode_device_into_impl(
         void *mtl_input1_buffer,
         uint64_t input1_offset,
         uint32_t x_split,
-        int gateup_only) {   /* dev75: stop after gate/up (redmetal_topk_pool_encode_device_tail) */
+        int gateup_only,   /* dev75: stop after gate/up (redmetal_topk_pool_encode_device_tail) */
+        id<MTLComputePipelineState> gateup) {   /* dev87: the layer type's gate/up pipeline, nil: the general one */
     @autoreleasepool {
         RMTopKPool *p = topk_obj(handle);
         if (!p || !mtl_compute_encoder || !slot_table_buffer || !weight_buffer || !mtl_input_buffer) return 0;
@@ -1933,7 +1975,7 @@ static int encode_device_into_impl(
 
         id<MTLComputeCommandEncoder> enc = (__bridge id<MTLComputeCommandEncoder>)mtl_compute_encoder;
         redmetal_topk_pool_use_all_slabs(handle, (__bridge void *)enc);
-        [enc setComputePipelineState:mtl_input1_buffer ? p->_gateupG2Pipeline : p->_gateupGPipeline];
+        [enc setComputePipelineState:mtl_input1_buffer ? p->_gateupG2Pipeline : gateup ? gateup : p->_gateupGPipeline];
         if (mtl_input1_buffer) {
             [enc setBuffer:(__bridge id<MTLBuffer>)mtl_input1_buffer offset:(NSUInteger)input1_offset atIndex:11];
             [enc setBytes:&x_split length:sizeof(x_split) atIndex:12];
@@ -1989,7 +2031,7 @@ int redmetal_topk_pool_encode_device_tail(
         RMTopKPool *p = topk_obj(handle);
         if (!p || !p->_downTailPipeline || lanes_for_blocks(ffn_size / QK_IQ) != 8u || top_k > 64u) return -1;
         if (!encode_device_into_impl(handle, mtl_compute_encoder, slot_table_buffer, slot_table_offset, weight_buffer, weight_offset,
-                top_k, ggml_type, hidden_size, ffn_size, gate_bytes, up_bytes, mtl_input_buffer, input_offset, NULL, 0u, NULL, 0u, 0u, 1))
+                top_k, ggml_type, hidden_size, ffn_size, gate_bytes, up_bytes, mtl_input_buffer, input_offset, NULL, 0u, NULL, 0u, 0u, 1, nil))
             return 0;
         id<MTLComputeCommandEncoder> enc = (__bridge id<MTLComputeCommandEncoder>)mtl_compute_encoder;
         const uint64_t down_offset = gate_bytes + up_bytes;
@@ -2028,12 +2070,13 @@ int redmetal_topk_pool_encode_device_hc(
         const uint64_t *ro = row_offset ? row_offset : zero;
         RMTopKPool *p = topk_obj(handle);
         if (!p || !p->_downHcPipeline || lanes_for_blocks(ffn_size / QK_IQ) != 8u || top_k > 64u || !hc || hc > 32u) return -1;
+        NSArray<id<MTLComputePipelineState>> *spec = p->_spec[rm_spec_key(ggml_type, hidden_size, ffn_size)];
         if (!encode_device_into_impl(handle, mtl_compute_encoder, slot_table_buffer, slot_table_offset, weight_buffer, weight_offset,
-                top_k, ggml_type, hidden_size, ffn_size, gate_bytes, up_bytes, mtl_input_buffer, input_offset, NULL, 0u, NULL, 0u, 0u, 1))
+                top_k, ggml_type, hidden_size, ffn_size, gate_bytes, up_bytes, mtl_input_buffer, input_offset, NULL, 0u, NULL, 0u, 0u, 1, spec ? spec[0] : nil))
             return 0;
         id<MTLComputeCommandEncoder> enc = (__bridge id<MTLComputeCommandEncoder>)mtl_compute_encoder;
         const uint64_t down_offset = gate_bytes + up_bytes;
-        [enc setComputePipelineState:p->_downHcPipeline];
+        [enc setComputePipelineState:spec ? spec[1] : p->_downHcPipeline];
         [enc setBuffer:(__bridge id<MTLBuffer>)slot_table_buffer offset:(NSUInteger)slot_table_offset atIndex:0];
         [enc setBytes:&ffn_size length:sizeof(ffn_size) atIndex:1];
         [enc setBytes:&hidden_size length:sizeof(hidden_size) atIndex:2];
@@ -2069,7 +2112,7 @@ int redmetal_topk_pool_encode_device_into(
         uint64_t input_offset,
         void *mtl_output_buffer,
         uint64_t output_offset) {
-    return encode_device_into_impl(handle, mtl_compute_encoder, slot_table_buffer, slot_table_offset, weight_buffer, weight_offset, top_k, ggml_type, hidden_size, ffn_size, gate_bytes, up_bytes, mtl_input_buffer, input_offset, mtl_output_buffer, output_offset, NULL, 0u, 0u, 0);
+    return encode_device_into_impl(handle, mtl_compute_encoder, slot_table_buffer, slot_table_offset, weight_buffer, weight_offset, top_k, ggml_type, hidden_size, ffn_size, gate_bytes, up_bytes, mtl_input_buffer, input_offset, mtl_output_buffer, output_offset, NULL, 0u, 0u, 0, nil);
 }
 
 int redmetal_topk_pool_encode_device_into2(
@@ -2090,7 +2133,7 @@ int redmetal_topk_pool_encode_device_into2(
         void *mtl_input1_buffer,
         uint64_t input1_offset,
         uint32_t x_split) {
-    return encode_device_into_impl(handle, mtl_compute_encoder, slot_table_buffer, slot_table_offset, weight_buffer, weight_offset, top_k, ggml_type, hidden_size, ffn_size, gate_bytes, up_bytes, mtl_input_buffer, input_offset, mtl_output_buffer, output_offset, mtl_input1_buffer, input1_offset, x_split, 0);
+    return encode_device_into_impl(handle, mtl_compute_encoder, slot_table_buffer, slot_table_offset, weight_buffer, weight_offset, top_k, ggml_type, hidden_size, ffn_size, gate_bytes, up_bytes, mtl_input_buffer, input_offset, mtl_output_buffer, output_offset, mtl_input1_buffer, input1_offset, x_split, 0, nil);
 }
 
 int redmetal_topk_pool_encode(

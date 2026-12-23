@@ -62,6 +62,7 @@
 #include "redlite_native_quant_cpu.h"
 #include "redlite_native_server.h"
 #include "redlite_native_tokenizer.h"
+#include "redlite_native_scan.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -87,9 +88,6 @@ static uint32_t parse_tokens(const char *s, uint32_t *out, uint32_t cap) {
     return n;
 }
 
-/* the first index of the largest value, as `if (x[i] > x[best]) best = i` gives it (NaNs never win, a NaN at 0 does),
- * in two passes: a max over 8 independent lanes the compiler vectorizes, then the first index equal to it (dev86:
- * 0.40 -> 0.03 ms over the 248320 logits; the MTP loop takes three per pass) */
 #ifdef RL_QWEN4_METAL
 /* the softmax probability of x[top] (top: the argmax), for the depth-2 gate only (a speed heuristic, never the
  * output): logits more than 16 below the top are left out (each under 1.2e-7 of it) */
@@ -100,20 +98,6 @@ static float top_prob(const float *x, uint32_t n, uint32_t top) {
     return 1.0f / sum;
 }
 #endif
-
-static uint32_t argmax(const float *x, uint32_t n) {
-    if (!n) return 0;
-    float m[8];
-    for (uint32_t j = 0; j < 8u; ++j) m[j] = x[0];
-    uint32_t i = 0;
-    for (; i + 8u <= n; i += 8u)
-        for (uint32_t j = 0; j < 8u; ++j) m[j] = x[i + j] > m[j] ? x[i + j] : m[j];
-    float best = m[0];
-    for (uint32_t j = 1; j < 8u; ++j) best = m[j] > best ? m[j] : best;
-    for (; i < n; ++i) best = x[i] > best ? x[i] : best;
-    for (i = 0; i < n; ++i) if (x[i] == best) return i;
-    return 0;
-}
 
 /* max |a - b| and that over max |b| */
 static double max_diff(const float *a, const float *b, size_t n, double *rel) {
@@ -282,7 +266,7 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
     if (ok && mtp == 2 && (!lg2 || !h2)) { snprintf(err, cap, "out of memory"); ok = 0; }
     const char *etr = getenv("RL_QWEN4_MTP_TRACE");   /* per depth-2 pass: p1 p2 rows kept */
     FILE *trace = etr && mtp == 2 && depth == 2 ? fopen(etr, "w") : NULL;
-    for (uint32_t next = ok && mtp == 2 ? argmax(logits, vocab) : 0u; ok && mtp == 2;) {
+    for (uint32_t next = ok && mtp == 2 ? rl_argmax(logits, vocab) : 0u; ok && mtp == 2;) {
         if (rl_tokenizer_is_eog(tk, next)) { res->eos = 1; break; }
         EMIT(next);
         if (res->n_new == max_new) break;
@@ -290,7 +274,7 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
         double tm = now_ms();
         draft_rows(m, prompt, n_prompt, out, res->n_new, 0, 0u, sp, res);
         if (!(ok = MTP(next, pos, mlog, depth == 2 ? h_mtp : NULL))) break;
-        uint32_t toks[3] = { next, argmax(mlog, vocab), 0u }, n = 2u;
+        uint32_t toks[3] = { next, rl_argmax(mlog, vocab), 0u }, n = 2u;
         /* depth 2: a second draft only when the block is sure of the first (p >= pmin), verified only when it is sure
          * of it too, else the pass is depth 1's (llama.cpp's p_min, applied from the second draft on) */
         float p1 = depth == 2 && (pmin > 0.0f || trace) ? top_prob(mlog, vocab, toks[1]) : 1.0f, p2 = 0.0f;
@@ -298,7 +282,7 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
             res->mtp_steps++;
             draft_rows(m, prompt, n_prompt, out, res->n_new, 1, toks[1], sp, res);
             if (!(ok = rl_qwen4_metal_mtp_step(m, h_mtp, toks[1], pos + 1u, mlog, NULL, NULL, err, cap))) break;
-            toks[2] = argmax(mlog, vocab);
+            toks[2] = rl_argmax(mlog, vocab);
             p2 = pmin > 0.0f || trace ? top_prob(mlog, vocab, toks[2]) : 1.0f;
             n = p2 >= pmin ? 3u : 2u;
         }
@@ -309,13 +293,13 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
             memset(&tr[0], 0, sizeof(tr[0])); tr[0].residual = h_prev;
             if (!(ok = rl_qwen4_metal_step(m, next, logits, tr, err, cap))) break;
             res->steps++;
-            next = argmax(logits, vocab);
+            next = rl_argmax(logits, vocab);
             continue;
         }
         res->steps++; res->mtp_rounds++; res->mtp_three += n == 3u;
         /* row r's argmax is the token after toks[r]: the drafts are kept up to the first that is not it */
-        uint32_t kept = 1u, a = argmax(lg2, vocab);
-        while (kept < n && a == toks[kept]) a = argmax(lg2 + (size_t)kept++ * vocab, vocab);
+        uint32_t kept = 1u, a = rl_argmax(lg2, vocab);
+        while (kept < n && a == toks[kept]) a = rl_argmax(lg2 + (size_t)kept++ * vocab, vocab);
         if (kept < n && !(ok = rl_qwen4_metal_take_back(m, n - kept, err, cap))) break;
         if (trace) fprintf(trace, "%.6f %.6f %u %u\n", p1, p2, n, kept);
         memcpy(h_prev, h2, W * sizeof(float));   /* the residual at pos */
@@ -339,7 +323,7 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
 #undef EMIT
 #endif
     while (ok && mtp != 2 && res->n_new < max_new) {
-        const uint32_t next = argmax(logits, vocab);
+        const uint32_t next = rl_argmax(logits, vocab);
         if (rl_tokenizer_is_eog(tk, next)) { res->eos = 1; break; }
         out[res->n_new++] = next;
         if (text) {
@@ -355,14 +339,14 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
             const double tm = now_ms();
             draft_rows(m, prompt, n_prompt, out, res->n_new, 0, 0u, sp, res);
             ok = MTP(next, pos, mlog, h_mtp);
-            d1[j + 1u] = ok ? argmax(mlog, vocab) : 0u;
+            d1[j + 1u] = ok ? rl_argmax(mlog, vocab) : 0u;
             if (ok) {
                 float *keep = h_prev;
                 h_prev = h_mtp;
                 draft_rows(m, prompt, n_prompt, out, res->n_new, 1, d1[j + 1u], sp, res);
                 ok = MTP(d1[j + 1u], pos + 1u, mlog, NULL);
                 h_prev = keep;
-                d2[j + 2u] = ok ? argmax(mlog, vocab) : 0u;
+                d2[j + 2u] = ok ? rl_argmax(mlog, vocab) : 0u;
             }
             res->mtp_ms += now_ms() - tm;
             if (j >= 2u) {   /* the round at j - 2 is complete: out[j - 1] and out[j] are known */
@@ -863,7 +847,7 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
         }
         max_diff(fin_m, fin_c, in->hidden, &final_rel);
         const double d_logit = max_diff(log_m, log_c, in->vocab, &logit_rel);
-        const uint32_t a = argmax(log_m, in->vocab), b = argmax(log_c, in->vocab);
+        const uint32_t a = rl_argmax(log_m, in->vocab), b = rl_argmax(log_c, in->vocab);
         printf("token[%u]=%u attended %u | argmax Metal %u, CPU %u %s | layers worst rel %.2e at %u | final rel %.2e | logits max abs %.3e | Metal %.1f ms%s, CPU %.0f ms | expert bytes read %llu\n",
                i, tok, tr[slot].attended, a, b, a == b ? "same" : "DIFFERENT", layer_rel, layer_at, final_rel, d_logit, chunk_ms, pre ? " (chunk / tokens)" : "", t2 - t1,
                (unsigned long long)bytes_last);
@@ -882,7 +866,7 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
             double mrel = 0.0, hrel = 0.0;
             const double md = max_diff(mlog_m, mlog_c, in->vocab, &mrel);
             max_diff(ho_m, ho_c, W, &hrel);
-            const uint32_t ma = argmax(mlog_m, in->vocab), mb = argmax(mlog_c, in->vocab);
+            const uint32_t ma = rl_argmax(mlog_m, in->vocab), mb = rl_argmax(mlog_c, in->vocab);
             printf("  mtp[%u] argmax Metal %u, CPU %u %s | trunk argmax %u | logits max abs %.3e | residual rel %.2e%s\n", i, ma, mb, ma == mb ? "same" : "DIFFERENT",
                    a, md, hrel, mc.router_mismatches ? " | EXPERT SET MISMATCH" : mc.router_ties ? " | router near-tie" : "");
             mtp_argmax_fail += ma != mb; mtp_ties += mc.router_ties; mtp_mismatches += mc.router_mismatches; mtp_agree += ma == a; mtp_n++;
@@ -965,7 +949,7 @@ int main(int argc, char **argv) {
         for (uint32_t i = 0; !rc && i < n_tokens + max_new; ++i) {
             const uint32_t tok = i < n_tokens ? tokens[i] : next;
             if (!rl_qwen4_cpu_step(m, tok, logits, NULL, err, sizeof(err))) { fprintf(stderr, "step %u failed: %s\n", i, err); rc = 1; break; }
-            next = argmax(logits, in->vocab);
+            next = rl_argmax(logits, in->vocab);
             if (i + 1u == n_tokens) printf("generated:");
             if (i + 1u >= n_tokens && i + 1u < n_tokens + max_new) { printf(" %u", next); fflush(stdout); }
         }
@@ -1059,9 +1043,9 @@ int main(int argc, char **argv) {
                     max_diff(mtp_mine + in->vocab, mtp_theirs + in->vocab, W, &rrel);
                     max_diff(mtp_mine + in->vocab + W, mtp_theirs + in->vocab + W, W, &erel);
                     if (erel > mtp_worst_eh) mtp_worst_eh = erel;
-                    const uint32_t a = argmax(mtp_mine, in->vocab), b = argmax(mtp_theirs, in->vocab);
+                    const uint32_t a = rl_argmax(mtp_mine, in->vocab), b = rl_argmax(mtp_theirs, in->vocab);
                     /* the draft for x_{i+1}, against the trunk's own prediction of it (the logits of step i) */
-                    const uint32_t trunk_a = argmax(trace.final_norm + in->hidden, in->vocab);
+                    const uint32_t trunk_a = rl_argmax(trace.final_norm + in->hidden, in->vocab);
                     mtp_agree_mine += a == trunk_a;
                     mtp_agree_theirs += b == trunk_a;
                     printf("mtp[%u] argmax %u (llama.cpp %u) %s | trunk argmax %u | logits max abs %.3e rel %.2e | residual rel %.2e | eh_proj rel %.2e%s\n",
@@ -1087,7 +1071,7 @@ int main(int argc, char **argv) {
             double final_rel = 0.0, logit_rel = 0.0;
             max_diff(trace.final_norm, t_final, in->hidden, &final_rel);
             const double d_logit = max_diff(logits, t_logits, in->vocab, &logit_rel);
-            const uint32_t a = argmax(logits, in->vocab), b = argmax(t_logits, in->vocab);
+            const uint32_t a = rl_argmax(logits, in->vocab), b = rl_argmax(t_logits, in->vocab);
             printf("token[%u]=%u attended %u | argmax %u (llama.cpp %u) %s | embed %.2e | layers worst rel %.2e at %u | final rel %.2e | logits max abs %.3e | %.0f ms\n",
                    i, tokens[i], trace.attended, a, b, a == b ? "same" : "DIFFERENT", d_embed, layer_rel, layer_at, final_rel, d_logit,
                    trace.ms_recurrent + trace.ms_attention + trace.ms_ffn + trace.ms_hc + trace.ms_ple + trace.ms_output);

@@ -10,6 +10,7 @@
 #include "redlite_native_qwen4.h"
 #include "redlite_native_qwen4_fixture.h"
 #include "redlite_native_gguf_dir.h"
+#include "redlite_native_scan.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -31,6 +32,18 @@ int main(void) {
     char path[256], err[256] = "";
     CHECK(rl_qwen4_fixture_temp_path(path, sizeof(path)), "cannot create a private temporary directory");
     CHECK(write_fixture(path, "qwen4exp", 0u), "cannot write %s", path);
+
+    /* dev87: the vectorized argmax against the plain loop: ties, NaN, -inf, every remainder of 8 */
+    static float row[600];
+    for (uint32_t r = 0, x = 1u; r < 3000u; ++r) {
+        const uint32_t len = 1u + r % 600u;
+        for (uint32_t i = 0; i < len; ++i) {
+            x = x * 1664525u + 1013904223u;
+            const uint32_t k = x >> 16;
+            row[i] = r % 3u && k % 41u == 0u ? NAN : k % 7u == 0u || r % 50u == 0u ? -INFINITY : (float)(k % 97u) - 48.0f;
+        }
+        CHECK(rl_argmax(row, len) == rl_argmax_plain(row, len), "argmax over %u values (row %u)", len, r);
+    }
 
     /* metadata arrays */
     uint64_t v[8];

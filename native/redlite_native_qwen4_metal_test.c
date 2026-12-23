@@ -319,6 +319,33 @@ static int mtp_check(const char *path, const rl_qwen4_fixture *fx, uint32_t cach
         if (rf > TOL) { fprintf(stderr, "qwen4 metal test failed: the draft after a chunked MTP fill differs by %.3e\n", rf); goto out; }
         printf("redlite-qwen4 Metal MTP fill (expert cache %u MiB): OK (the block over %d positions in one chunk, the next draft within %.2e)\n",
                cache_mib, STEPS - 1, rf);
+        /* dev87: a step without logits or residual (K/V only, not waited for) leaves the block's state of a whole step: the saved
+         * state byte for byte, and the last position's draft */
+        char *blob[2] = {NULL, NULL}; size_t len[2] = {0, 0};
+        uint64_t kv0 = 0;
+        int ok = 1, same = 0;
+        for (int k = 0; ok && k < 2; ++k) {
+            for (uint32_t i = 0; ok && i < STEPS; ++i)   /* other tokens first, so a row left unwritten shows */
+                ok = rl_qwen4_metal_mtp_step(m, hs[STEPS - 1u - i], (toks[i] + 5u) % VOCAB, i, NULL, ho_m, NULL, err, sizeof(err));
+            rl_qwen4_metal_get_stats(m, &st); kv0 = st.mtp_kv;
+            for (uint32_t i = 0; ok && i < STEPS; ++i) ok = rl_qwen4_metal_mtp_step(m, hs[i], toks[i], i, NULL, k ? NULL : ho_m, NULL, err, sizeof(err));
+            rl_qwen4_metal_get_stats(m, &st); kv0 = st.mtp_kv - kv0;
+            FILE *f = ok ? open_memstream(&blob[k], &len[k]) : NULL;
+            ok = f && rl_qwen4_metal_state_save(m, 1, f, err, sizeof(err));
+            if (f) fclose(f);
+            if (ok && k == 0 && kv0) { ok = 0; snprintf(err, sizeof(err), "a step with a residual took the K/V path"); }
+        }
+        same = ok && len[0] == len[1] && memcmp(blob[0], blob[1], len[0]) == 0;
+        free(blob[0]); free(blob[1]);
+        const char *sw = getenv("RL_QWEN4_MTP_KV");
+        const uint64_t want = sw && atoi(sw) == 0 ? 0u : STEPS;
+        if (!same || kv0 != want || !rl_qwen4_metal_mtp_step(m, hs[STEPS - 1u], toks[STEPS - 1u], STEPS - 1u, mlog_m, NULL, NULL, err, sizeof(err)) ||
+            memcmp(mlog_m, mfirst[STEPS - 1u], sizeof(mlog_m)) != 0) {
+            fprintf(stderr, "qwen4 metal test failed: K/V-only MTP steps: state %s, %llu of %llu on the K/V path, or another draft (%s)\n", same ? "equal" : "different",
+                    (unsigned long long)kv0, (unsigned long long)want, err); goto out;
+        }
+        printf("redlite-qwen4 Metal MTP K/V step (expert cache %u MiB): OK (%llu of %d steps without logits wrote only the block's K/V, up to two in flight; the\n"
+               "  saved state and the next draft bit-identical to whole steps)\n", cache_mib, (unsigned long long)kv0, STEPS);
     }
     {   /* dev87: a draft over a row prefix (the last position again, as a rejected draft is overwritten): the first VOCAB / 2 logits
          * are the full head's, the rest -inf, so the argmax is the prefix's, and the setting is one-shot */
@@ -611,6 +638,7 @@ out:
 #define R4_TOL 2e-4
 typedef struct {
     float log[STEPS][VOCAB], lay[STEPS][LAYERS * W], plog[3][VOCAB], play[STEPS][LAYERS * W], vlog[10][VOCAB], vres[10][W];
+    uint32_t ex_spec;
 } r4_run;
 
 static int r4_once(const char *path, const char *sw, r4_run *o) {
@@ -628,6 +656,7 @@ static int r4_once(const char *path, const char *sw, r4_run *o) {
 #define RAN(part) do { rl_qwen4_metal_get_stats(m, &st); if ((st.dn_r4 > n0) != (sw[0] == '2')) RFAIL("%s: %llu dispatches of q4_dn_state_r4", part, (unsigned long long)(st.dn_r4 - n0)); n0 = st.dn_r4; } while (0)
     rl_qwen4_metal_get_stats(m, &st);
     if (!st.verify || !st.verify3) RFAIL("no verify pass on this backend");
+    o->ex_spec = st.ex_spec;
     for (uint32_t i = 0; i < STEPS; ++i) {
         rl_qwen4_trace t;
         memset(&t, 0, sizeof(t)); t.layers = o->lay[i];
@@ -751,6 +780,34 @@ static int idx_check(const char *path, const rl_qwen4_fixture *fx) {
     CHECK(lay <= TOL && lg <= TOL, "block scores: streams differ by %.3e, logits by %.3e from the scalar kernel's, bound %.0e", lay, lg, TOL);
     printf("redlite-qwen4 Metal block score test (blocks of %u, head size %u): OK (chunks of 3, 70, 1 and 57 tokens on q4_idx_score_mm, the one-token chunk not:\n"
            "  router ids and kept blocks equal to q4_idx_score's, streams %.2e, logits %.2e, bound %.0e)\n", fx->kpool, fx->head_dim, lay, lg, TOL);
+    return 0;
+}
+
+/* dev87: the fused expert kernels compiled per weight type (RL_QWEN4_EX_SPEC, the default) against the general ones (0), over
+ * every type pair of the fixture: the calls of r4_once, every logits row within R4_TOL (fast math may order the sums otherwise) */
+static int spec_check(const char *path, const rl_qwen4_fixture *fx) {
+    static r4_run a, b;
+    const char *was = getenv("RL_QWEN4_EX_SPEC");
+    char keep[8] = "";
+    if (was) snprintf(keep, sizeof(keep), "%s", was);
+    CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
+    setenv("RL_QWEN4_EX_SPEC", "0", 1);
+    int bad = r4_once(path, "2", &a);
+    setenv("RL_QWEN4_EX_SPEC", "1", 1);
+    bad = bad || r4_once(path, "2", &b);
+    unsetenv("RL_QWEN4_STATE_SG");
+    if (was) setenv("RL_QWEN4_EX_SPEC", keep, 1); else unsetenv("RL_QWEN4_EX_SPEC");
+    if (bad) return 1;
+    CHECK(a.ex_spec == 0u && b.ex_spec == LAYERS + 1u, "compiled expert kernels on %u layers when off, %u of %d when on", a.ex_spec, b.ex_spec, LAYERS + 1);
+    double rel = 0.0, abs_ = 0.0;
+    for (uint32_t i = 0; i < STEPS + 10u; ++i) {
+        const double r = i < STEPS ? rel_diff(b.log[i], a.log[i], VOCAB, &abs_) : rel_diff(b.vlog[i - STEPS], a.vlog[i - STEPS], VOCAB, &abs_);
+        if (!(r <= rel)) rel = r;
+    }
+    CHECK(rel <= R4_TOL, "compiled expert kernels: logits differ by %.3e of the largest value (max abs %.3e)", rel, abs_);
+    printf("redlite-qwen4 Metal compiled expert kernels test: OK (%u layers, every type pair of the fixture; %d decode steps and verify passes of 3 and 2\n"
+           "  rows against the general kernels: %s, worst %.3e of the largest value, max abs %.3e)\n", b.ex_spec, STEPS,
+           memcmp(a.log, b.log, sizeof(a.log)) == 0 && memcmp(a.vlog, b.vlog, sizeof(a.vlog)) == 0 ? "bit-identical" : "not bit-identical", rel, abs_);
     return 0;
 }
 
@@ -886,7 +943,8 @@ int main(int argc, char **argv) {
                     state_check(path, &with_verify, 64u, 1, 21u) || state_check(path, &with_mtp, 64u, 1, 13u);
     rl_qwen4_fixture r4_64 = with_verify, r4_128 = with_verify;   /* state rows of 64 (the other checks') and of 128 (the real files') */
     r4_128.d_state = 128u;
-    const int rc3 = rc2 || r4_check(path, &r4_64) || r4_check(path, &r4_128) || idx_check(path, &fixture) || idx_check(path, &head256);
+    const int rc3 = rc2 || r4_check(path, &r4_64) || r4_check(path, &r4_128) || idx_check(path, &fixture) || idx_check(path, &head256) ||
+                    spec_check(path, &verify_fused);
     rl_qwen4_fixture_temp_remove(path);
     return rc3;
 }
