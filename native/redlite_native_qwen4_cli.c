@@ -885,7 +885,8 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
         memcpy(hp_c, hp_m, W * sizeof(float));
     }
     uint32_t ties = 0, mismatches = 0, sel_ties = 0, sel_mismatches = 0, argmax_fail = 0, next = 0, done = 0;
-    double worst_logit = 0.0, worst_layer_rel = 0.0, ms_m = 0.0, ms_c = 0.0;
+    double worst_logit = 0.0, worst_layer_rel = 0.0, ms_m = 0.0, ms_c = 0.0, kl_worst = 0.0, kl_sum = 0.0;
+    uint32_t kl_n = 0;
     uint64_t bytes_before = 0, bytes_last = 0;
     uint32_t chunk_end = 0;
     double chunk_ms = 0.0;
@@ -939,6 +940,9 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
         max_diff(fin_m, fin_c, in->hidden, &final_rel);
         const double d_logit = max_diff(log_m, log_c, in->vocab, &logit_rel);
         const uint32_t a = rl_argmax(log_m, in->vocab), b = rl_argmax(log_c, in->vocab);
+        const double kl = kl_div(log_c, log_m, in->vocab);
+        if (kl > kl_worst) kl_worst = kl;
+        kl_sum += kl; kl_n++;
         printf("token[%u]=%u attended %u | argmax Metal %u, CPU %u %s | layers worst rel %.2e at %u | final rel %.2e | logits max abs %.3e | Metal %.1f ms%s, CPU %.0f ms | expert bytes read %llu\n",
                i, tok, tr[slot].attended, a, b, a == b ? "same" : "DIFFERENT", layer_rel, layer_at, final_rel, d_logit, chunk_ms, pre ? " (chunk / tokens)" : "", t2 - t1,
                (unsigned long long)bytes_last);
@@ -991,8 +995,8 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
                    mok ? "OK" : "FAILED", mtp_n, mtp_argmax_fail, mtp_worst_logit, mtp_worst_res, mtp_ties, mtp_mismatches, mtp_agree, mtp_n, (unsigned long long)st.mtp_steps);
             ok = ok && mok;
         }
-        printf("metal-parity: %s (%u tokens, argmax mismatches %u, worst logit abs %.3e, worst layer rel %.2e, router near-ties %u, expert set mismatches %u, block near-ties %u, block set mismatches %u)\n",
-               ok ? "OK" : "FAILED", done, argmax_fail, worst_logit, worst_layer_rel, ties, mismatches, sel_ties, sel_mismatches);
+        printf("metal-parity: %s (%u tokens, argmax mismatches %u, worst logit abs %.3e, worst layer rel %.2e, router near-ties %u, expert set mismatches %u, block near-ties %u, block set mismatches %u, KL worst %.2e mean %.2e)\n",
+               ok ? "OK" : "FAILED", done, argmax_fail, worst_logit, worst_layer_rel, ties, mismatches, sel_ties, sel_mismatches, kl_worst, kl_n ? kl_sum / kl_n : 0.0);
         rc = ok ? 0 : 1;
     }
     rl_qwen4_metal_close(m);
@@ -1007,12 +1011,15 @@ int main(int argc, char **argv) {
     if (argc < 3) {
         fprintf(stderr, "usage: redlite-qwen4 audit|parity|greedy MODEL [--tokens IDS] [--ref DUMP] [--ref-from N] [--state-from P] [--router-ref FILE] [--sel-ref FILE] [--mtp-ref DUMP [--mtp-eh-ref]] [--max-tokens N] [--context N] [--threads N] [--ple FILE]\n"
                         "       redlite-qwen4 tokenize MODEL --text TEXT | --file FILE [--no-special] [--chat] | --chat-json FILE\n"
-                        "       redlite-qwen4 generate MODEL --prompt TEXT [--chat] [--metal [--batch N] [--mtp [--mtp-depth 2 [--mtp-pmin P]] | --mtp-measure]] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
-                        "       redlite-qwen4 metal-parity MODEL --tokens IDS [--state-from P] [--batch N | --mtp | --verify [--mtp-depth 2]] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
+                        "       redlite-qwen4 generate MODEL --prompt TEXT [--chat] [--metal [--kv f32|f16] [--batch N] [--mtp [--mtp-depth 2 [--mtp-pmin P]] | --mtp-measure]] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
+                        "       redlite-qwen4 metal-parity MODEL --tokens IDS [--state-from P] [--batch N | --mtp | --verify [--mtp-depth 2]] [--kv f32|f16] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
                         "       redlite-qwen4 selftest\n");
         return 2;
     }
     const char *cmd = argv[1], *path = argv[2];
+    const char *kv = arg_value(argc, argv, "--kv", NULL);   /* dev87: the Metal backend's K/V type; the CPU reference stays float32 */
+    if (kv && strcmp(kv, "f16") != 0 && strcmp(kv, "f32") != 0) { fprintf(stderr, "--kv is f32 or f16\n"); return 2; }
+    if (kv) setenv("RL_QWEN4_KV_F16", strcmp(kv, "f16") == 0 ? "1" : "0", 1);
     if (strcmp(cmd, "tokenize") == 0 || strcmp(cmd, "generate") == 0) return text_command(argc, argv);
     char err[512] = "";
     uint32_t n_tokens = 0, *tokens = load_tokens(arg_value(argc, argv, "--tokens", ""), &n_tokens);

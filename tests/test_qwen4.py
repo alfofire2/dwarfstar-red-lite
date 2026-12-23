@@ -194,6 +194,35 @@ class Qwen4Tests(unittest.TestCase):
             dry_run("--native", "--state-dir", "@/missing")
         self.assertIn("not a directory", err.getvalue())
 
+    def test_kv_f16_reaches_the_native_server(self):
+        """dev87: --kv f16 passes through to redlite-qwen4-server; half K/V counts less memory; llama-server has no --kv."""
+        import os
+
+        def dry_run(*extra):
+            with tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(cli, "NATIVE_MODELS_DIR", Path(d)), \
+                    mock.patch.object(cli, "detect", return_value=mock.Mock(is_apple_silicon=True, ram_bytes=48 * GIB)), \
+                    mock.patch.object(runner, "_first_existing", side_effect=lambda paths: paths[0]), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                model = Path(d) / "m.gguf"
+                model.write_bytes(b"x")
+                self.assertEqual(cli.main(["serve", "--qwen4", str(model), "--dry-run", *extra]), 0)
+            return out.getvalue()
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("RL_QWEN4_KV_F16", None)
+            self.assertNotIn("--kv", dry_run("--native"))
+            self.assertIn("--kv f16", dry_run("--native", "--kv", "f16"))
+            self.assertIn("--kv f32", dry_run("--native", "--kv", "f32"))
+            big = dry_run("--native", "--context", "262144", "--kv", "f16")
+            self.assertIn("K/V f16", big)
+            self.assertNotIn("or --kv f16", big)
+            os.environ["RL_QWEN4_KV_F16"] = "1"   # inherited by the server
+            self.assertIn("K/V f16", dry_run("--native"))
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit):
+            dry_run("--kv", "f16")
+        self.assertIn("--native", err.getvalue())
+        self.assertAlmostEqual(cli.qwen4_native_gib(65536, 18432) - cli.qwen4_native_gib(65536, 18432, "f16"), 1.375)
+
     def test_native_flag_reaches_the_dry_run_command_line(self):
         def dry_run(ram_gib, *extra):
             with tempfile.TemporaryDirectory() as d, \
@@ -212,6 +241,7 @@ class Qwen4Tests(unittest.TestCase):
         self.assertIn("--cache-mib 18432", text)
         self.assertNotIn("warning", text)
         self.assertIn("warning: a full context of 262144 takes about 36 GiB", dry_run(48, "--context", "262144"))
+        self.assertIn("or --kv f16", dry_run(48, "--context", "262144"))
         self.assertIn("--mtp", text)
         small = dry_run(24)
         self.assertIn("--context 65536", small)

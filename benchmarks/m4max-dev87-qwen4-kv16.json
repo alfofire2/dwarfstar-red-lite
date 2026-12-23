@@ -1,0 +1,104 @@
+{
+ "date": "2026-12-23",
+ "machine": "Apple M4 Max 48 GiB, macOS 27.3.1",
+ "model": "ISTA-DASLab Qwen4-35B-A3B IQ3_S, unsloth n-gram table",
+ "base_commit": "6ffd332",
+ "flags": "--mtp, expert cache 18432 MiB",
+ "state_bytes_per_position": {
+  "f32": 52096,
+  "f16": 29568
+ },
+ "parity_vs_f32_cpu_reference": {
+  "f32": "all OK, 0 set mismatches, KL worst 3.1e-10",
+  "f16": {
+   "argmax_mismatches": 0,
+   "block_set_mismatches": 0,
+   "expert_set_mismatches": {
+    "long_600": 1,
+    "long_2545": 18
+   },
+   "kl_worst": 3e-07,
+   "verdict": "FAILED strict expert-set check at long prompts"
+  },
+  "f16_vs_half_rounding_reference_diagnostic": {
+   "long_600_expert_set_mismatches": 0,
+   "long_2545_expert_set_mismatches": 1
+  }
+ },
+ "mtp_verify": "bit-identical at depth 1 and 2, both precisions, also over 2545 ids",
+ "server_check_f16": "--mtp and --state --mtp pass",
+ "context_ladder_f16": [
+  {
+   "context": 131072,
+   "prompt_tokens": 128421,
+   "idle_footprint_gib": 17.75,
+   "peak_footprint_gib": 23.457,
+   "peak_wired_gib": 27.67,
+   "needles_found": 3,
+   "server_log": "[redlite-qwen4-server] prefill 128421 tok (0 cached) 197737 ms (649.5 tok/s), ttft 197757 ms, decode 35 tok 456 ms (74.6 tok/s)",
+   "turn2_log": "[redlite-qwen4-server] prefill 27 tok (128456 cached) 178 ms (151.8 tok/s), ttft 212 ms, decode 300 tok 4451 ms (67.2 tok/s)"
+  },
+  {
+   "context": 196608,
+   "prompt_tokens": 193864,
+   "idle_footprint_gib": 17.749,
+   "peak_footprint_gib": 25.422,
+   "peak_wired_gib": 29.63,
+   "needles_found": 3,
+   "server_log": "[redlite-qwen4-server] prefill 193864 tok (0 cached) 272951 ms (710.3 tok/s), ttft 272975 ms, decode 35 tok 457 ms (74.5 tok/s)",
+   "turn2_log": "[redlite-qwen4-server] prefill 27 tok (193899 cached) 160 ms (168.4 tok/s), ttft 203 ms, decode 300 tok 4479 ms (66.8 tok/s)"
+  },
+  {
+   "context": 262144,
+   "prompt_tokens": 254484,
+   "idle_footprint_gib": 17.749,
+   "peak_footprint_gib": 27.388,
+   "peak_wired_gib": 31.65,
+   "needles_found": 3,
+   "server_log": "[redlite-qwen4-server] prefill 254484 tok (0 cached) 391179 ms (650.6 tok/s), ttft 391209 ms, decode 35 tok 482 ms (70.5 tok/s)",
+   "turn2_log": "[redlite-qwen4-server] prefill 27 tok (254519 cached) 165 ms (163.4 tok/s), ttft 223 ms, decode 300 tok 4692 ms (63.7 tok/s)"
+  }
+ ],
+ "speed_context_131072_prompt_21579": {
+  "order": "warm-up discarded, f32 f16 f16 f32 f32 f16",
+  "f32": {
+   "prompt_tok_s": [
+    990.5,
+    961.3,
+    967.4
+   ],
+   "turn2_decode_tok_s": [
+    81.5,
+    82.6,
+    82.3
+   ],
+   "peak_footprint_gib": 26.196
+  },
+  "f16": {
+   "prompt_tok_s": [
+    1001.9,
+    952.0,
+    981.2
+   ],
+   "turn2_decode_tok_s": [
+    70.3,
+    80.0,
+    78.8
+   ],
+   "peak_footprint_gib": 23.452
+  }
+ },
+ "short_decode_400": {
+  "f32": [
+   92.8,
+   92.9,
+   94.0
+  ],
+  "f16": [
+   88.0,
+   90.8,
+   91.7
+  ],
+  "answers_identical_between_precisions": false
+ }
+}

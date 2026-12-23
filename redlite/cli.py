@@ -635,10 +635,12 @@ def qwen4_native_context(ram_bytes: int) -> int:
     return QWEN4_NATIVE_CONTEXT if ram_bytes / GIB >= 40 else QWEN4_NATIVE_CONTEXT_SMALL
 
 
-def qwen4_native_gib(context: int, cache_mib: int) -> float:
+def qwen4_native_gib(context: int, cache_mib: int, kv: str = "f32") -> float:
     """dev87: GiB the native Qwen4 server holds with its context full: the expert cache, 4.5 GiB for the dense weights and
-    the working buffers (chunks of 2048), 3.34 GiB per 65536 positions. Fitted on the M4 Max 48 GiB at 65536 and 131072."""
-    return cache_mib / 1024 + 4.5 + 3.34 * context / 65536
+    the working buffers (chunks of 2048), 3.34 GiB per 65536 positions. Fitted on the M4 Max 48 GiB at 65536 and 131072.
+    With --kv f16 the K and V of ten attention layers and of the MTP block are half: 1.375 GiB less per 65536
+    (measured footprint at 131072 to 262144 on the same Mac stays about 3 GiB under this, as in float32)."""
+    return cache_mib / 1024 + 4.5 + (3.34 - (1.375 if kv == "f16" else 0.0)) * context / 65536
 
 
 def qwen4_model_arg(name: str) -> Path:
@@ -668,6 +670,8 @@ def _serve_qwen4(args) -> int:
                  "\n  ".join(sorted({f.relative_to(NATIVE_MODELS_DIR / QWEN4_DIR).parts[0] for f in present})))
         _die(f"No Qwen4 model found in {NATIVE_MODELS_DIR / QWEN4_DIR}. Download one: redlite download qwen4 "
              "(48 GiB) or qwen4-24gb, and redlite download qwen4-mtp")
+    if args.kv and not getattr(args, "native", False):
+        _die("--kv with --qwen4 is an option of the native server: add --native")
     context = args.context or qwen4_context(model)
     ple = qwen4_table(model, NATIVE_MODELS_DIR)
     if ple is None and "-00001-of-00002" in model.name and not model.with_name(model.name.replace("-00001-of-00002", "-00002-of-00002")).is_file():
@@ -686,19 +690,21 @@ def _serve_qwen4(args) -> int:
         context = args.context or qwen4_native_context(hw.ram_bytes)
         cache = args.cache_mib or (QWEN4_NATIVE_CACHE_MIB if big else 4096)
         mtp_on = big and not args.no_mtp
+        kv = args.kv or ("f16" if os.environ.get("RL_QWEN4_KV_F16") == "1" else "f32")   # the server inherits the variable
         print(f"[redlite] native Qwen4 server: model {model.name}, context {context}, expert cache {cache} MiB, MTP "
-              f"{'on' if mtp_on else 'off'}, thinking on (the client sets reasoning_effort: off, low, high, xhigh)")
-        need = qwen4_native_gib(context, cache)
+              f"{'on' if mtp_on else 'off'}, K/V {kv}, thinking on (the client sets reasoning_effort: off, low, high, xhigh)")
+        need = qwen4_native_gib(context, cache, kv)
         if big and need > NATIVE_WORKING_SET_FRACTION * hw.ram_bytes / GIB:
             print(f"[redlite] warning: a full context of {context} takes about {need:.0f} GiB, over "
                   f"{NATIVE_WORKING_SET_FRACTION:.0%} of this Mac's memory: the GPU may run out (lower --context"
+                  f"{', or --kv f16' if kv == 'f32' else ''}"
                   f"{', or --no-mtp with --cache-mib 17408' if mtp_on else ''})")
         if not _loopback(args.host) and not key and "--api-key-file" not in args.extra:
             _die(f"redlite-qwen4-server on {args.host} would answer anyone who reaches it: add --api-key-file FILE (the "
                  "key is the file's first line; clients send it as Authorization: Bearer KEY), or keep --host 127.0.0.1")
         try:
             return run_qwen4_server(qwen4_native_server_cmd(str(model), args.host, args.port, context, str(ple) if ple else None,
-                                                            cache, mtp_on, args.batch, args.extra, key, state_dir), args.dry_run)
+                                                            cache, mtp_on, args.batch, args.extra, key, state_dir, args.kv), args.dry_run)
         except FileNotFoundError:
             _die("redlite-qwen4-server not found in .deps/redmetal or on PATH. In a checkout: make native (or bash "
                  "scripts/build_qwen4_server.sh)")
@@ -1024,7 +1030,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "instead of llama.cpp")
     s.add_argument("--qwen4", action="store_true",
                    help="Serve Qwen4-35B-A3B (models folder qwen4/) through llama.cpp with thinking, MTP and a long context; "
-                        "with --native through the native runtime (redlite-qwen4-server, no llama.cpp). --coder, --kv, "
+                        "with --native through the native runtime (redlite-qwen4-server, no llama.cpp). --coder, "
                         "--steer*, --parallel, --no-lookup and --exact-routing are Qwen3 options and do not apply")
     s.add_argument("--state-dir", default=None, metavar="DIR",
                    help="--qwen4 --native: store checkpoints of the session state in DIR (about 50 KiB per token; at the first "
@@ -1047,7 +1053,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with no model path: the best Qwen3-Coder-Next file in the models folder for this Mac (CG2, then CF2)")
     s.add_argument("--kv", choices=("f32", "f16"), default=None,
                    help="--native: KV cache precision: f32 (float) or f16 (half the context memory, outputs can differ "
-                        "slightly). Default: f32, or f16 where it is what lets every expert stay resident")
+                        "slightly). Default: f32, or f16 where it is what lets every expert stay resident (--qwen4 "
+                        "--native: f32)")
     s.add_argument("--steer", default=None, help="--native: activation steering vector for the generated tokens")
     s.add_argument("--steer-layers", default=None, help="--native: steered layers A-B (default 16-31)")
     s.add_argument("--steer-strength", type=float, default=None, help="--native: steering strength (default 1)")
