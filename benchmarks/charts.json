@@ -1256,6 +1256,63 @@
    "sources": [
     "benchmarks/m4max-dev86-qwen4-xhard-settings.json"
    ]
+  },
+  {
+   "id": "qwen4_engines_decode",
+   "title": "Qwen4 ISTA IQ3_S: native runtime and llama.cpp by MTP drafts (M4 Max 48 GiB)",
+   "unit": "tok/s, 600 tokens, greedy, second round of one server run",
+   "note": "Red Lite's native Metal runtime (unreleased dev87 code, every expert resident, the file's own MTP block, two drafts with --mtp-pmin 0.9) and llama.cpp 3a4d304 on Metal (Q8_0 MTP head), 2026-12-23, macOS 27.3.1, context 32768, each server's own log. llama.cpp's text changes with the draft count, the native ids do not. One run per configuration. Nothing measured on 24 GiB.",
+   "series": [
+    "code",
+    "Italian prose"
+   ],
+   "bars": [
+    {
+     "label": "native, no draft",
+     "values": [
+      74.6,
+      74.0
+     ]
+    },
+    {
+     "label": "llama.cpp, no draft",
+     "values": [
+      76.2,
+      76.7
+     ]
+    },
+    {
+     "label": "native, one draft",
+     "values": [
+      93.2,
+      72.6
+     ]
+    },
+    {
+     "label": "llama.cpp, one draft",
+     "values": [
+      95.0,
+      78.6
+     ]
+    },
+    {
+     "label": "native, two drafts",
+     "values": [
+      98.3,
+      70.2
+     ]
+    },
+    {
+     "label": "llama.cpp, two drafts",
+     "values": [
+      111.4,
+      72.8
+     ]
+    }
+   ],
+   "sources": [
+    "benchmarks/m4max-dev87-qwen4-engines.json"
+   ]
   }
  ]
 }

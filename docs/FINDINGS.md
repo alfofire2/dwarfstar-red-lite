@@ -498,6 +498,25 @@ the second run 332 to 358 hidden tests.
   power situation rather than the file (the cause was not measured). Tables: [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md), section 8; record
   `benchmarks/m4max-dev86-qwen4-xhard.json`.
 
+<p align="center"><img src="img/qwen4_engines_decode.svg" alt="Decode speed of Red Lite's native Qwen4 runtime and llama.cpp with no, one and two MTP drafts on the M4 Max"></p>
+
+**Red Lite's own runtime solves the long suite as well as llama.cpp and is slower once two drafts are used.** On
+2026-12-23 (M4 Max, macOS 27.3.1, ISTA IQ3_S, unreleased code) the xhard suite ran twice through the native server at
+a 131072 context and twice through llama.cpp, one after the other.
+- **Tasks:** 8 and 8 of 10 native (356 and 360 of 360 hidden tests), 7 and 8 of 10 llama.cpp (352 and 357). With
+  sampling and two runs per engine that is the same result.
+- **Speed in those runs:** 77.8 and 79.7 tok/s of decode native (one draft per pass), 95.8 and 99.6 llama.cpp (two).
+- **Where the difference is:** with no draft and with one the engines are level (code: 74.6 against 76.2, 93 against
+  95 tok/s). A three-token pass costs the native runtime about 28.5 ms and llama.cpp 24.5, so with two drafts code
+  runs at 98 against 111 tok/s and a file rewrite at 104 against 120.
+- **Two drafts are not always better:** on Italian prose llama.cpp falls from 78.6 tok/s with one draft to 72.8 with
+  two, below its 76.7 without any. Its text also changes with the draft count; the native server's ids do not.
+- **Energy:** 0.41 to 0.44 J of GPU energy per token on both engines, and about 100 W for the whole Mac under either
+  (1.21 J per token native, 1.14 llama.cpp, from the battery's own accumulator).
+- llama.cpp stays the default of `redlite serve --qwen4`. The earlier xhard record is no baseline for this: it ran
+  on a 48 W charger, where llama.cpp decoded at 72 to 76 tok/s on the same file
+  ([REDLITE_DEV87_ENGINES.md](REDLITE_DEV87_ENGINES.md); record `benchmarks/m4max-dev87-qwen4-engines.json`).
+
 <p align="center"><img src="img/qwen4_xhard_settings.svg" alt="Tokens written and GPU energy of four xhard runs on Swift IQ3_S at different efforts and with self review"></p>
 
 **More thinking and a self review cost more and passed no more tasks.** Four more xhard runs on Swift's IQ3_S, on

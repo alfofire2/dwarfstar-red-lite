@@ -29,6 +29,16 @@ Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
   `context_length_exceeded`, Anthropic `overloaded_error`). Tested with the echo backend only (four tests, also under
   ASan+UBSan), not with pi or Claude Code. A request read slowly on the accepting thread can delay these pings by up
   to 30 s per read.
+- **The native Qwen4 server against llama.cpp, same day and power: llama.cpp stays the default** (dev87,
+  `docs/REDLITE_DEV87_ENGINES.md`, `benchmarks/m4max-dev87-qwen4-engines.json`). M4 Max 48 GiB, macOS 27.3.1, ISTA
+  IQ3_S, 2026-12-23. The xhard suite twice per engine: 8 and 8 of 10 tasks through `redlite serve --qwen4 --native`
+  at a 131072 context (356 and 360 of 360 hidden tests, 77.8 and 79.7 tok/s of decode, one draft per pass), 7 and 8
+  through llama.cpp (352 and 357, 95.8 and 99.6 tok/s, two drafts). Greedy decode on five requests: level without
+  drafts (code 74.6 against 76.2 tok/s) and with one (93 against 95), behind with two (98 against 111, a file rewrite
+  104 against 120), because a three-token pass costs about 28.5 ms against 24.5. GPU energy 0.41 to 0.44 J per
+  token on both; the whole Mac about 100 W under either (1.21 against 1.14 J per token). A new chart
+  (`docs/img/qwen4_engines_decode.svg`). The xhard record of 2026-12-19 ran on a 48 W charger and is no baseline
+  for speed or power.
 - **Qwen4 decode +3.5 % plain, +6.6 to +8.4 % with MTP, the same ids** (dev87, `docs/REDLITE_DEV87_DECODE.md`). Three
   changes, each behind a switch. The MTP block step that only rewrites the K/V of a kept draft stops after K, V and
   the indexer key and is not waited for (`RL_QWEN4_MTP_KV=0`; bit-identical). The servers and the shared sampler's

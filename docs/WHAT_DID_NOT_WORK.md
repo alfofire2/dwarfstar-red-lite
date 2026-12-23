@@ -671,3 +671,25 @@ them.
   score order. The attention's sums then run in another order, and on the 6K and 20K prompts the greedy text of
   8390d65 leaves 524434e's at generated token 62 and 117 (M4 Max, ISTA IQ3_S). Both match the CPU reference within
   the parity bounds (every set equal); compare a change past 2048 with its switch off, not with an older binary.
+- **The native Qwen4 server as the default of `redlite serve --qwen4` (dev87): not yet.** M4 Max 48 GiB, macOS
+  27.3.1, ISTA IQ3_S, 2026-12-23, both engines the same day. The xhard suite passes as often (16 of 20 tasks native,
+  15 of 20 llama.cpp), but llama.cpp decodes those runs at 95.8 and 99.6 tok/s against 77.8 and 79.7. One step and a
+  two-token pass cost the same on both engines (13.4 against 13.1 ms, about 20.5 against 19.9); a three-token pass
+  costs the native runtime about 28.5 ms and llama.cpp 24.5, and `--mtp-pmin 0.9` drafts a second token in 156 of 237
+  passes on code where llama.cpp always does. Code with two drafts: 98 against 111 tok/s. Open: the cost of the
+  verify pass's extra rows (`docs/REDLITE_DEV87_ENGINES.md`).
+- **An MTP draft on every pass (dev87): slower than no draft on Italian prose, on both engines.** Same setup,
+  greedy, 600 tokens. Native with one draft 72.6 tok/s against 74.0 without (the draft is kept in 53 % of the passes
+  and a pass costs 1.56 steps). llama.cpp with two drafts 72.8 against 76.7 without and 78.6 with one. Neither
+  engine looks at how sure the draft is before paying for the pass.
+- **The xhard record of 2026-12-19 as a speed and power baseline for llama.cpp (dev87): a trap.** It has llama.cpp
+  at 72 to 76 tok/s and 13.7 W of mean GPU power on ISTA IQ3_S; beside it the native server's first runs (78 to 80
+  tok/s, 32 to 33 W of GPU power over model time) read as "as fast, at twice the power". That record ran on a 48 W
+  charger with a draining battery. At 100 W the same day as the native runs llama.cpp decodes at 95.8 to 99.6 tok/s
+  and draws 39 W on the GPU rail over model time; the GPU energy per token is 0.41 to 0.44 J on both engines.
+  Compare engines only in runs of the same day and power.
+- **A 100 W charger for long GPU runs on the M4 Max (dev87): it does not hold the battery.** The system got about
+  85 W from it (`SystemPowerIn` in the battery's telemetry) while generation draws 99 to 105 W: the battery went from
+  75 % to 58 % in the 56 minutes of one llama.cpp xhard run, with `pmset` reporting AC power and "charging". No
+  slowdown was seen down to 58 %. The lock that serializes GPU jobs now waits below 35 % until the battery is back
+  at 55 %.

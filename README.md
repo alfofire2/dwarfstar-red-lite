@@ -255,6 +255,14 @@ model's own summary, the files it changed and the run's numbers.
   65536, 26.0 before an unused copy of the state was removed), a 128K-token prompt is read in 173 to 235 s and
   three codes hidden in it are found; Metal matches the CPU reference from a state copied at positions 65,500 and
   131,000 (`docs/REDLITE_DEV87_DECODE.md`, `docs/REDLITE_DEV87_CONTEXT.md`).
+- **Both engines on the same day (dev87, 2026-12-23, ISTA IQ3_S, macOS 27.3.1):** without drafts the native runtime
+  decodes code at 74.6 tok/s and llama.cpp at 76.2, with one draft 93 and 95, with two 98 and 111 (rewriting a file:
+  104 and 120). A three-token pass costs the native runtime about 28.5 ms and llama.cpp 24.5; one step and a
+  two-token pass cost the same on both. The xhard agent suite (ten tasks, 360 hidden tests) through the native server
+  at a 131072 context: 8 of 10 tasks twice; llama.cpp 7 and 8 of 10, at 96 to 100 tok/s of decode against 78 to 80.
+  The GPU energy per token is the same (0.41 to 0.44 J) and the whole Mac draws about 100 W under either. llama.cpp
+  stays the default; `--native` keeps the same ids at any draft count and restores prompts from `--state-dir`
+  (`docs/REDLITE_DEV87_ENGINES.md`).
 - Plan of the native port and all numbers: `docs/REDLITE_DEV86_QWEN4_PLAN.md`.
 
 **Steering** (dev52). Turn the model's style or topic with a vector added to its residual stream:
