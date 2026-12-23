@@ -707,8 +707,8 @@ void rl_qwen4_reset(rl_qwen4 *m) {
     size_t conv, rec, kv, raw, pool, hist;
     q4_state_floats(&m->info, &conv, &rec, &kv, &raw, &pool, &hist);
     memset(m->conv, 0, conv * sizeof(float)); memset(m->rec, 0, rec * sizeof(float));
-    memset(m->kcache, 0, kv * sizeof(float)); memset(m->vcache, 0, kv * sizeof(float));
-    memset(m->idx_raw, 0, raw * sizeof(float)); memset(m->idx_pool, 0, pool * sizeof(float));
+    /* the K/V and the indexer's keys are only read below the position (each block at positions it has stepped), so they need
+     * no clearing: a write here would make every page of them resident, gigabytes at a long context (dev87) */
     memset(m->ple_hist, 0, hist * sizeof(float));
     for (uint32_t i = 0; i < RL_QWEN4_MAX_NGRAM; ++i) m->prev[i] = -1;
     m->position = 0;
@@ -920,8 +920,9 @@ int rl_qwen4_open(const char *path, const char *ple_path, uint32_t context, int 
         size_t conv, rec, kv, raw, pool, hist;
         q4_state_floats(in, &conv, &rec, &kv, &raw, &pool, &hist);
         m->conv = (float *)malloc(conv * sizeof(float)); m->rec = (float *)malloc(rec * sizeof(float));
-        m->kcache = (float *)malloc(kv * sizeof(float)); m->vcache = (float *)malloc(kv * sizeof(float));
-        m->idx_raw = (float *)malloc(raw * sizeof(float)); m->idx_pool = (float *)malloc((pool ? pool : 1u) * sizeof(float));
+        /* calloc: pages of the reference's K/V cost memory only once the reference steps (the Metal backend has its own) */
+        m->kcache = (float *)calloc(kv, sizeof(float)); m->vcache = (float *)calloc(kv, sizeof(float));
+        m->idx_raw = (float *)calloc(raw, sizeof(float)); m->idx_pool = (float *)calloc(pool ? pool : 1u, sizeof(float));
         m->ple_hist = (float *)malloc(hist * sizeof(float));
         if (!m->conv || !m->rec || !m->kcache || !m->vcache || !m->idx_raw || !m->idx_pool || !m->ple_hist) { snprintf(error, cap, "state allocation failed"); goto fail; }
         rl_qwen4_reset(m);

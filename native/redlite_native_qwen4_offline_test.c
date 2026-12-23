@@ -65,6 +65,22 @@ int main(void) {
         CHECK(!rl_qwen4_cpu_step(m, 0u, logits, NULL, err, sizeof(err)), "a step past the context must be refused");
         rl_qwen4_reset(m);
     }
+    /* a reset leaves the K/V and the indexer's keys as they are (dev87): after a full context of other tokens, trunk and MTP
+     * block, the first tokens again must give the first run's logits bit for bit */
+    {
+        float *hz = (float *)calloc(W, sizeof(float));
+        CHECK(hz, "out of memory");
+        for (uint32_t i = 0; i < STEPS; ++i)
+            CHECK(rl_qwen4_cpu_step(m, (tokens[i] * 5u + 1u) % VOCAB, logits, NULL, err, sizeof(err)) &&
+                  rl_qwen4_cpu_mtp_step(m, hz, tokens[i], i, NULL, NULL, NULL, err, sizeof(err)), "other tokens, step %u: %s", i, err);
+        free(hz);
+        rl_qwen4_reset(m);
+        for (uint32_t i = 0; i < STEPS; ++i) {
+            CHECK(rl_qwen4_cpu_step(m, tokens[i], logits, NULL, err, sizeof(err)), "step %u: %s", i, err);
+            CHECK(memcmp(logits, first[i], sizeof(logits)) == 0, "step %u reads what another sequence left before the reset", i);
+        }
+        rl_qwen4_reset(m);
+    }
     CHECK(!rl_qwen4_cpu_step(m, VOCAB, logits, NULL, err, sizeof(err)), "a token outside the vocabulary must be refused");
     /* the sequence matters: the same last token after a different history gives different logits */
     for (uint32_t i = 0; i < 4u; ++i) CHECK(rl_qwen4_cpu_step(m, i == 3u ? tokens[3] : tokens[i] ^ 1u, logits, NULL, err, sizeof(err)), "step: %s", err);
