@@ -91,6 +91,8 @@ typedef struct {
     uint32_t mark_len;           /* the mark is the state after history[0 .. mark_len) (the last prompt) */
     rl_statecache states;        /* dev87 --state-dir: checkpoints on disk when the in-memory state does not apply */
     uint64_t model_tag;
+    rl_server_emit_fn emit;      /* the running request's: called with no bytes after each prefill chunk (rl_server_config.ping_ms) */
+    void *sink;
     int32_t user_id;             /* the id of "user" (the first user turn is <|im_start|> user), -1 when the vocabulary has none */
 } q4srv;
 
@@ -111,6 +113,7 @@ static void draft_rows(const q4srv *c, uint32_t u, int has_extra, uint32_t extra
 static int prefill(q4srv *c, const uint32_t *ids, uint32_t n, char *error, size_t cap) {
     for (uint32_t i = 0; i < n;) {
         const uint32_t k = n - i < c->batch ? n - i : c->batch, pos = rl_qwen4_metal_position(c->m);
+        if (i) (void)c->emit(c->sink, "", 0);   /* a client that went away does not stop the prefill: its retry reuses the state */
         float *lg = i + k == n ? c->logits : NULL;
         if (!c->mtp) {
             if (!rl_qwen4_metal_prefill(c->m, ids + i, k, lg, NULL, error, cap)) return 0;
@@ -176,6 +179,14 @@ static void q4_state_store(q4srv *c, const uint32_t *ids, uint32_t n) {
     char path[4096], tmp[4200], err[256] = "";
     rl_statecache_path(&c->states, &k, ids, n, path, sizeof(path));
     if (access(path, F_OK) == 0) return;   /* already stored */
+    /* the trim after a commit deletes files until the directory fits: a file larger than the limit would go at once, after
+     * every other one (header and ids rounded up to 4 KiB and 4 bytes an id) */
+    const uint64_t bytes = q4_state_bytes(c, n) + (uint64_t)n * sizeof(uint32_t) + 4096u;
+    if (c->states.max_bytes && bytes > c->states.max_bytes) {
+        fprintf(stderr, "[redlite-qwen4-server] state checkpoint at %u tokens not stored: %.0f MiB, --state-max-mib is %llu\n", n, (double)bytes / 1048576.0,
+                (unsigned long long)(c->states.max_bytes >> 20));
+        return;
+    }
     FILE *f = rl_statecache_create(&c->states, &k, ids, n, tmp, sizeof(tmp), path, sizeof(path));
     if (!f) { fprintf(stderr, "[redlite-qwen4-server] state file create failed (does --state-dir exist?)\n"); return; }
     const double t0 = now_ms();
@@ -208,6 +219,7 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
                        rl_server_result *result, int *status, char *error, size_t cap) {
     q4srv *c = (q4srv *)user;
     const double t_request = now_ms();
+    c->emit = emit; c->sink = sink;
     if (!rl_server_qwen4_effort(req, error, cap)) { *status = 400; return 0; }
     rl_text_span *spans = NULL;
     uint32_t span_count = 0;
@@ -428,6 +440,7 @@ int main(int argc, char **argv) {
     rl_server_config scfg;
     rl_server_config_default(&scfg);
     scfg.default_max_tokens = 4096u;
+    scfg.ping_ms = 10000u;
     scfg.default_temperature = 1.0f;
     scfg.default_top_k = 20u;
     scfg.default_top_p = 0.95f;
