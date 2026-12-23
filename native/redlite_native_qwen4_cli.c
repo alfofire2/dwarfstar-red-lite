@@ -17,6 +17,7 @@
  *                                                 computes that product over the 4 streams at once with a kernel that
  *                                                 is not float32-exact (docs/WHAT_DID_NOT_WORK.md), so this compares
  *                                                 the rest of the block on its own
+ *   (--tokens @FILE reads the ids from FILE, everywhere)
  *   greedy MODEL --tokens IDS --max-tokens N      greedy continuation as token ids
  *   metal-parity MODEL --tokens IDS               the Metal backend against the CPU reference on the same tokens (macOS):
  *          [--cache-mib N] [--max-tokens N]       per-layer error, router and block-choice equality, expert bytes read,
@@ -75,16 +76,38 @@ static const char *arg_value(int argc, char **argv, const char *name, const char
     return fallback;
 }
 
-static uint32_t parse_tokens(const char *s, uint32_t *out, uint32_t cap) {
-    uint32_t n = 0;
-    while (s && *s && n < cap) {
-        char *end = NULL;
-        const unsigned long v = strtoul(s, &end, 10);
-        if (end == s) break;
-        out[n++] = (uint32_t)v;
-        s = *end == ',' ? end + 1 : end;
+/* --tokens: a comma-separated list of ids, or @FILE holding one (commas or white space; a long list does not fit a command
+ * line). An array of *count ids the caller frees (count 0 without the option); NULL with a message on anything that is not
+ * an id: nothing is dropped (dev87). */
+static uint32_t *load_tokens(const char *arg, uint32_t *count) {
+    char *buf = NULL;
+    *count = 0;
+    if (arg[0] == '@') {
+        FILE *f = fopen(arg + 1, "rb");
+        long size = -1;
+        if (f && fseek(f, 0, SEEK_END) == 0 && (size = ftell(f)) >= 0 && fseek(f, 0, SEEK_SET) == 0) buf = (char *)malloc((size_t)size + 1u);
+        const int ok = buf && fread(buf, 1u, (size_t)size, f) == (size_t)size;
+        if (f) fclose(f);
+        if (!ok) { fprintf(stderr, "--tokens: cannot read %s\n", arg + 1); free(buf); return NULL; }
+        buf[size] = '\0';
+        arg = buf;
     }
-    return n;
+    uint32_t *ids = (uint32_t *)malloc((strlen(arg) / 2u + 1u) * sizeof(uint32_t));   /* an id and its separator: two bytes or more */
+    if (!ids) fprintf(stderr, "--tokens: out of memory\n");
+    for (const char *s = arg; ids;) {
+        s += strspn(s, ", \t\r\n");
+        if (!*s) break;
+        char *end = NULL;
+        const unsigned long v = *s >= '0' && *s <= '9' ? strtoul(s, &end, 10) : 0u;
+        if (!end || v > UINT32_MAX || (*end && !strchr(", \t\r\n", *end))) {
+            fprintf(stderr, "--tokens: not a token id at byte %zu\n", (size_t)(s - arg));
+            free(ids); ids = NULL; break;
+        }
+        ids[(*count)++] = (uint32_t)v;
+        s = end;
+    }
+    free(buf);
+    return ids;
 }
 
 /* the first index of the largest value, as `if (x[i] > x[best]) best = i` gives it (NaNs never win, a NaN at 0 does),
@@ -544,7 +567,7 @@ static int ids_are(const rl_tokenizer *tk, const char *text, int special, const 
  * unicode_regex_split_custom_qwen35 / _qwen2 and its ignore_merges rule; the real vocabulary is compared with llama.cpp
  * itself by scripts/dev/qwen4_tokenizer_check.sh. */
 static int text_selftest(char *summary, size_t cap) {
-    static const rl_qwen4_fixture fx = { 256u, 2u, 32u, 40u, 8u, 3u, 256u, 4u, 2u, 64u, 16u, 2u, 32u, 8u, 2u, 4u, 64u, 2u, 4u, 9u, 64u, 4u, 4u, 1u, 1, 1 };
+    static const rl_qwen4_fixture fx = { 256u, 2u, 32u, 40u, 8u, 3u, 256u, 4u, 2u, 64u, 16u, 2u, 32u, 8u, 2u, 4u, 64u, 2u, 4u, 9u, 64u, 4u, 4u, 1u, 1, 1, 0u };
     char path[256] = "", err[512] = "", chat[256];
 #define FAIL(...) do { fprintf(stderr, "text selftest failed: " __VA_ARGS__); fprintf(stderr, "\n"); rl_qwen4_fixture_temp_remove(path); return 0; } while (0)
     if (!rl_qwen4_fixture_temp_path(path, sizeof(path))) { path[0] = '\0'; FAIL("cannot create a private temporary directory"); }
@@ -680,6 +703,24 @@ static int selftest(void) {
     prev[0] = -1; prev[1] = -1;
     rl_qwen4_ple_rows(&in, mult, off, vocab, 5, prev, rows0);
     if (rows[0] != 5 || rows[2] != 2000 + 97 % 70 || memcmp(rows, rows0, sizeof(rows)) != 0) { fprintf(stderr, "PLE hash EOS cut selftest failed\n"); return 1; }
+    {   /* --tokens: a list, what is no id refused, and a file of more ids than the 65536 the array once held (dev87) */
+        uint32_t n = 0, *ids = load_tokens("5, 6,\n4294967295,", &n);
+        int ok = ids && n == 3u && ids[0] == 5u && ids[1] == 6u && ids[2] == UINT32_MAX;
+        free(ids);
+        ok = ok && !load_tokens("5,x", &n) && !load_tokens("5,-6", &n) && !load_tokens("5.5", &n) && !load_tokens("4294967296", &n);
+        char path[256] = "", arg[260];
+        ok = ok && rl_qwen4_fixture_temp_path(path, sizeof(path));
+        FILE *f = ok ? fopen(path, "wb") : NULL;
+        for (uint32_t i = 0; f && i < 70000u; ++i) fprintf(f, "%u%s", i, i % 16u == 15u ? "\n" : ",");
+        ok = f && fclose(f) == 0;
+        snprintf(arg, sizeof(arg), "@%s", path);
+        ids = ok ? load_tokens(arg, &n) : NULL;
+        ok = ids && n == 70000u;
+        for (uint32_t i = 0; ok && i < n; ++i) ok = ids[i] == i;
+        free(ids);
+        if (path[0]) rl_qwen4_fixture_temp_remove(path);
+        if (!ok) { fprintf(stderr, "--tokens selftest failed\n"); return 1; }
+    }
     char text[512];
     if (!text_selftest(text, sizeof(text))) return 1;
     printf("redlite-qwen4 selftest: OK (IQ4_NL, BF16, n-gram hash; %s)\n", text);
@@ -940,14 +981,14 @@ int main(int argc, char **argv) {
     const char *cmd = argv[1], *path = argv[2];
     if (strcmp(cmd, "tokenize") == 0 || strcmp(cmd, "generate") == 0) return text_command(argc, argv);
     char err[512] = "";
-    static uint32_t tokens[65536];   /* dev86 stage 6: parity runs past 4096 positions */
-    const uint32_t n_tokens = parse_tokens(arg_value(argc, argv, "--tokens", ""), tokens, 65536u);
+    uint32_t n_tokens = 0, *tokens = load_tokens(arg_value(argc, argv, "--tokens", ""), &n_tokens);
+    if (!tokens) return 2;
     const uint32_t max_new = (uint32_t)strtoul(arg_value(argc, argv, "--max-tokens", "0"), NULL, 10);
     uint32_t context = (uint32_t)strtoul(arg_value(argc, argv, "--context", "0"), NULL, 10);
     if (!context) context = n_tokens + max_new > 64u ? n_tokens + max_new : 64u;
     rl_qwen4 *m = NULL;
     if (!rl_qwen4_open(path, arg_value(argc, argv, "--ple", NULL), context, atoi(arg_value(argc, argv, "--threads", "0")), &m, err, sizeof(err))) {
-        fprintf(stderr, "open failed: %s\n", err); return 1;
+        fprintf(stderr, "open failed: %s\n", err); free(tokens); return 1;
     }
     const rl_qwen4_info *in = rl_qwen4_get_info(m);
     int rc = 0;
@@ -1120,5 +1161,6 @@ int main(int argc, char **argv) {
         fprintf(stderr, "unknown command %s\n", cmd); rc = 2;
     }
     rl_qwen4_close(m);
+    free(tokens);
     return rc;
 }

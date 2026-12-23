@@ -792,6 +792,9 @@ int rl_qwen4_open(const char *path, const char *ple_path, uint32_t context, int 
     if (!g->architecture || strcmp(g->architecture, "qwen4exp") != 0) {
         snprintf(error, cap, "%s is not a Qwen4 model (architecture %s)", path, g->architecture ? g->architecture : "unknown"); goto fail;
     }
+    if (g->context_length && context > g->context_length) {   /* dev87: positions the model was not made for */
+        snprintf(error, cap, "a context of %u positions is more than the model's %u (qwen4exp.context_length)", context, g->context_length); goto fail;
+    }
     uint64_t v[RL_QWEN4_MAX_LAYERS + 1u];
     uint32_t n = 0;
 #define Q4_ONE(key, field) do { if (!q4_meta(m, key, v, 1u, 1u, NULL, error, cap)) goto fail; if (v[0] > 0x7fffffffu) { snprintf(error, cap, "metadata %s out of range", key); goto fail; } field = (uint32_t)v[0]; } while (0)
