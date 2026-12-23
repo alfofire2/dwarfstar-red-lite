@@ -112,3 +112,9 @@ past 2545 positions, and only a 48 GiB Mac was measured while the default applie
 - f16 is opt-in and **not** parity-exact. No llama.cpp comparison, no agent suite, no quality measurement at f16.
 - No parity run past 2545 positions at either precision here. No f32 run at 196608 or 262144.
 - The indexer's keys stay float32.
+
+## Checks on the final code
+
+The three Qwen4 build scripts (0 warnings, the Metal test included), `make sanitize`, the 211 Python tests, ruff and
+`scripts/dev/local_ci.sh` pass. The real-model f32 parity run above was made before the last edits, which touch only the
+tie limit of the model-free test and a docstring of `redlite/cli.py`, not the runtime.
