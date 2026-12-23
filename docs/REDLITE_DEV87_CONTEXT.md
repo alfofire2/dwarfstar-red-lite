@@ -149,8 +149,9 @@ empty configuration directory:
 | this server core with `ping_ms` 10000 (echo backend, `ping_real.py`) | answers after 540 s and 947 s | answers after 540 s; gave up before 947 s |
 
 So the ping is needed above 300 s of silence, and Claude Code keeps a limit of about 600 s whatever the server sends. A
-request that waits in the queue behind another one still hears nothing (not changed). A client that disconnects during
-the prefill does not stop it: its retry finds the state.
+streaming request that waits in the queue behind another one gets the headers and the same pings (tested with the echo
+backend only, not with pi or Claude Code). A client that disconnects during the prefill does not stop it: its retry finds
+the state.
 
 ## After the merge
 

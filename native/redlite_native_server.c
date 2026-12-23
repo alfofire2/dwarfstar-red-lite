@@ -5,6 +5,7 @@
 #include "redlite_native_sampler.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -1849,6 +1850,25 @@ static int sse_ping(sink_state *s) {
     return ok;
 }
 
+/* A failure after the headers went out: an error event on the open stream. */
+static void sse_error(sink_state *s, int status, const char *message) {
+    const int context = status == RL_SERVER_CONTEXT_EXCEEDED, bad = context || status == 400;
+    sb b = {0};
+    if (s->anthropic) {
+        sb_printf(&b, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"%s\",\"message\":",
+                  bad ? "invalid_request_error" : status == 503 ? "overloaded_error" : "api_error");
+        json_str(&b, message, strlen(message));
+        sb_puts(&b, "}}\n\n");
+    } else {
+        sb_puts(&b, "data: {\"error\":{\"message\":");
+        json_str(&b, message, strlen(message));
+        sb_printf(&b, ",\"type\":\"%s\",\"param\":null,\"code\":%s}}\n\n", bad ? "invalid_request_error" : "server_error",
+                  context ? "\"context_length_exceeded\"" : "null");
+    }
+    sse_send(s, &b);
+    sb_free(&b);
+}
+
 static int sink_emit(void *user, const char *bytes, size_t len) {
     sink_state *s = (sink_state *)user;
     if (s->stop_matched) return 0;
@@ -2155,25 +2175,42 @@ static void a_response(int fd, const sink_state *s, const char *model, const out
     sb_free(&b);
 }
 
-/* Runs one parsed chat request (worker thread); frees it. */
-static void run_chat(int fd, const rl_server_backend *backend, rl_chat_request *reqp,
-                     volatile sig_atomic_t *stop, unsigned long request_no, uint32_t ping_ms) {
-    char error[512] = {0};
-    rl_chat_request req = *reqp;
+typedef struct chat_job {
+    int fd;
+    unsigned long request_no;
+    rl_chat_request req;
+    struct chat_job *next;
+    double queued_ms;
     char id[64];
-    const long created = (long)time(NULL);
-    if (req.anthropic) snprintf(id, sizeof(id), "msg_%08lx%06lx", created, request_no);
-    else snprintf(id, sizeof(id), "chatcmpl-redlite-%ld-%lu", created, request_no);
-    sink_state s = {0};
-    s.anthropic = req.anthropic;
-    s.fd = fd;
-    s.stream = req.stream;
+    sink_state sink;   /* set up by job_sink_init: at the first ping while queued, else by run_chat */
+} chat_job;
+
+static void job_sink_init(chat_job *job, const char *model, uint32_t ping_ms) {
+    sink_state *s = &job->sink;
+    if (s->id) return;
+    s->created = (long)time(NULL);
+    if (job->req.anthropic) snprintf(job->id, sizeof(job->id), "msg_%08lx%06lx", s->created, job->request_no);
+    else snprintf(job->id, sizeof(job->id), "chatcmpl-redlite-%ld-%lu", s->created, job->request_no);
+    s->anthropic = job->req.anthropic;
+    s->fd = job->fd;
+    s->stream = job->req.stream;
+    s->id = job->id;
+    s->model = model;
+    s->ping_ms = ping_ms;
+    s->last_ms = job->queued_ms;   /* the client has heard nothing since */
+}
+
+/* Runs one parsed chat request (worker thread); frees it. */
+static void run_chat(chat_job *job, const rl_server_backend *backend, volatile sig_atomic_t *stop, uint32_t ping_ms) {
+    char error[512] = {0};
+    rl_chat_request req = job->req;
+    const int fd = job->fd;
+    const unsigned long request_no = job->request_no;
+    job_sink_init(job, backend->model_id, ping_ms);
+    sink_state s = job->sink;   /* headers_sent: perhaps already, while queued */
+    const char *id = s.id;
+    const long created = s.created;
     s.stop = stop;
-    s.id = id;
-    s.model = backend->model_id;
-    s.created = created;
-    s.ping_ms = ping_ms;
-    s.last_ms = mono_ms();
     s.stops = req.stop;
     s.stop_count = req.stop_count;
     s.tools_on = req.tools != NULL;
@@ -2223,18 +2260,7 @@ static void run_chat(int fd, const rl_server_backend *backend, rl_chat_request *
         if (!error[0]) snprintf(error, sizeof(error), "generation failed");
         fprintf(stderr, "[redlite-server] request %lu failed: %s\n", request_no, error);
         if (s.stream && s.headers_sent) {
-            sb b = {0};
-            if (s.anthropic) {
-                sb_puts(&b, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":");
-                json_str(&b, error, strlen(error));
-                sb_puts(&b, "}}\n\n");
-            } else {
-                sb_puts(&b, "data: {\"error\":{\"message\":");
-                json_str(&b, error, strlen(error));
-                sb_puts(&b, ",\"type\":\"server_error\",\"param\":null,\"code\":null}}\n\n");
-            }
-            sse_send(&s, &b);
-            sb_free(&b);
+            sse_error(&s, status, error);
         } else if (!s.client_gone) {
             send_api_error(fd, status == 400 || status == RL_SERVER_CONTEXT_EXCEEDED ? status : 500, error, s.anthropic);
         }
@@ -2294,13 +2320,6 @@ static void run_chat(int fd, const rl_server_backend *backend, rl_chat_request *
 
 /* ------------------------------------------------------------------ FIFO request queue (dev29) */
 
-typedef struct chat_job {
-    int fd;
-    unsigned long request_no;
-    rl_chat_request req;
-    struct chat_job *next;
-} chat_job;
-
 typedef struct {
     pthread_mutex_t mu;
     pthread_cond_t cv;
@@ -2329,6 +2348,24 @@ static int client_closed(int fd) {
     return r == 0;
 }
 
+/* A queued streaming request hears the headers and pings too. Called by the accepting thread. A job in the list belongs
+ * to no worker, and a worker takes it only under mu: one writer per socket. The writes do not block (a client whose
+ * buffer is full is dropped), so mu is never held on a slow client and the accepting thread never stalls.
+ * ponytail: a request read slowly on the accepting thread delays these pings (read_timeout_s per read); a thread of
+ * their own if that ever nears a client's silence limit. */
+static void ping_queued(chat_queue *q) {
+    pthread_mutex_lock(&q->mu);
+    for (chat_job *job = q->head; job; job = job->next) {
+        if (!job->req.stream || job->sink.client_gone || mono_ms() - job->queued_ms < (double)q->ping_ms) continue;
+        const int flags = fcntl(job->fd, F_GETFL);
+        if (flags < 0 || fcntl(job->fd, F_SETFL, flags | O_NONBLOCK) < 0) continue;
+        job_sink_init(job, q->backend->model_id, q->ping_ms);
+        sse_ping(&job->sink);
+        fcntl(job->fd, F_SETFL, flags);
+    }
+    pthread_mutex_unlock(&q->mu);
+}
+
 static void *chat_worker(void *user) {
     chat_queue *q = (chat_queue *)user;
     for (;;) {
@@ -2343,13 +2380,14 @@ static void *chat_worker(void *user) {
         pthread_mutex_unlock(&q->mu);
 
         if (q->stop && *q->stop) {
-            send_api_error(job->fd, 503, "server is shutting down", job->req.anthropic);
+            if (job->sink.headers_sent) sse_error(&job->sink, 503, "server is shutting down");
+            else send_api_error(job->fd, 503, "server is shutting down", job->req.anthropic);
             rl_chat_request_free(&job->req);
-        } else if (client_closed(job->fd)) {
+        } else if (job->sink.client_gone || client_closed(job->fd)) {
             fprintf(stderr, "[redlite-server] request %lu: client closed the connection while queued\n", job->request_no);
             rl_chat_request_free(&job->req);
         } else {
-            run_chat(job->fd, q->backend, &job->req, q->stop, job->request_no, q->ping_ms);
+            run_chat(job, q->backend, q->stop, q->ping_ms);
         }
         close_client(job->fd);
         free(job);
@@ -2412,6 +2450,7 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
         if (isnan(r->frequency_penalty)) r->frequency_penalty = cfg->default_frequency_penalty;
         job->fd = fd;
         job->request_no = request_no;
+        job->queued_ms = mono_ms();
         pthread_mutex_lock(&q->mu);
         const uint32_t limit = cfg->queue_max;
         if (q->waiting > limit || (q->waiting == limit && q->running >= q->workers)) {   /* queue_max may wait behind the running ones */
@@ -2546,6 +2585,7 @@ int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
     unsigned long request_no = 0;
     int rc = 1;
     while (!(stop && *stop)) {
+        if (q.ping_ms) ping_queued(&q);
         struct pollfd p = {lfd, POLLIN, 0};
         const int pr = poll(&p, 1, 250);
         if (pr < 0 && errno != EINTR) { set_error(error, error_cap, "poll failed: %s", strerror(errno)); rc = 0; break; }

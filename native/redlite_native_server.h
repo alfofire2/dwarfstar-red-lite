@@ -89,7 +89,7 @@ typedef struct {
 /* Receives generated UTF-8 bytes (any split). Returns 0 when generation must stop
  * (client disconnected, shutdown requested or a stop sequence matched).
  * dev87: with rl_server_config.ping_ms, a backend may call it with no bytes while it reads a long prompt: a streaming client
- * that heard nothing for ping_ms gets the response headers and a ping. */
+ * that heard nothing for ping_ms gets the response headers and a ping. The same for a streaming request waiting in the queue. */
 typedef int (*rl_server_emit_fn)(void *sink, const char *bytes, size_t len);
 
 #define RL_SERVER_CONTEXT_EXCEEDED 1400   /* a status_out value, answered as HTTP 400 */
