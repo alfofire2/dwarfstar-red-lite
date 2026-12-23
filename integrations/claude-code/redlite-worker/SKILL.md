@@ -45,7 +45,7 @@ TASK
   and the next request loads it again) change that; `REDLITE_DELEGATE_BUILD` and `REDLITE_DELEGATE_IDLE_UNLOAD` set
   them once. They do nothing when a server is already running.
 - The server it starts is the llama.cpp one unless `--native` (or `REDLITE_DELEGATE_NATIVE=1`) is given: Red Lite's
-  own server, context 65536, no `--idle-unload`. If the log says llama.cpp for Qwen4 was not found (an installed copy
+  own server, context 131072 (65536 on a Mac under 40 GiB of RAM), no `--idle-unload`. If the log says llama.cpp for Qwen4 was not found (an installed copy
   has none), run it again with `--native` (and `--build ista-iq3s` when that is the build on disk). For a server
   started with `--api-key-file FILE`, pass the same `--api-key-file FILE`; never read or print the file.
 - `redlite delegate --help` lists every option and the exit codes: 0 done, 124 time limit, 125 loop, 126 hung tool

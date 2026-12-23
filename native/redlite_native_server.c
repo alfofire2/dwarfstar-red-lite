@@ -1698,6 +1698,8 @@ typedef struct {
     int blk_kind;
     uint32_t blk_index;
     char stop_hit[RL_SERVER_MAX_STOP_BYTES + 1u];   /* the stop sequence that ended the completion */
+    uint32_t ping_ms;                               /* dev87: rl_server_config.ping_ms, and when the client last heard something */
+    double last_ms;
 } sink_state;
 
 static const char RL_TOOL_OPEN[] = "<tool_call>";
@@ -1829,10 +1831,29 @@ static int think_emit(sink_state *s, const char *bytes, size_t len) {
     return ok;
 }
 
+static double mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+/* dev87: no text yet; an SSE comment (Anthropic: its ping event) once the client has heard nothing for ping_ms */
+static int sse_ping(sink_state *s) {
+    if (!s->stream || mono_ms() - s->last_ms < (double)s->ping_ms) return 1;
+    if (!sse_headers(s)) return 0;
+    sb b = {0};
+    sb_puts(&b, s->anthropic ? "event: ping\ndata: {\"type\":\"ping\"}\n\n" : ": ping\n\n");
+    const int ok = sse_send(s, &b);
+    sb_free(&b);
+    s->last_ms = mono_ms();
+    return ok;
+}
+
 static int sink_emit(void *user, const char *bytes, size_t len) {
     sink_state *s = (sink_state *)user;
     if (s->stop_matched) return 0;
     if (s->client_gone || (s->stop && *s->stop)) { s->stopped = 1; return 0; }
+    if (!len && s->ping_ms) return sse_ping(s);
     if (s->thinking) return think_emit(s, bytes, len);
     if (s->skip_ws) {
         while (len && is_space(*bytes)) { bytes++; len--; }
@@ -2136,7 +2157,7 @@ static void a_response(int fd, const sink_state *s, const char *model, const out
 
 /* Runs one parsed chat request (worker thread); frees it. */
 static void run_chat(int fd, const rl_server_backend *backend, rl_chat_request *reqp,
-                     volatile sig_atomic_t *stop, unsigned long request_no) {
+                     volatile sig_atomic_t *stop, unsigned long request_no, uint32_t ping_ms) {
     char error[512] = {0};
     rl_chat_request req = *reqp;
     char id[64];
@@ -2151,6 +2172,8 @@ static void run_chat(int fd, const rl_server_backend *backend, rl_chat_request *
     s.id = id;
     s.model = backend->model_id;
     s.created = created;
+    s.ping_ms = ping_ms;
+    s.last_ms = mono_ms();
     s.stops = req.stop;
     s.stop_count = req.stop_count;
     s.tools_on = req.tools != NULL;
@@ -2288,6 +2311,7 @@ typedef struct {
     const rl_server_backend *backend;
     volatile sig_atomic_t *stop;
     uint32_t workers;
+    uint32_t ping_ms;
 } chat_queue;
 
 static void close_client(int fd) {
@@ -2325,7 +2349,7 @@ static void *chat_worker(void *user) {
             fprintf(stderr, "[redlite-server] request %lu: client closed the connection while queued\n", job->request_no);
             rl_chat_request_free(&job->req);
         } else {
-            run_chat(job->fd, q->backend, &job->req, q->stop, job->request_no);
+            run_chat(job->fd, q->backend, &job->req, q->stop, job->request_no, q->ping_ms);
         }
         close_client(job->fd);
         free(job);
@@ -2498,6 +2522,7 @@ int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
 
     chat_queue q;
     memset(&q, 0, sizeof(q));
+    q.ping_ms = cfg->ping_ms;
     q.backend = backend;
     q.stop = stop;
     q.workers = cfg->workers ? (cfg->workers < 8u ? cfg->workers : 8u) : 1u;

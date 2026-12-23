@@ -1305,6 +1305,32 @@ int rl_qwen4_metal_state_load(rl_qwen4 *m, int with_mtp, FILE *f, uint64_t bytes
     return 1;
 }
 
+int rl_qwen4_metal_to_cpu(rl_qwen4 *m, char *error, size_t cap) {
+    Q4Metal *g = m && m->metal ? (__bridge Q4Metal *)m->metal : nil;
+    if (!g) { snprintf(error, cap, "the Qwen4 Metal backend is not open"); return 0; }
+    const rl_qwen4_info *in = &m->info;
+    const size_t P = g->position, kvw = (size_t)in->n_head_kv * in->head_dim, D = in->idx_dim, W = (size_t)in->hc * in->hidden;
+    for (uint32_t l = 0; l < in->n_layer + (in->has_mtp ? 1u : 0u); ++l) {
+        const q4m_layer *t = &g->layers[l];
+        const size_t i = m->layers[l].index;
+        if (m->layers[l].recurrent) {
+            const size_t c = t->conv_state.length / sizeof(float), r = t->rec_state.length / sizeof(float);
+            memcpy(m->conv + i * c, t->conv_state.contents, c * sizeof(float));
+            memcpy(m->rec + i * r, t->rec_state.contents, r * sizeof(float));
+        } else {
+            memcpy(m->kcache + i * in->context * kvw, t->kcache.contents, P * kvw * sizeof(float));
+            memcpy(m->vcache + i * in->context * kvw, t->vcache.contents, P * kvw * sizeof(float));
+            memcpy(m->idx_raw + i * in->context * D, t->idx_raw.contents, P * D * sizeof(float));
+            memcpy(m->idx_pool + i * (in->context / in->kpool) * D, t->idx_pool.contents, P / in->kpool * D * sizeof(float));
+        }
+    }
+    for (uint32_t h = 0; h < g->ple_hist; ++h)   /* the ring's slot ple_pos is the oldest input; the reference keeps them oldest first */
+        memcpy(m->ple_hist + h * W, (const float *)g->ple_ring.contents + (g->ple_pos + h) % g->ple_hist * W, W * sizeof(float));
+    memcpy(m->prev, g->prev, sizeof(m->prev));
+    m->position = g->position;
+    return 1;
+}
+
 uint32_t rl_qwen4_metal_position(const rl_qwen4 *m) {
     return m && m->metal ? ((__bridge Q4Metal *)m->metal)->position : 0u;
 }
@@ -1642,8 +1668,8 @@ int rl_qwen4_metal_select_selftest(uint32_t *rows, char *error, size_t cap) {
         if (!pipe) return 0;
         id<MTLCommandQueue> queue = [dev newCommandQueue];
         const uint32_t kp = 4u, n_top = 512u, ntok = 3u, max_cells = n_top * kp + kp;
-        /* first positions of the chunks: the first token at the top-k's edge, then 1000, 5000 and 16385 blocks */
-        static const uint32_t pos0s[] = { 2047u, 2049u, 3999u, 19999u, 65539u };
+        /* first positions of the chunks: the first token at the top-k's edge, then 1000, 5000, 16385 and 65536 blocks (a context of 262144) */
+        static const uint32_t pos0s[] = { 2047u, 2049u, 3999u, 19999u, 65539u, 262141u };
         uint32_t compared = 0, seed = 12345u;
         for (size_t c = 0; c < sizeof(pos0s) / sizeof(pos0s[0]); ++c)
             for (uint32_t mode = 0; mode < 3u; ++mode) {
