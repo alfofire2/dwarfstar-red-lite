@@ -1807,6 +1807,11 @@ int redmetal_topk_pool_allocate_all(redmetal_topk_pool_t handle) {
     }
 }
 
+void redmetal_topk_pool_set_nocache(redmetal_topk_pool_t handle, int on) {
+    RMTopKPool *p = topk_obj(handle);
+    if (p && p->_fd >= 0) fcntl(p->_fd, F_NOCACHE, on ? 1 : 0);
+}
+
 void *redmetal_topk_pool_slab_residency_set(redmetal_topk_pool_t handle) {
     RMTopKPool *p = topk_obj(handle);
     if (!p) return NULL;

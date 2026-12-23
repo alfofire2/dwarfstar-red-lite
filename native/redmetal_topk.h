@@ -116,6 +116,10 @@ void redmetal_topk_pool_residency_clear(redmetal_topk_pool_t pool, uint32_t laye
 /* The MTLResidencySet holding every slab (macOS 15+; NULL otherwise). Attach it to the command queue that
  * executes GPU-driven or batched expert work; per-encoder useResource is then skipped for slabs. */
 void *redmetal_topk_pool_slab_residency_set(redmetal_topk_pool_t pool);
+/* dev87: expert reads past the page cache (F_NOCACHE on the pool's own descriptor) or through it; RL_POOL_NOCACHE=1
+ * sets it at creation. For a pool that reads every expert once and keeps it: the file's pages would only push other
+ * files out of the cache. */
+void redmetal_topk_pool_set_nocache(redmetal_topk_pool_t pool, int on);
 /* dev85: create every slab of the pool now (one residency-set commit), so no slab is created at run time */
 int redmetal_topk_pool_allocate_all(redmetal_topk_pool_t pool);
 /* Mark every slab resident for the given compute encoder (id<MTLComputeCommandEncoder>); no-op with a residency set. */

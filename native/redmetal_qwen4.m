@@ -44,6 +44,7 @@
 #include "redlite_native_quant_cpu.h"
 #include "redmetal_topk.h"
 
+#include <fcntl.h>
 #include <mach/mach_time.h>
 #include <math.h>
 #include <stdlib.h>
@@ -1363,6 +1364,33 @@ void rl_qwen4_metal_get_stats(const rl_qwen4 *m, rl_qwen4_metal_stats *out) {
     if (m && m->metal) *out = ((__bridge Q4Metal *)m->metal)->stats;
 }
 
+/* dev87: with every expert resident, read the n-gram table once in the background so its pages sit in the page cache
+ * (RL_QWEN4_PLE_WARM=0: not read). A row is one random page of an 11 GB file per head; cold, the rows of new text cost
+ * 0.9 to 1.3 ms per token in decode and a fifth of a prompt's time. The block owns its descriptor and buffer and reads
+ * nothing of the model, so closing the model or leaving the process while it runs is safe; the pages stay evictable. */
+static void q4m_table_warm(const rl_qwen4 *m) {
+    const char *e = getenv("RL_QWEN4_PLE_WARM");
+    const rl_gguf_model *pg = m->ple_separate ? &m->ple_gguf : &m->gguf;
+    if ((e && atoi(e) == 0) || !m->info.ple_heads || !m->ple_table.data || !pg->path || !pg->map) return;
+    char *path = strdup(pg->path);
+    const off_t off = (off_t)(m->ple_table.data - pg->map);
+    const uint64_t len = m->ple_table.rows * (uint64_t)m->ple_table.row_bytes;
+    if (!path) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        const size_t chunk = (size_t)8u << 20;
+        char *buf = (char *)malloc(chunk);
+        const int fd = open(path, O_RDONLY);
+        if (buf && fd >= 0)
+            for (uint64_t done = 0; done < len;) {
+                const ssize_t r = pread(fd, buf, (size_t)MIN(len - done, (uint64_t)chunk), off + (off_t)done);
+                if (r <= 0) break;
+                done += (uint64_t)r;
+            }
+        if (fd >= 0) close(fd);
+        free(buf); free(path);
+    });
+}
+
 int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap) {
     if (!m || m->metal) { snprintf(error, cap, "invalid Qwen4 Metal open"); return 0; }
     const rl_qwen4_info *in = &m->info;
@@ -1628,6 +1656,10 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
             if (rs) [e->queue addResidencySet:rs];
         }
         if (g->gpu_route) {   /* load every routed expert now, as redmetal_engine.m does at full residency */
+            /* dev87: these reads happen once, so they go past the page cache (RL_POOL_NOCACHE=0: through it). Through
+             * it, the 12.6 GiB of expert pages pushed the n-gram table's pages out, and every n-gram row of new text
+             * then came from the SSD: 0.9 to 1.3 ms per token (docs/REDLITE_DEV87_TABLE.md). */
+            { const char *nc = getenv("RL_POOL_NOCACHE"); if (!nc || atoi(nc) != 0) redmetal_topk_pool_set_nocache(rl_native_metal_pool_handle(g->experts), 1); }
             uint32_t *all_ids = (uint32_t *)malloc((size_t)in->n_expert * sizeof(uint32_t));
             float *zero_w = (float *)calloc(in->n_expert, sizeof(float));
             rl_native_topk_plan *plan = (rl_native_topk_plan *)calloc(1, sizeof(*plan));
@@ -1654,6 +1686,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
             [blit endEncoding];
             [warm commit];
             [warm waitUntilCompleted];
+            q4m_table_warm(m);
         }
         {
             const char *pe = getenv("RL_QWEN4_PROFILE");
