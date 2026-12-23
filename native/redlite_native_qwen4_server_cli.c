@@ -7,7 +7,7 @@
  * Qwen4 pin), the tokenizer, the sampler and the model are Red Lite's.
  *
  *   redlite-qwen4-server MODEL [--ple TABLE] [--host H] [--port P] [--context N] [--cache-mib N] [--batch N]
- *                        [--mtp [--mtp-depth N] [--mtp-pmin P]]
+ *                        [--mtp [--mtp-depth N] [--mtp-pmin P] [--mtp-pmin1 P]]
  *                        [--max-tokens N] [--temperature T] [--top-k K] [--top-p P] [--min-p M]
  *                        [--presence-penalty P] [--frequency-penalty F] [--queue N] [--no-reuse] [--threads N]
  *                        [--api-key-file FILE] [--state-dir DIR [--state-max-mib N]]
@@ -60,7 +60,7 @@ static double now_ms(void) {
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1.0e6;
 }
 
-/* the softmax probability of x[top] (the argmax), for the depth-2 gate only (speed, never the output): logits more
+/* the softmax probability of x[top] (the argmax), for the draft gates only (speed, never the output): logits more
  * than 16 below the top are left out */
 static float top_prob(const float *x, uint32_t n, uint32_t top) {
     const float mx = x[top], lo = mx - 16.0f;
@@ -76,6 +76,8 @@ typedef struct {
     uint32_t special[4];         /* dev87: <|im_start|>, <|im_end|>, <think>, </think> (the draft head's prefix rule) */
     int reuse, mtp, depth;       /* depth: drafts per pass, 1 or 2 */
     float pmin;                  /* depth 2: the second draft only while the block's probability of each draft is pmin or more */
+    float pmin1;                 /* a first draft under this probability is not verified: one plain step (0 = never) */
+    FILE *trace;                 /* RL_QWEN4_MTP_TRACE: per pass p1 p2 rows kept ms (rows 1: a gated single step) */
     uint32_t batch;
     size_t W;                    /* hc * hidden: one trunk residual */
     float *logits, *lg2, *h2;    /* [vocab], [3 * vocab], [3 * W] */
@@ -283,7 +285,7 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
     free(ids);
     result->cached_tokens = reused;
 
-    uint32_t generated = 0, passes = 0, three = 0, kept = 0, kept2 = 0, singles = 0, drafts = 0, full = 0;
+    uint32_t generated = 0, passes = 0, three = 0, kept = 0, kept2 = 0, singles = 0, gated_n = 0, drafts = 0, full = 0;
     double first_ms = -1.0;
     int fin = 0;
     const double t_gen = now_ms();
@@ -311,22 +313,28 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
          * trunk runs u and the drafts in one pass; a draft is kept when it is the token sampled from the row before it,
          * and the next token is sampled from the last kept row */
         const uint32_t pos = rl_qwen4_metal_position(c->m), V = c->info->vocab;
+        const double t_pass = c->trace ? now_ms() : 0.0;
         draft_rows(c, u, 0, 0u, &drafts, &full);
         if (!(ok = rl_qwen4_metal_mtp_step(c->m, c->h_prev, u, pos, c->mlog, c->depth == 2 ? c->h_mtp : NULL, NULL, error, cap))) break;
         uint32_t toks[3] = {u, rl_argmax_ab(c->mlog, V), 0u}, n = 2u;
-        if (c->depth == 2 && (c->pmin <= 0.0f || top_prob(c->mlog, V, toks[1]) >= c->pmin)) {
+        const float p1 = c->pmin1 > 0.0f || c->trace || (c->depth == 2 && c->pmin > 0.0f) ? top_prob(c->mlog, V, toks[1]) : 1.0f;
+        float p2 = 0.0f;
+        const int gated = p1 < c->pmin1;
+        if (c->depth == 2 && !gated && p1 >= c->pmin) {
             draft_rows(c, u, 1, toks[1], &drafts, &full);
             if (!(ok = rl_qwen4_metal_mtp_step(c->m, c->h_mtp, toks[1], pos + 1u, c->mlog, NULL, NULL, error, cap))) break;
             toks[2] = rl_argmax_ab(c->mlog, V);
-            if (c->pmin <= 0.0f || top_prob(c->mlog, V, toks[2]) >= c->pmin) n = 3u;
+            p2 = c->pmin > 0.0f || c->trace ? top_prob(c->mlog, V, toks[2]) : 1.0f;
+            if (p2 >= c->pmin) n = 3u;
         }
-        const int v = rl_qwen4_metal_verify(c->m, toks, n, c->lg2, c->h2, error, cap);
+        const int v = gated ? -1 : rl_qwen4_metal_verify(c->m, toks, n, c->lg2, c->h2, error, cap);
         if (v == 0) { ok = 0; break; }
-        if (v < 0) {   /* no pass here (past the indexer's top-k, or the context's end): one step, its K/V already written */
+        if (v < 0) {   /* gated, or no pass here (past the indexer's top-k, or the context's end): one step, the block's K/V already written */
             memset(&c->tr[0], 0, sizeof(c->tr[0]));
             c->tr[0].residual = c->h_prev;
             if (!(ok = rl_qwen4_metal_step(c->m, u, c->logits, c->tr, error, cap))) break;
-            singles++;
+            singles++; gated_n += (uint32_t)gated;
+            if (c->trace) fprintf(c->trace, "%.6f 0 1 1 %.3f\n", p1, now_ms() - t_pass);
             c->history[c->history_len++] = u;
             u = rl_sampler_sample(&sampler, c->logits);
             EMIT(u);
@@ -335,6 +343,7 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
         passes++; three += n == 3u;
         c->history[c->history_len++] = u;
         memcpy(c->h_prev, c->h2, c->W * sizeof(float));   /* the trunk's residual at pos */
+        const uint32_t kept_before = kept + kept2;
         for (uint32_t r = 0;; ++r) {   /* row r holds toks[r]: the token after it is sampled from its logits */
             const uint32_t a = rl_sampler_sample(&sampler, c->lg2 + (size_t)r * V);
             if (r + 1u == n || a != toks[r + 1u]) {   /* the last row, or a draft not kept: the rows after r taken back */
@@ -354,6 +363,7 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
             if (!(ok = rl_qwen4_metal_mtp_step(c->m, c->h_prev, a, pos + r + 1u, NULL, NULL, NULL, error, cap))) break;
             memcpy(c->h_prev, c->h2 + (size_t)(r + 1u) * c->W, c->W * sizeof(float));
         }
+        if (c->trace) fprintf(c->trace, "%.6f %.6f %u %u %.3f\n", p1, p2, n, 1u + kept + kept2 - kept_before, now_ms() - t_pass);
     }
 #undef EMIT
     const double gen_ms = now_ms() - t_gen;
@@ -367,11 +377,11 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
                 first_ms >= 0.0 ? first_ms - t_request : 0.0, generated, gen_ms, generated > 1u ? (generated - 1u) * 1000.0 / gen_ms : 0.0);
         if (drafts) fprintf(stderr, "[redlite-qwen4-server] MTP draft head: the full head in %u of %u drafts\n", full, drafts);
         if ((passes || singles) && c->depth == 1)
-            fprintf(stderr, "[redlite-qwen4-server] MTP: %u two-token passes, draft kept in %u (%.1f %%), %u single steps\n",
-                    passes, kept, passes ? 100.0 * kept / passes : 0.0, singles);
+            fprintf(stderr, "[redlite-qwen4-server] MTP: %u two-token passes, draft kept in %u (%.1f %%), %u single steps (%u gated)\n",
+                    passes, kept, passes ? 100.0 * kept / passes : 0.0, singles, gated_n);
         if ((passes || singles) && c->depth == 2)
-            fprintf(stderr, "[redlite-qwen4-server] MTP depth 2: %u passes (%u of three tokens), first draft kept in %u (%.1f %%), second in %u, %u single steps\n",
-                    passes, three, kept, passes ? 100.0 * kept / passes : 0.0, kept2, singles);
+            fprintf(stderr, "[redlite-qwen4-server] MTP depth 2: %u passes (%u of three tokens), first draft kept in %u (%.1f %%), second in %u, %u single steps (%u gated)\n",
+                    passes, three, kept, passes ? 100.0 * kept / passes : 0.0, kept2, singles, gated_n);
     }
     return ok;
 }
@@ -390,6 +400,7 @@ static void usage(FILE *out) {
         "  --batch N           prompt tokens per prefill chunk (default 2048, at most 32768 / top-k)\n"
         "  --mtp               speculative decoding with the file's MTP block (needs every expert resident; exact)\n"
         "  --mtp-depth N       drafts per pass, 1 or 2 (default 1; 2: the second only while the block is sure of both)\n"
+        "  --mtp-pmin1 P       a first draft under this probability is not verified, one plain step (default 0 = off; exact)\n"
         "  --mtp-pmin P        depth 2: the block's least probability of each draft for a second one (default 0.9; 0 = always)\n"
         "  --max-tokens N      default max_tokens when a request omits it (default 4096)\n"
         "  --temperature T     default temperature (default 1.0, Qwen's thinking-mode value)\n"
@@ -446,7 +457,7 @@ int main(int argc, char **argv) {
     uint32_t context = 32768u, cache_mib = 18432u, batch = 2048u, threads = 0u;
     int reuse = 1, mtp = 0;
     uint32_t depth = 1u;
-    float pmin = 0.9f;
+    float pmin = 0.9f, pmin1 = 0.0f;
     const char *key_file = NULL, *state_dir = NULL;
     uint32_t state_max_mib = 8192u;
     static char api_key[RL_SERVER_MAX_API_KEY + 1u];
@@ -477,6 +488,7 @@ int main(int argc, char **argv) {
         else if (strcmp(o, "--queue") == 0) good = parse_u32(v, &scfg.queue_max);
         else if (strcmp(o, "--mtp-depth") == 0) good = parse_u32(v, &depth) && (depth == 1u || depth == 2u);
         else if (strcmp(o, "--mtp-pmin") == 0) good = parse_f32(v, &pmin) && pmin >= 0.0f && pmin <= 1.0f;
+        else if (strcmp(o, "--mtp-pmin1") == 0) good = parse_f32(v, &pmin1) && pmin1 >= 0.0f && pmin1 <= 1.0f;
         else { fprintf(stderr, "unknown option %s\n", o); usage(stderr); return 2; }
         if (!good) { fprintf(stderr, "invalid value for %s: %s\n", o, v); return 2; }
     }
@@ -546,6 +558,9 @@ int main(int argc, char **argv) {
     }
     c.depth = (int)depth;
     c.pmin = pmin;
+    c.pmin1 = pmin1;
+    const char *trace_path = getenv("RL_QWEN4_MTP_TRACE");
+    if (mtp && trace_path) { c.trace = fopen(trace_path, "w"); if (c.trace) setvbuf(c.trace, NULL, _IOLBF, 0); }
     c.W = (size_t)c.info->hc * c.info->hidden;
     c.logits = (float *)malloc((size_t)c.info->vocab * sizeof(float));
     c.history = (uint32_t *)malloc(((size_t)context + 2u) * sizeof(uint32_t));

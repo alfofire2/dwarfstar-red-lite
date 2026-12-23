@@ -51,6 +51,7 @@
  *          [--mtp]                                with --metal: speculation, the block drafting the token after the next
  *                                                 and the trunk verifying both in one pass (the ids are the run's
  *                                                 without it; needs GPU-routed decode with the block's experts resident)
+ *          [--mtp-pmin1 P]                        with --mtp: a first draft under P is not verified, one plain step (0)
  *          [--mtp-depth 2] [--mtp-pmin P]         with --mtp: up to two drafts per pass (the second from the block's own
  *                                                 output), verified with the pending token in one three-row pass; the
  *                                                 second draft is made and verified only while the block's softmax
@@ -116,7 +117,7 @@ static uint32_t *load_tokens(const char *arg, uint32_t *count) {
 }
 
 #ifdef RL_QWEN4_METAL
-/* the softmax probability of x[top] (top: the argmax), for the depth-2 gate only (a speed heuristic, never the
+/* the softmax probability of x[top] (top: the argmax), for the draft gates only (a speed heuristic, never the
  * output): logits more than 16 below the top are left out (each under 1.2e-7 of it) */
 static float top_prob(const float *x, uint32_t n, uint32_t top) {
     const float mx = x[top], lo = mx - 16.0f;
@@ -187,7 +188,7 @@ typedef struct {
     /* --mtp-measure: rounds where the next two tokens are known, drafts of depth 1 equal to the greedy token, and of
      * depth 1 and 2 both equal; the MTP block's wall time (prompt positions and the two draft steps of each round).
      * --mtp: passes, first drafts kept, second drafts kept and passes of three rows (depth 2) */
-    uint32_t mtp_rounds, mtp_hit1, mtp_hit2, mtp_three, mtp_steps; double mtp_prompt_s, mtp_ms;
+    uint32_t mtp_rounds, mtp_hit1, mtp_hit2, mtp_three, mtp_gated, mtp_steps; double mtp_prompt_s, mtp_ms;
     uint32_t mtp_drafts, mtp_full;   /* dev87: drafts with logits, of them on the full head */
 } gen_result;
 
@@ -219,10 +220,12 @@ static void draft_rows(rl_qwen4 *m, const uint32_t *prompt, uint32_t np, const u
  * row's argmax, else taken back; the ids are those of a run without it (mtp_rounds passes, mtp_hit1 drafts kept).
  * depth 2 (with mtp == 2): the block drafts a second token from its own output and the first draft, the trunk runs the
  * three in one pass (rl_qwen4_metal_verify, n = 3) and keeps the rows up to the first draft that is not the argmax
- * before it (mtp_hit2: second drafts kept). */
+ * before it (mtp_hit2: second drafts kept).
+ * pmin1 (with mtp == 2): a first draft the block gives less than pmin1 is not verified, the pass is one plain step
+ * (mtp_gated); 0 = every draft is verified. */
 static int generate(const char *path, const char *ple, uint32_t context, int threads, int metal, uint32_t cache_mib, uint32_t batch, const rl_tokenizer *tk,
                     const uint32_t *prompt, uint32_t n_prompt, uint32_t max_new, FILE *text, uint32_t *out, gen_result *res, char *err, size_t cap, int mtp, int depth,
-                    float pmin) {
+                    float pmin, float pmin1) {
     memset(res, 0, sizeof(*res));
     if (!n_prompt) { snprintf(err, cap, "the prompt has no tokens"); return 0; }
     if (mtp && !metal) { snprintf(err, cap, "--mtp and --mtp-measure need --metal"); return 0; }
@@ -261,7 +264,7 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
 #define STEP(tok, lg) (metal ? rl_qwen4_metal_step(m, (tok), (lg), NULL, err, cap) : rl_qwen4_cpu_step(m, (tok), (lg), NULL, err, cap))
 #define PREFILL(ids, c, lg) rl_qwen4_metal_prefill(m, (ids), (c), (lg), NULL, err, cap)
 #else
-    (void)cache_mib; (void)depth; (void)pmin;
+    (void)cache_mib; (void)depth; (void)pmin; (void)pmin1;
     if (ok && metal) { snprintf(err, cap, "this redlite-qwen4 was built without the Metal backend (macOS only)"); ok = 0; }
 #define STEP(tok, lg) rl_qwen4_cpu_step(m, (tok), (lg), NULL, err, cap)
 #define PREFILL(ids, c, lg) 0
@@ -301,21 +304,23 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
                     if (n_ > 0) fwrite(piece_, 1u, (size_t)n_, text); fflush(text); } } while (0)
     float *lg2 = ok && mtp == 2 ? (float *)malloc(3u * (size_t)vocab * sizeof(float)) : NULL, *h2 = ok && mtp == 2 ? (float *)malloc(3u * W * sizeof(float)) : NULL;
     if (ok && mtp == 2 && (!lg2 || !h2)) { snprintf(err, cap, "out of memory"); ok = 0; }
-    const char *etr = getenv("RL_QWEN4_MTP_TRACE");   /* per depth-2 pass: p1 p2 rows kept */
-    FILE *trace = etr && mtp == 2 && depth == 2 ? fopen(etr, "w") : NULL;
+    const char *etr = getenv("RL_QWEN4_MTP_TRACE");   /* per pass: p1 p2 rows kept ms (rows 1: a gated single step) */
+    FILE *trace = etr && mtp == 2 ? fopen(etr, "w") : NULL;
     for (uint32_t next = ok && mtp == 2 ? rl_argmax(logits, vocab) : 0u; ok && mtp == 2;) {
         if (rl_tokenizer_is_eog(tk, next)) { res->eos = 1; break; }
         EMIT(next);
         if (res->n_new == max_new) break;
         const uint32_t pos = n_prompt + res->n_new - 1u;   /* the position of next; h_prev: the trunk's residual before it */
-        double tm = now_ms();
+        const double t_pass = now_ms();
+        double tm = t_pass;
         draft_rows(m, prompt, n_prompt, out, res->n_new, 0, 0u, sp, res);
         if (!(ok = MTP(next, pos, mlog, depth == 2 ? h_mtp : NULL))) break;
         uint32_t toks[3] = { next, rl_argmax(mlog, vocab), 0u }, n = 2u;
         /* depth 2: a second draft only when the block is sure of the first (p >= pmin), verified only when it is sure
          * of it too, else the pass is depth 1's (llama.cpp's p_min, applied from the second draft on) */
-        float p1 = depth == 2 && (pmin > 0.0f || trace) ? top_prob(mlog, vocab, toks[1]) : 1.0f, p2 = 0.0f;
-        if (depth == 2 && p1 >= pmin) {   /* the second draft: the block again from its own output and the first draft */
+        float p1 = pmin1 > 0.0f || trace || (depth == 2 && pmin > 0.0f) ? top_prob(mlog, vocab, toks[1]) : 1.0f, p2 = 0.0f;
+        const int gated = p1 < pmin1;
+        if (depth == 2 && !gated && p1 >= pmin) {   /* the second draft: the block again from its own output and the first draft */
             res->mtp_steps++;
             draft_rows(m, prompt, n_prompt, out, res->n_new, 1, toks[1], sp, res);
             if (!(ok = rl_qwen4_metal_mtp_step(m, h_mtp, toks[1], pos + 1u, mlog, NULL, NULL, err, cap))) break;
@@ -324,13 +329,14 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
             n = p2 >= pmin ? 3u : 2u;
         }
         res->mtp_ms += now_ms() - tm;
-        const int v = rl_qwen4_metal_verify(m, toks, n, lg2, h2, err, cap);
+        const int v = gated ? -1 : rl_qwen4_metal_verify(m, toks, n, lg2, h2, err, cap);
         if (v == 0) { ok = 0; break; }
-        if (v < 0) {   /* no pass here (past the indexer's top-k, or the context's end): one step */
+        if (v < 0) {   /* gated, or no pass here (past the indexer's top-k, or the context's end): one step */
             memset(&tr[0], 0, sizeof(tr[0])); tr[0].residual = h_prev;
             if (!(ok = rl_qwen4_metal_step(m, next, logits, tr, err, cap))) break;
-            res->steps++;
+            res->steps++; res->mtp_gated += (uint32_t)gated;
             next = rl_argmax(logits, vocab);
+            if (trace) fprintf(trace, "%.6f 0 1 1 %.3f\n", p1, now_ms() - t_pass);
             continue;
         }
         res->steps++; res->mtp_rounds++; res->mtp_three += n == 3u;
@@ -338,7 +344,6 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
         uint32_t kept = 1u, a = rl_argmax(lg2, vocab);
         while (kept < n && a == toks[kept]) a = rl_argmax(lg2 + (size_t)kept++ * vocab, vocab);
         if (kept < n && !(ok = rl_qwen4_metal_take_back(m, n - kept, err, cap))) break;
-        if (trace) fprintf(trace, "%.6f %.6f %u %u\n", p1, p2, n, kept);
         memcpy(h_prev, h2, W * sizeof(float));   /* the residual at pos */
         int stop = 0;
         for (uint32_t r = 1; r < kept; ++r) {   /* each kept draft: emitted, and the block's K/V at its position rewritten
@@ -353,6 +358,7 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
             memcpy(h_prev, h2 + (size_t)r * W, W * sizeof(float));
         }
         if (!ok || stop) break;
+        if (trace) fprintf(trace, "%.6f %.6f %u %u %.3f\n", p1, p2, n, kept, now_ms() - t_pass);
         next = a;
     }
     if (trace) fclose(trace);
@@ -507,12 +513,13 @@ static int text_command(int argc, char **argv) {
         const int mtp = has_flag(argc, argv, "--mtp-measure") ? 1 : has_flag(argc, argv, "--mtp") ? 2 : 0;
         const int depth = atoi(arg_value(argc, argv, "--mtp-depth", "1"));
         const float pmin = (float)atof(arg_value(argc, argv, "--mtp-pmin", "0.9"));
+        const float pmin1 = (float)atof(arg_value(argc, argv, "--mtp-pmin1", "0"));
         if (depth != 1 && depth != 2) { fprintf(stderr, "--mtp-depth is 1 or 2\n"); free(ids); rl_tokenizer_destroy(tk); rl_gguf_model_close(&g); return 2; }
         uint32_t *out = (uint32_t *)malloc(((size_t)max_new + 1u) * sizeof(uint32_t));
         gen_result res;
         const int ok = out && generate(path, arg_value(argc, argv, "--ple", NULL), (uint32_t)strtoul(arg_value(argc, argv, "--context", "0"), NULL, 10),
                                        atoi(arg_value(argc, argv, "--threads", "0")), metal, (uint32_t)strtoul(arg_value(argc, argv, "--cache-mib", "4096"), NULL, 10),
-                                       batch, tk, ids, n, max_new, stdout, out, &res, err, sizeof(err), mtp, depth, pmin);
+                                       batch, tk, ids, n, max_new, stdout, out, &res, err, sizeof(err), mtp, depth, pmin, pmin1);
         if (out) {
             fprintf(stderr, "prompt ids: "); print_ids(stderr, ids, n);
             fprintf(stderr, "generated ids: "); print_ids(stderr, out, res.n_new);
@@ -523,14 +530,14 @@ static int text_command(int argc, char **argv) {
                 fprintf(stderr, "MTP draft head: the full head in %u of %u drafts (%.1f %%), the others on a row prefix (RL_QWEN4_MTP_DRAFT_ROWS)\n",
                         res.mtp_full, res.mtp_drafts, 100.0 * res.mtp_full / res.mtp_drafts);
             if (mtp == 2 && depth == 1)
-                fprintf(stderr, "MTP speculation: %u two-token passes, draft kept in %u (%.1f %%), %u single steps; %.3f tokens per pass; MTP block %.2f ms per step (%u steps; %.2f s over the prompt positions, in the prompt time)\n",
-                        res.mtp_rounds, res.mtp_hit1, res.mtp_rounds ? 100.0 * res.mtp_hit1 / res.mtp_rounds : 0.0, res.steps - res.mtp_rounds,
+                fprintf(stderr, "MTP speculation: %u two-token passes, draft kept in %u (%.1f %%), %u single steps (%u gated); %.3f tokens per pass; MTP block %.2f ms per step (%u steps; %.2f s over the prompt positions, in the prompt time)\n",
+                        res.mtp_rounds, res.mtp_hit1, res.mtp_rounds ? 100.0 * res.mtp_hit1 / res.mtp_rounds : 0.0, res.steps - res.mtp_rounds, res.mtp_gated,
                         res.mtp_rounds ? 1.0 + (double)res.mtp_hit1 / res.mtp_rounds : 0.0, res.mtp_steps > n ? res.mtp_ms / (res.mtp_steps - n) : 0.0, res.mtp_steps, res.mtp_prompt_s);
             if (mtp == 2 && depth == 2)
-                fprintf(stderr, "MTP speculation, depth 2: %u passes (%u of three tokens), first draft kept in %u (%.1f %%), both in %u (%.1f %%), %u single steps; %.3f tokens per pass; "
+                fprintf(stderr, "MTP speculation, depth 2: %u passes (%u of three tokens), first draft kept in %u (%.1f %%), both in %u (%.1f %%), %u single steps (%u gated); %.3f tokens per pass; "
                         "MTP block %.2f ms per step (%u steps; %.2f s over the prompt positions, in the prompt time)\n",
                         res.mtp_rounds, res.mtp_three, res.mtp_hit1, res.mtp_rounds ? 100.0 * res.mtp_hit1 / res.mtp_rounds : 0.0, res.mtp_hit2,
-                        res.mtp_rounds ? 100.0 * res.mtp_hit2 / res.mtp_rounds : 0.0, res.steps - res.mtp_rounds,
+                        res.mtp_rounds ? 100.0 * res.mtp_hit2 / res.mtp_rounds : 0.0, res.steps - res.mtp_rounds, res.mtp_gated,
                         res.mtp_rounds ? 1.0 + (double)(res.mtp_hit1 + res.mtp_hit2) / res.mtp_rounds : 0.0, res.mtp_steps > n ? res.mtp_ms / (res.mtp_steps - n) : 0.0, res.mtp_steps, res.mtp_prompt_s);
             if (mtp == 1 && res.mtp_rounds)
                 fprintf(stderr, "MTP measure (drafts not used): %u rounds, depth 1 accepted %u (%.1f %%), depth 1 and 2 accepted %u (%.1f %%); tokens per round %.3f at depth 1, %.3f at depth 2; "
@@ -637,31 +644,36 @@ static int text_selftest(char *summary, size_t cap) {
     enum { NEW = 8 };
     uint32_t out_a[NEW], out_b[NEW];
     gen_result ra, rb;
-    int gen_ok = ok && generate(path, NULL, 0u, 2, 0, 0u, 0u, tk, prompt, n_prompt, NEW, NULL, out_a, &ra, err, sizeof(err), 0, 1, 0.0f) &&
-                 generate(path, NULL, 0u, 2, 0, 0u, 0u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 0, 1, 0.0f);
+    int gen_ok = ok && generate(path, NULL, 0u, 2, 0, 0u, 0u, tk, prompt, n_prompt, NEW, NULL, out_a, &ra, err, sizeof(err), 0, 1, 0.0f, 0.0f) &&
+                 generate(path, NULL, 0u, 2, 0, 0u, 0u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 0, 1, 0.0f, 0.0f);
     gen_ok = gen_ok && ra.n_new == rb.n_new && ra.eos == rb.eos && (ra.eos || ra.n_new == NEW) && memcmp(out_a, out_b, ra.n_new * sizeof(uint32_t)) == 0;
     const char *metal_note = "";
 #ifdef RL_QWEN4_METAL
     if (gen_ok) {
-        gen_ok = generate(path, NULL, 0u, 2, 1, 64u, 0u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 0, 1, 0.0f);
+        gen_ok = generate(path, NULL, 0u, 2, 1, 64u, 0u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 0, 1, 0.0f, 0.0f);
         if (gen_ok && (ra.n_new != rb.n_new || ra.eos != rb.eos || memcmp(out_a, out_b, ra.n_new * sizeof(uint32_t)) != 0)) {
             gen_ok = 0; snprintf(err, sizeof(err), "the Metal backend's greedy ids differ from the CPU reference's");
         }
         /* the MTP block measuring beside the trunk: the same ids again, and every round counted */
-        gen_ok = gen_ok && generate(path, NULL, 0u, 2, 1, 64u, 3u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 1, 1, 0.0f);
+        gen_ok = gen_ok && generate(path, NULL, 0u, 2, 1, 64u, 3u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 1, 1, 0.0f, 0.0f);
         if (gen_ok && (ra.n_new != rb.n_new || memcmp(out_a, out_b, ra.n_new * sizeof(uint32_t)) != 0 || rb.mtp_steps != n_prompt + 2u * (rb.n_new - 1u) ||
                        (rb.n_new >= 3u && rb.mtp_rounds != rb.n_new - 3u))) {
             gen_ok = 0; snprintf(err, sizeof(err), "--mtp-measure changed the greedy ids or miscounted (%u MTP steps, %u rounds)", rb.mtp_steps, rb.mtp_rounds);
         }
         /* speculation: the same ids, the passes and the kept drafts counted */
         for (int depth = 1; depth <= 2; ++depth) {
-            gen_ok = gen_ok && generate(path, NULL, 0u, 2, 1, 64u, 0u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 2, depth, 0.0f);
+            gen_ok = gen_ok && generate(path, NULL, 0u, 2, 1, 64u, 0u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 2, depth, 0.0f, 0.0f);
             if (gen_ok && (ra.n_new != rb.n_new || memcmp(out_a, out_b, ra.n_new * sizeof(uint32_t)) != 0 || rb.mtp_rounds == 0u || rb.mtp_hit1 > rb.mtp_rounds ||
                            rb.mtp_hit2 > rb.mtp_hit1 || (depth == 1 && rb.mtp_hit2))) {
                 gen_ok = 0; snprintf(err, sizeof(err), "--mtp --mtp-depth %d changed the greedy ids or ran no pass (%u passes, %u and %u kept)", depth, rb.mtp_rounds, rb.mtp_hit1, rb.mtp_hit2);
             }
         }
-        metal_note = ", Metal backend: the same ids, also with the MTP block measuring beside it and speculating at depth 1 and 2";
+        /* every draft gated (no probability reaches 2): the same ids, single steps only */
+        gen_ok = gen_ok && generate(path, NULL, 0u, 2, 1, 64u, 0u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 2, 2, 0.0f, 2.0f);
+        if (gen_ok && (ra.n_new != rb.n_new || memcmp(out_a, out_b, ra.n_new * sizeof(uint32_t)) != 0 || rb.mtp_rounds != 0u || (rb.n_new > 1u && !rb.mtp_gated))) {
+            gen_ok = 0; snprintf(err, sizeof(err), "--mtp-pmin1 changed the greedy ids or let a pass through (%u passes, %u gated)", rb.mtp_rounds, rb.mtp_gated);
+        }
+        metal_note = ", Metal backend: the same ids, also with the MTP block measuring beside it, speculating at depth 1 and 2 and with every draft gated";
     }
 #endif
     free(prompt);
@@ -1007,7 +1019,7 @@ int main(int argc, char **argv) {
     if (argc < 3) {
         fprintf(stderr, "usage: redlite-qwen4 audit|parity|greedy MODEL [--tokens IDS] [--ref DUMP] [--ref-from N] [--state-from P] [--router-ref FILE] [--sel-ref FILE] [--mtp-ref DUMP [--mtp-eh-ref]] [--max-tokens N] [--context N] [--threads N] [--ple FILE]\n"
                         "       redlite-qwen4 tokenize MODEL --text TEXT | --file FILE [--no-special] [--chat] | --chat-json FILE\n"
-                        "       redlite-qwen4 generate MODEL --prompt TEXT [--chat] [--metal [--batch N] [--mtp [--mtp-depth 2 [--mtp-pmin P]] | --mtp-measure]] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
+                        "       redlite-qwen4 generate MODEL --prompt TEXT [--chat] [--metal [--batch N] [--mtp [--mtp-depth 2 [--mtp-pmin P]] [--mtp-pmin1 P] | --mtp-measure]] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
                         "       redlite-qwen4 metal-parity MODEL --tokens IDS [--state-from P] [--batch N | --mtp | --verify [--mtp-depth 2]] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
                         "       redlite-qwen4 selftest\n");
         return 2;
