@@ -6,6 +6,18 @@ Checked with model-free tests (`make test`, the server core's selftest, the fake
 of the reference ids, and on the Apple M4 Max 48 GiB with ISTA IQ3_S: `qwen4_server_check.py --mtp` YES, and one
 Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
 
+- **Qwen4 long prompts +3.2 %: block scores on simdgroup matrices** (dev87, `docs/REDLITE_DEV87_PROMPT.md`). Past the
+  indexer's top-k a prefill chunk scores every finished block for every token; the new Metal kernel `q4_idx_score_mm`
+  does it as a product of float32 8x8 matrices, 32 query rows by 32 blocks per SIMD group (`RL_QWEN4_IDX_MM=0` restores
+  `q4_idx_score`; decode steps and MTP verify rows stay on it). M4 Max, macOS 27.3.1, ISTA IQ3_S: 997 to 1029 tok/s on
+  a 19,466-token prompt, +1.5 % at 9,744 tokens; the indexer's kernels 90 to 30 ms per chunk. Model-free: the kernel
+  against the scalar one (difference 0 on this GPU, bound 1e-6) and a prefill with each; real model: parity on 2,545
+  ids in chunks of 1000 with the same numbers on and off. The backend's scratch sizes are now computed in 64 bits. The
+  DeltaNet convolution window in registers was measured first and not built (bound 2.2 %).
+- **MTP depth 2 measured on eight kinds of request: depth 1 stays the default** (dev87, `docs/REDLITE_DEV87_MTP.md`).
+  `scripts/dev/qwen4_mtp_depth_bench.py` runs code, prose, Italian, an agent turn, a file rewrite, JSON and two
+  thinking requests through the native server at both depths, alternated, and requires the same answers. M4 Max,
+  ISTA IQ3_S: geometric mean +2.0 %, from -4.1 % (Italian prose) to +5.6 % (JSON); answers identical.
 - **`redlite delegate --native`, `--state-dir`, `--api-key-file`** (dev87, `docs/REDLITE_DEV86_SUBAGENT.md`). A server
   delegate starts can be the project's own `redlite-qwen4-server` (`--native` or `REDLITE_DELEGATE_NATIVE=1`; context
   65536 unless `--context`; `--idle-unload` is refused with it, `--state-dir` needs it). `--api-key-file FILE` makes a

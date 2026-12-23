@@ -510,6 +510,11 @@ them.
   29-token prompt took 0.37, 0.77 and 1.32 s for the same chunk (wall 1.31 s in a profile whose GPU stages summed to
   0.25 s). Short chunks are measured by reading a long prompt with `--batch` at that size
   ([DEV87 prompt](REDLITE_DEV87_PROMPT.md)).
+- **The DeltaNet convolution with its window in registers was not built (dev87).** It was on the list after the study
+  of antirez/ds4. A throwaway build with `q4_dn_conv` skipped measured its whole cost first: 37.3 ms of the 1710 ms of
+  GPU time of a 2048-token chunk (2.2 %), 899 against 926 tok/s on a 9,744-token prompt with the kernel doing nothing.
+  A perfect rewrite could barely reach the 2 % bar, so the time went to the block scores instead (+3.2 % at
+  19,466 tokens, [DEV87 prompt](REDLITE_DEV87_PROMPT.md)).
 - **The four-row DeltaNet kernel written to keep every row's order of sums is still not bit-identical (dev87).**
   `q4_dn_state_r4` keeps the values per lane, the order of each loop over them and the order of the `simd_sum`s of
   `q4_dn_state_sg`; under Metal's fast math the logits still differ (model-free: worst 1.176e-05 of the largest value

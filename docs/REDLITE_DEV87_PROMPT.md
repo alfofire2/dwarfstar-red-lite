@@ -236,6 +236,26 @@ Apple M4 Max 48 GiB, macOS 27.3.1, 2026-12-23:
   the switch on and off: 0 argmax mismatches, worst logit abs 1.421e-04, worst layer rel 3.70e-04, 6 router near-ties,
   1 block near-tie, 0 expert set and 0 block set mismatches.
 
+### Why this kernel and not the convolution
+
+Before building anything, a throwaway build with single kernels skipped (wrong results, timing only) split a 2048-token
+chunk's GPU time under `RL_QWEN4_PROFILE=4` (M4 Max, macOS 27.3.1, ISTA IQ3_S, main `e209a32`, 2026-12-23):
+
+| Per 2048-token chunk, GPU ms | 9,744-token prompt | 19,466-token prompt |
+|---|---|---|
+| All stages | 1710 | 1909 |
+| Indexer kernels | 45.6 | 108.8 |
+| of which `q4_idx_score` | | about 94 (4.9 %) |
+| of which `q4_blk_select` | | about 19 |
+| DeltaNet kernels | about 129 | |
+| of which the convolution | 37.3 (2.2 %) | |
+| of which the recurrence | about 76 | |
+
+Skipping the scoring took the 19,466-token prompt from 846.75 to 921.98 tok/s; skipping the convolution took the
+9,744-token one from 899 to 926. The scoring grows with the position and the convolution does not, so the scores were
+rewritten and the convolution's window in registers was not built: its whole cost is the 2.2 % a perfect kernel could
+at most give back (`benchmarks/m4max-dev87-qwen4-idx-score-mm.json`).
+
 ### Speed
 
 Same machine and day, 100 W charger, battery 75 to 79 %, `generate ... --chat --metal --batch 2048 --cache-mib 18432
