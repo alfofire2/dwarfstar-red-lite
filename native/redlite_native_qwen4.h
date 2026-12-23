@@ -204,6 +204,10 @@ int rl_qwen4_metal_rewind(rl_qwen4 *m, char *error, size_t cap);
 uint64_t rl_qwen4_metal_state_size(rl_qwen4 *m, uint32_t position, int with_mtp);
 int rl_qwen4_metal_state_save(rl_qwen4 *m, int with_mtp, FILE *f, char *error, size_t cap);
 int rl_qwen4_metal_state_load(rl_qwen4 *m, int with_mtp, FILE *f, uint64_t bytes, char *error, size_t cap);
+/* dev87: the Metal trunk's state (and the MTP block's attention rows, when the file has the block) copied into the CPU
+ * reference, which then steps from the same position: a parity aid for positions the reference cannot reach by itself in
+ * reasonable time. What it shows is that the two agree from there on, not that the state copied is right. */
+int rl_qwen4_metal_to_cpu(rl_qwen4 *m, char *error, size_t cap);
 uint32_t rl_qwen4_metal_position(const rl_qwen4 *m);   /* tokens in the Metal trunk's state */
 size_t rl_qwen4_metal_mark_bytes(rl_qwen4 *m);
 
