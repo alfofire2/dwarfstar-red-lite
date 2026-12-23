@@ -1661,5 +1661,52 @@
     "d2g80": 4.13
    }
   }
- ]
+ ],
+ "agent_suite": {
+  "suite": "xhard, thinking high, driver delegate, 1200 s per task, context 131072, redlite serve --qwen4 ISTA-IQ3_S --native",
+  "time": "2026-12-23 20:36 to 21:48 CET",
+  "note": "one run, sampled; the one-draft runs are those of benchmarks/m4max-dev87-qwen4-engines.json (same morning); draft counters from the server logs",
+  "runs": [
+   {
+    "config": "--mtp (one draft, no gate), run 1",
+    "passed": 8,
+    "tasks": 10,
+    "wall_min": 65,
+    "completion_tokens": 202228,
+    "decode_tok_s": 77.8,
+    "gpu_j_per_token": 0.437,
+    "passes": 112668,
+    "first_kept": 89568
+   },
+   {
+    "config": "--mtp (one draft, no gate), run 2",
+    "passed": 8,
+    "tasks": 10,
+    "wall_min": 81,
+    "completion_tokens": 284604,
+    "decode_tok_s": 79.7,
+    "gpu_j_per_token": 0.436,
+    "passes": 156151,
+    "first_kept": 129725
+   },
+   {
+    "config": "--mtp --mtp-depth 2 --mtp-pmin1 0.7 (the launcher's default)",
+    "passed": 8,
+    "tasks": 10,
+    "wall_min": 72,
+    "completion_tokens": 222339,
+    "decode_tok_s": 82.3,
+    "gpu_j_per_token": 0.421,
+    "passes": 75202,
+    "three_token_passes": 47280,
+    "first_kept": 69070,
+    "second_kept": 44892,
+    "gated_single_steps": 33191,
+    "failed": {
+     "interp": "78/79",
+     "refactor_split": "30/32"
+    }
+   }
+  ]
+ }
 }

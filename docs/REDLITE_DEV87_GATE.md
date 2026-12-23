@@ -192,6 +192,28 @@ M4 Max 48 GiB, macOS 27.3.1, 2026-12-23 20:09 to 20:35 CET.
 - `redlite serve --qwen4 ista-iq3s --native` started once with the new defaults and answered an Italian request
   (25 passes, 26 gated single steps).
 
+### The agent suite with that default
+
+`scripts/dev/agent_eval.py --qwen4 --suite xhard --thinking high --driver delegate` (ten tasks graded by hidden tests,
+sampled at the server's defaults, 1200 s per task, context 131072) through `redlite serve --qwen4 ISTA-IQ3_S --native`
+as the launcher now starts it, one run, 2026-12-23 20:36 to 21:48 CET. The two runs of the same morning with one draft
+and no gate are in [the engines comparison](REDLITE_DEV87_ENGINES.md).
+
+| | tasks passed | hidden tests | wall | tokens written | decode | GPU energy | stops |
+|---|---|---|---|---|---|---|---|
+| one draft, run 1 | 8/10 | 98.9 % | 65 min | 202,228 | 77.8 tok/s | 0.437 J/token | one time limit |
+| one draft, run 2 | 8/10 | 100.0 % | 81 min | 284,604 | 79.7 tok/s | 0.436 J/token | two time limits |
+| two drafts behind the gate | 8/10 | 99.2 % | 72 min | 222,339 | 82.3 tok/s | 0.421 J/token | none |
+
+- The same number of tasks (the two failures here are `interp` at 78 of 79 hidden tests and `refactor_split` at 30 of
+  32; the morning's were time limits). One run: a task of difference would be noise, and the answers are sampled, so
+  the three runs did not write the same tokens.
+- Decode over the whole run: 82.3 tok/s against 77.8 and 79.7 (+3 to +6 %); 75,202 passes, 47,280 of them of three
+  tokens, the first draft kept in 91.8 %, the second in 94.9 % of those tried, 33,191 gated single steps; 2.52 tokens
+  per pass. With one draft the first draft was kept in 79.5 % and 83.1 % of the passes.
+- `agent_eval.py` now reads the depth 2 counters from the server log (it recorded 0 drafts for this run; the counts
+  above are from the log).
+
 ### Default
 
 - `redlite-qwen4-server` and `redlite-qwen4 generate` keep their defaults: depth 1, `--mtp-pmin1` 0.
@@ -216,5 +238,5 @@ Same machine, 2026-12-23 18:23 to 18:29 CET, on the code of this change.
 One machine (Apple M4 Max 48 GiB, macOS 27.3.1), one model file (ISTA-DASLab IQ3_S, n-gram table from UD-Q4_K_XL), full
 expert residency (cache 18432 MiB), greedy only, the eight requests of `scripts/dev/qwen4_mtp_depth_bench.py` at 600
 tokens at most. Not measured: the speed of sampled answers (their text was checked with a fixed seed), the speed
-past 2048 positions with the gate (one text comparison there), other builds, the agent suites with the new launcher
-default. Nothing is claimed for a 24 GiB Mac or another chip.
+past 2048 positions with the gate outside the one agent run (one text comparison there), other builds, a second
+agent run with the new launcher default. Nothing is claimed for a 24 GiB Mac or another chip.

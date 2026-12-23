@@ -28,8 +28,10 @@ Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
   Thresholds 0.6 and 0.8 gave +4.1 %. Checked in that configuration: the server check and its `--state` variant,
   a 4224-token prompt (the text of the plain decode), three sampled requests with a fixed seed (the same messages as
   without MTP). `--engine-args --mtp-depth 1 --mtp-pmin1 0` gives the earlier behaviour back.
-  `scripts/dev/qwen4_server_check.py` takes `--mtp-pmin1`. Not measured: the agent suites with this default, speed
-  past 2048 positions, other builds.
+  `scripts/dev/qwen4_server_check.py` takes `--mtp-pmin1`. The xhard agent suite through the launcher's server, one
+  run: 8 of 10 tasks as in the morning's two runs with one draft, decode 82.3 tok/s over the run against 77.8 and
+  79.7, 0.421 J/token against 0.437 and 0.436. `agent_eval.py` reads the depth 2 draft counters from the server log.
+  Not measured: other builds, a second agent run.
 - **`--mtp-pmin1 P`: a first MTP draft the block is unsure of is not verified (opt-in)** (dev87,
   `docs/REDLITE_DEV87_GATE.md`). On `redlite-qwen4 generate` and `redlite-qwen4-server`: when the block's probability
   of its draft is under `P` the pass is one plain step. The same ids. On the M4 Max (ISTA IQ3_S, eight kinds of

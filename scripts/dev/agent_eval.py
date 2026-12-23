@@ -307,6 +307,9 @@ REQ = re.compile(r"request \d+: prompt=(\d+) cached=(\d+) completion=(\d+) finis
 # dev87: redlite-qwen4-server has no /metrics; its per-request lines carry the times and the MTP drafts
 QN4 = re.compile(r"\[redlite-qwen4-server\] prefill \d+ tok \([^)]*\) (\d+) ms .*?decode \d+ tok (\d+) ms")
 QN4_MTP = re.compile(r"\[redlite-qwen4-server\] MTP: (\d+) two-token passes, draft kept in (\d+)")
+# at depth 2 a pass drafts one token and, in the three-token passes, a second: (first drafts, second drafts, first kept, second kept)
+QN4_MTP2 = re.compile(r"\[redlite-qwen4-server\] MTP depth 2: (\d+) passes \((\d+) of three tokens\), first draft kept in (\d+) "
+                      r"\([^)]*\), second in (\d+)")
 
 
 SCORE = re.compile(r"^SCORE (\d+)/(\d+)\s*$", re.M)
@@ -544,7 +547,7 @@ def run_task(task: dict, args) -> dict:
         result.update(events)
     native = QN4.findall(log)
     if native and not (m0 and m1):
-        drafts = QN4_MTP.findall(log)
+        drafts = QN4_MTP.findall(log) + [(int(p) + int(t), int(k1) + int(k2)) for p, t, k1, k2 in QN4_MTP2.findall(log)]
         result.update({"prompt_s": round(sum(int(a) for a, _ in native) / 1000, 2), "completion_s": round(sum(int(b) for _, b in native) / 1000, 2),
                        "draft_tokens": sum(int(a) for a, _ in drafts), "draft_accepted": sum(int(b) for _, b in drafts)})
     if m0 and m1:   # llama-server: tokens it evaluated (reused prefix tokens are not counted) and the time in each phase
