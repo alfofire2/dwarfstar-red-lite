@@ -44,11 +44,11 @@ Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
   thinking requests through the native server at both depths, alternated, and requires the same answers. M4 Max,
   ISTA IQ3_S: geometric mean +2.0 %, from -4.1 % (Italian prose) to +5.6 % (JSON); answers identical.
 - **`redlite delegate --native`, `--state-dir`, `--api-key-file`** (dev87, `docs/REDLITE_DEV86_SUBAGENT.md`). A server
-  delegate starts can be the project's own `redlite-qwen4-server` (`--native` or `REDLITE_DELEGATE_NATIVE=1`; context
-  65536 unless `--context`; `--idle-unload` is refused with it, `--state-dir` needs it). `--api-key-file FILE` makes a
+  delegate starts can be the project's own `redlite-qwen4-server` (`--native` or `REDLITE_DELEGATE_NATIVE=1`; that
+  server's default context unless `--context`; `--idle-unload` is refused with it, `--state-dir` needs it). `--api-key-file FILE` makes a
   protected server usable: the path goes to a started server and to pi as `!head -n 1 FILE`; delegate never reads the
-  key and probes `/health` without it. Tested with fake pi and fake servers only (209 Python tests); not yet run
-  against a real server.
+  key and probes `/health` without it. Tested with fake pi and fake servers (209 Python tests) and once on the real
+  model (M4 Max 48 GiB, ISTA IQ3_S: a two-bug file fixed in 8.4 s, 401 without the key, 200 with it).
 - **`qwen4_chat_check.py` follows the data-span encoding** (dev87, `docs/REDLITE_DEV87_SERVER.md`). The server core's
   ids must detokenize to llama.cpp's template text byte for byte with the same control tokens; ids that differ from its
   joint encoding at a data boundary are counted, not failed. ISTA IQ3_S, CPU only: 10 conversations OK, 8 with

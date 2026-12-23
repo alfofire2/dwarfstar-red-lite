@@ -158,8 +158,12 @@ runs with less than 131072, so that pi is told the right window.
 tool the model runs could still print a key file it can reach, as with any file on disk, and what it prints is in the
 event log.
 
-Tested with a fake pi, a fake health endpoint and the command line of the server (`tests/test_worker.py`); neither
-option has been run against a real model or a real server.
+Tested with a fake pi, a fake health endpoint and the command line of the server (`tests/test_worker.py`), and once on
+the real model (Apple M4 Max 48 GiB, macOS 27.3.1, ISTA IQ3_S, 2026-12-23): `redlite delegate --native --build ista-iq3s
+--api-key-file FILE --state-dir DIR` on a two-bug `calc.py` started `redlite-qwen4-server` with `--context 131072
+--cache-mib 18432 --mtp`, the key file and the state directory; the model fixed both bugs in 4 tool calls (8.4 s, exit
+0, its tests pass); on that server `/health` answers 200 without the key, `/v1/models` 401 without it and 200 with it;
+one checkpoint was written. One small task: it says the pieces fit, not how the native server does on agent work.
 
 ## 2. Callers
 
