@@ -21,6 +21,14 @@ Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
   the file's `qwen4exp.context_length` is refused; `--tokens` no longer drops ids past 65536. The server pings a
   streaming client after 10 s of silence while it reads a prompt (pi gave up at 300 s; Claude Code still stops at
   about 600 s), and a checkpoint larger than `--state-max-mib` is not written.
+- **A streaming request waiting in the server queue hears headers and pings** (dev87, `docs/REDLITE_DEV87_CONTEXT.md`).
+  With `rl_server_config.ping_ms` (`redlite-qwen4-server`: 10 s; Qwen3's `redlite-server` leaves it off and is
+  unchanged) the accepting thread sends the response headers and a ping to every queued streaming request that has
+  heard nothing for that long, with non-blocking writes. A failure found after that (prompt too long, server shutting
+  down) arrives as an error event on the open stream, with its own type (`invalid_request_error`,
+  `context_length_exceeded`, Anthropic `overloaded_error`). Tested with the echo backend only (four tests, also under
+  ASan+UBSan), not with pi or Claude Code. A request read slowly on the accepting thread can delay these pings by up
+  to 30 s per read.
 - **Qwen4 decode +3.5 % plain, +6.6 to +8.4 % with MTP, the same ids** (dev87, `docs/REDLITE_DEV87_DECODE.md`). Three
   changes, each behind a switch. The MTP block step that only rewrites the K/V of a kept draft stops after K, V and
   the indexer key and is not waited for (`RL_QWEN4_MTP_KV=0`; bit-identical). The servers and the shared sampler's
