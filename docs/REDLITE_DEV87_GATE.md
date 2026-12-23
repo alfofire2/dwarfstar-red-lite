@@ -99,9 +99,105 @@ Geometric mean over the eight requests: 0.45 +0.30 %, 0.7 +0.52 %.
   steps. The speed gain is much smaller than the model said: Italian +4.1 % (0.7) and +5.2 % (0.6), prose -1.1 % to
   +0.7 % at every threshold tried, code -1.0 % to -0.1 %.
 - 0.7 is the best measured value: the highest gain that leaves code (-0.1 %) and prose (+0.2 %) where they were.
-- The default stays 0 (off): one request of eight gains, and the others move by -0.8 to +1.3 % at 0.7, which is the
-  size of the run-to-run spread and does not show that the gate never loses. `--mtp-pmin1 0.7` is the opt-in value.
-- The server's launcher does not pass the option.
+- At depth 1 the default stays 0 (off): one request of eight gains, and the others move by -0.8 to +1.3 % at 0.7,
+  which is the size of the run-to-run spread and does not show that the gate never loses. `--mtp-pmin1 0.7` is the
+  opt-in value.
+- With two drafts the result is different, see the next section: the launcher passes the gate with `--mtp-depth 2`.
+
+## Two drafts behind the gate
+
+Depth 2 (`--mtp-depth 2`, a second draft while the block gives each at least `--mtp-pmin` 0.9) lost to depth 1 on
+Italian prose and was level on English prose, which kept it opt-in. A gated first draft also skips the second draft,
+so the gate removes most of the passes depth 2 wasted there. Same method as above (one server per cell, a discarded
+warm-up, greedy, at most 600 tokens, three rounds with the order reversed every other round, medians, counts from
+round 0), on the final code of this branch. `d1` is `--mtp`, `d2` adds `--mtp-depth 2`, `g` and a number add
+`--mtp-pmin1` (`d1g` and `d2g`: 0.7).
+
+Series 3, 19:53 to 20:08 CET. Its first server (`d1`, round 0) was the first GPU work after a pause and ran slow
+(84.5 tok/s on code against 93); the medians come from the other two rounds.
+
+| Request | tokens | d1 tok/s | d2 tok/s | d1g tok/s | d2g tok/s | d2 vs d1 | d1g vs d1 | d2g vs d1 |
+|---|---|---|---|---|---|---|---|---|
+| code | 600 | 93.0 (84.5 / 93.4 / 93.0) | 97.7 (97.4 / 97.7 / 98.2) | 94.1 (93.5 / 94.1 / 94.3) | 98.7 (98.7 / 98.8 / 98.0) | +5.1 % | +1.2 % | +6.1 % |
+| prose | 600 | 82.4 (65.5 / 82.7 / 82.4) | 81.9 (80.9 / 81.9 / 82.0) | 83.0 (82.7 / 83.3 / 83.0) | 82.8 (82.3 / 82.8 / 82.9) | -0.6 % | +0.7 % | +0.5 % |
+| code, thinking | 600 | 90.3 (74.4 / 90.3 / 91.1) | 93.1 (91.3 / 93.1 / 93.1) | 89.8 (89.8 / 89.9 / 89.5) | 92.5 (92.5 / 92.5 / 93.7) | +3.1 % | -0.6 % | +2.4 % |
+| italian | 522 | 72.3 (59.3 / 72.3 / 72.6) | 70.0 (69.7 / 70.0 / 70.1) | 75.2 (75.1 / 75.2 / 75.4) | 74.1 (74.1 / 75.0 / 73.8) | -3.2 % | +4.0 % | +2.5 % |
+| agent turn, 2 files read, thinking | 28 | 80.6 (78.4 / 82.3 / 80.6) | 81.9 (80.2 / 81.9 / 82.4) | 85.3 (86.0 / 83.6 / 85.3) | 89.6 (89.6 / 87.1 / 89.6) | +1.6 % | +5.8 % | +11.2 % |
+| rewrite a file with type hints | 600 | 97.6 (96.9 / 97.6 / 97.8) | 104.6 (103.8 / 104.6 / 105.0) | 95.9 (95.8 / 95.9 / 96.2) | 105.3 (104.9 / 105.3 / 105.6) | +7.2 % | -1.7 % | +7.9 % |
+| json extraction | 167 | 94.9 (86.4 / 95.2 / 94.9) | 102.1 (102.1 / 103.4 / 101.8) | 96.1 (96.1 / 96.5 / 95.5) | 101.9 (101.9 / 100.8 / 102.1) | +7.6 % | +1.3 % | +7.4 % |
+| logic puzzle, thinking | 600 | 91.4 (80.5 / 91.4 / 91.7) | 95.8 (95.6 / 96.0 / 95.8) | 90.3 (90.3 / 90.4 / 90.2) | 95.0 (95.3 / 95.0 / 94.7) | +4.8 % | -1.2 % | +3.9 % |
+
+Geometric mean: d2 +3.13 %, d1g +1.16 %, d2g +5.19 %
+
+| Request | d1: passes / single (gated) / first kept % | d2: passes / single (gated) / first kept % | d1g: passes / single (gated) / first kept % | d2g: passes / single (gated) / first kept % |
+|---|---|---|---|---|
+| code | 313 / 0 (0) / 91.7 | 237 / 0 (0) / 88.2 | 284 / 39 (39) / 97.5 | 208 / 35 (35) / 96.2 |
+| prose | 356 / 0 (0) / 68.3 | 330 / 0 (0) / 67.9 | 242 / 155 (155) / 83.5 | 224 / 140 (140) / 82.6 |
+| code, thinking | 323 / 0 (0) / 85.8 | 267 / 0 (0) / 82.4 | 273 / 71 (71) / 93.8 | 218 / 67 (67) / 92.2 |
+| italian | 342 / 0 (0) / 52.9 | 330 / 0 (0) / 51.2 | 205 / 165 (165) / 74.6 | 194 / 162 (162) / 74.2 |
+| agent turn, 2 files read, thinking | 15 / 0 (0) / 93.3 | 12 / 0 (0) / 83.3 | 13 / 2 (2) / 100.0 | 9 / 3 (3) / 100.0 |
+| rewrite a file with type hints | 300 / 0 (0) / 99.7 | 204 / 0 (0) / 99.0 | 298 / 5 (5) / 99.3 | 200 / 4 (4) / 100.0 |
+| json extraction | 84 / 0 (0) / 98.8 | 58 / 0 (0) / 98.3 | 83 / 1 (1) / 100.0 | 57 / 1 (1) / 98.2 |
+| logic puzzle, thinking | 320 / 0 (0) / 87.2 | 250 / 0 (0) / 87.6 | 270 / 70 (70) / 96.3 | 209 / 59 (59) / 97.1 |
+
+Series 4, 20:11 to 20:25 CET, three thresholds at depth 2:
+
+| Request | tokens | d1 tok/s | d2g60 tok/s | d2g70 tok/s | d2g80 tok/s | d2g60 vs d1 | d2g70 vs d1 | d2g80 vs d1 |
+|---|---|---|---|---|---|---|---|---|
+| code | 600 | 93.1 (93.1 / 93.0 / 94.0) | 98.0 (97.3 / 98.5 / 98.0) | 98.2 (98.2 / 99.3 / 98.0) | 98.3 (98.4 / 98.3 / 98.0) | +5.3 % | +5.5 % | +5.6 % |
+| prose | 600 | 82.2 (82.2 / 82.6 / 82.1) | 82.3 (82.3 / 82.5 / 82.0) | 82.3 (82.2 / 82.3 / 82.8) | 82.6 (82.8 / 82.6 / 82.1) | +0.1 % | +0.1 % | +0.5 % |
+| code, thinking | 600 | 90.6 (90.6 / 91.3 / 90.3) | 93.0 (93.0 / 92.4 / 94.5) | 93.4 (92.8 / 93.7 / 93.4) | 92.4 (92.4 / 92.4 / 91.0) | +2.6 % | +3.1 % | +2.0 % |
+| italian | 522 | 72.5 (71.9 / 72.8 / 72.5) | 74.1 (73.9 / 74.2 / 74.1) | 74.2 (74.2 / 73.9 / 74.2) | 73.5 (73.4 / 73.6 / 73.5) | +2.2 % | +2.3 % | +1.4 % |
+| agent turn, 2 files read, thinking | 28 | 80.4 (80.4 / 81.3 / 80.3) | 84.0 (86.9 / 83.7 / 84.0) | 86.9 (86.5 / 86.9 / 87.9) | 86.4 (86.4 / 88.1 / 86.0) | +4.5 % | +8.1 % | +7.5 % |
+| rewrite a file with type hints | 600 | 97.7 (97.7 / 97.5 / 97.9) | 104.2 (104.9 / 104.2 / 103.8) | 105.3 (105.0 / 105.7 / 105.3) | 104.8 (104.4 / 105.2 / 104.8) | +6.7 % | +7.8 % | +7.3 % |
+| json extraction | 167 | 95.0 (94.7 / 95.0 / 95.0) | 101.9 (101.6 / 101.9 / 105.7) | 102.4 (101.9 / 103.3 / 102.4) | 101.3 (102.7 / 101.2 / 101.3) | +7.3 % | +7.8 % | +6.6 % |
+| logic puzzle, thinking | 600 | 91.7 (91.7 / 91.8 / 91.4) | 95.7 (95.7 / 95.9 / 95.2) | 95.4 (96.5 / 95.3 / 95.4) | 94.0 (93.6 / 95.8 / 94.0) | +4.4 % | +4.0 % | +2.5 % |
+
+Geometric mean: d2g60 +4.10 %, d2g70 +4.80 %, d2g80 +4.13 %
+
+| Request | d1: passes / single (gated) / first kept % | d2g60: passes / single (gated) / first kept % | d2g70: passes / single (gated) / first kept % | d2g80: passes / single (gated) / first kept % |
+|---|---|---|---|---|
+| code | 313 / 0 (0) / 91.7 | 217 / 24 (24) / 93.1 | 208 / 35 (35) / 96.2 | 205 / 40 (40) / 96.6 |
+| prose | 356 / 0 (0) / 68.3 | 251 / 108 (108) / 76.9 | 224 / 140 (140) / 82.6 | 194 / 183 (183) / 88.1 |
+| code, thinking | 323 / 0 (0) / 85.8 | 233 / 47 (47) / 89.3 | 218 / 67 (67) / 92.2 | 200 / 95 (95) / 95.5 |
+| italian | 342 / 0 (0) / 52.9 | 215 / 130 (130) / 72.6 | 194 / 162 (162) / 74.2 | 159 / 210 (210) / 81.8 |
+| agent turn, 2 files read, thinking | 15 / 0 (0) / 93.3 | 10 / 2 (2) / 100.0 | 9 / 3 (3) / 100.0 | 9 / 3 (3) / 100.0 |
+| rewrite a file with type hints | 300 / 0 (0) / 99.7 | 202 / 2 (2) / 99.5 | 200 / 4 (4) / 100.0 | 200 / 4 (4) / 100.0 |
+| json extraction | 84 / 0 (0) / 98.8 | 57 / 1 (1) / 98.2 | 57 / 1 (1) / 98.2 | 57 / 1 (1) / 98.2 |
+| logic puzzle, thinking | 320 / 0 (0) / 87.2 | 221 / 40 (40) / 94.6 | 209 / 59 (59) / 97.1 | 197 / 78 (78) / 98.0 |
+
+All answers are identical across configurations in both series.
+
+### Reading
+
+- Depth 2 with the gate at 0.7 is at or above depth 1 on each of the eight requests in both series: prose +0.5 % and
+  +0.1 % (level), Italian +2.5 % and +2.3 % (depth 2 alone: -3.2 %), code +6.1 % and +5.5 %, the file rewrite +7.9 %
+  and +7.8 %; geometric mean +5.19 % and +4.80 % (depth 2 alone +3.13 %, depth 1 with the gate +1.16 %).
+- 0.6, 0.7 and 0.8 are within a point of each other; 0.7 has the highest geometric mean (+4.80 % against +4.10 % and
+  +4.13 %) and is the value of the depth 1 runs.
+- Against depth 1 with the gate, depth 2 with the gate is behind on Italian (74.1 against 75.2 tok/s) and level on
+  prose, ahead on the other six.
+
+### Checks of that configuration
+
+M4 Max 48 GiB, macOS 27.3.1, 2026-12-23 20:09 to 20:35 CET.
+
+- `scripts/dev/qwen4_server_check.py MODEL --ple TABLE --mtp --mtp-depth 2 --mtp-pmin1 0.7`: YES (greedy stream and
+  non-stream equal to `generate --chat --metal`, reuse, rewind, tool round trip, SIGINT); with `--state`: YES (the
+  restored answers equal the cold ones). The script takes `--mtp-pmin1` since this change.
+- A 4224-token chat prompt (past the indexer's 2048 positions), 200 tokens: `generate --mtp --mtp-depth 2 --mtp-pmin1
+  0.7` writes the text of the plain Metal decode (72 passes, 38 of three tokens, 25 gated single steps).
+- Sampled answers: three requests (code, prose, Italian) at temperature 1.0 with `seed` 42, 300 tokens, on three
+  servers (no MTP, `--mtp`, `--mtp --mtp-depth 2 --mtp-pmin1 0.7`): the same message from all three.
+- `redlite serve --qwen4 ista-iq3s --native` started once with the new defaults and answered an Italian request
+  (25 passes, 26 gated single steps).
+
+### Default
+
+- `redlite-qwen4-server` and `redlite-qwen4 generate` keep their defaults: depth 1, `--mtp-pmin1` 0.
+- **The launcher** (`redlite serve --qwen4 NAME --native`, and so `redlite delegate --native`) now starts the server
+  with `--mtp --mtp-depth 2 --mtp-pmin1 0.7` where it passed `--mtp`. `--engine-args --mtp-depth 1 --mtp-pmin1 0`
+  gives the earlier behaviour back (the server keeps the last value of an option); `--no-mtp` is unchanged.
 
 ## Checks
 
@@ -119,5 +215,6 @@ Same machine, 2026-12-23 18:23 to 18:29 CET, on the code of this change.
 
 One machine (Apple M4 Max 48 GiB, macOS 27.3.1), one model file (ISTA-DASLab IQ3_S, n-gram table from UD-Q4_K_XL), full
 expert residency (cache 18432 MiB), greedy only, the eight requests of `scripts/dev/qwen4_mtp_depth_bench.py` at 600
-tokens at most, depth 1 for the speed numbers. Sampled answers, depth 2 speed with the gate, contexts past 2048 and
-other builds were not measured. Nothing is claimed for a 24 GiB Mac or another chip.
+tokens at most. Not measured: the speed of sampled answers (their text was checked with a fixed seed), the speed
+past 2048 positions with the gate (one text comparison there), other builds, the agent suites with the new launcher
+default. Nothing is claimed for a 24 GiB Mac or another chip.

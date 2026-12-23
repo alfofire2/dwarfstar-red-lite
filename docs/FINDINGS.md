@@ -468,11 +468,15 @@ code (0.362 against 0.415 J) and barely moved on prose (0.437 against 0.430 J).
 - One sweep, one run per setting, on UD-Q4_K_XL only.
 - Red Lite's own Metal runtime does not get the same gain from depth 2 (ISTA IQ3_S, medians of three runs, depth 1
   against depth 2): code 84.35 against 86.70 tok/s, prose 76.44 against 74.71, a 22K-token prompt 77.38 against 79.03.
-  Its third row costs almost a third of a pass, so depth 2 is opt-in there (`--mtp-depth 2`;
+  Its third row costs almost a third of a pass, so depth 2 was opt-in there in release 0.10 (`--mtp-depth 2`;
   `benchmarks/m4max-dev86-qwen4-mtp-depth2.json`).
   Measured again after the dev87 decode work (unreleased), on eight kinds of request through the native server with
   the same answers at both depths: +2.6 % as the geometric mean, from -2.6 % on Italian prose to +7.5 % rewriting a
-  file. It stays opt-in (`benchmarks/m4max-dev87-qwen4-decode.json`).
+  file (`benchmarks/m4max-dev87-qwen4-decode.json`). A gate on the first draft (`--mtp-pmin1 0.7`: a draft
+  the block gives less than 0.7 is not verified, and its pass drafts no second token) removes the losses: two drafts
+  with it are at or above one draft on each of the eight requests in two series (geometric mean +5.2 % and +4.8 %,
+  Italian +2.5 % and +2.3 %, English prose level), and `redlite serve --qwen4 --native` now starts the server that
+  way (unreleased; `benchmarks/m4max-dev87-qwen4-gate.json`, [the gate](REDLITE_DEV87_GATE.md)).
 
 **The agent suite written for the 2-bit model no longer separates anything.** At every reasoning effort UD-Q4_K_XL
 passed the six hard tasks (`low` in 167 s, `xhigh` in 522 s), and at `low` three of the four other builds that ran

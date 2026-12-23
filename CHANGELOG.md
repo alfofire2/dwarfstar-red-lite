@@ -17,12 +17,25 @@ Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
   (decode 2 to 4 % lower). The default stays float32, byte-identical to before, and the default context stays 131072.
   State files carry the precision and one precision refuses the other's. `--kv` with `--qwen4` and without `--native`
   is now refused (it was ignored). `metal-parity` prints the worst and mean KL of the logits.
+- **`redlite serve --qwen4 NAME --native` drafts two tokens behind a first-draft gate** (dev87,
+  `docs/REDLITE_DEV87_GATE.md`). The launcher starts the native server with `--mtp --mtp-depth 2 --mtp-pmin1 0.7`
+  where it passed `--mtp` (so does `redlite delegate --native`); `redlite-qwen4-server` and `redlite-qwen4 generate`
+  keep their own defaults (one draft, no gate). The same ids. Two drafts alone lost to one on Italian prose; the
+  gate also skips the second draft of a pass it gates, and with it two drafts are at or above one on each of eight
+  kinds of request in two series on the M4 Max (ISTA IQ3_S, medians of three, 2026-12-23): code 93.0 to 98.7 tok/s
+  (+6.1 %, +5.5 % in the second series), a file rewrite 97.6 to 105.3 (+7.9 %, +7.8 %), Italian 72.3 to 74.1 (+2.5 %,
+  +2.3 %; two drafts without the gate -3.2 %), English prose +0.5 % and +0.1 %; geometric mean +5.2 % and +4.8 %.
+  Thresholds 0.6 and 0.8 gave +4.1 %. Checked in that configuration: the server check and its `--state` variant,
+  a 4224-token prompt (the text of the plain decode), three sampled requests with a fixed seed (the same messages as
+  without MTP). `--engine-args --mtp-depth 1 --mtp-pmin1 0` gives the earlier behaviour back.
+  `scripts/dev/qwen4_server_check.py` takes `--mtp-pmin1`. Not measured: the agent suites with this default, speed
+  past 2048 positions, other builds.
 - **`--mtp-pmin1 P`: a first MTP draft the block is unsure of is not verified (opt-in)** (dev87,
   `docs/REDLITE_DEV87_GATE.md`). On `redlite-qwen4 generate` and `redlite-qwen4-server`: when the block's probability
   of its draft is under `P` the pass is one plain step. The same ids. On the M4 Max (ISTA IQ3_S, eight kinds of
   request, medians of three): at 0.7 Italian prose 72.6 to 75.6 tok/s (+4.1 %; +5.2 % at 0.6), which puts one draft
-  above no draft there (74.0), code -0.1 %, prose +0.2 %, the others -0.8 to +1.3 %, geometric mean +0.5 %. The default
-  stays 0 (off): one request of eight gains and the rest move by the run-to-run spread. `RL_QWEN4_MTP_TRACE=FILE` now
+  above no draft there (74.0), code -0.1 %, prose +0.2 %, the others -0.8 to +1.3 %, geometric mean +0.5 %. The tools'
+  default stays 0 (off): at depth 1 one request of eight gains and the rest move by the run-to-run spread. `RL_QWEN4_MTP_TRACE=FILE` now
   also works at depth 1 and in the server (one line per pass: p1 p2 rows kept ms), and the statistics lines count the
   gated single steps.
 - **Tried, nothing kept: cheaper extra rows in the MTP verify pass** (dev87, `docs/REDLITE_DEV87_VERIFY.md`). On the M4

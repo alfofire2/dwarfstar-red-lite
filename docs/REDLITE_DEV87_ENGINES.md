@@ -78,6 +78,11 @@ What a pass costs, from the same logs:
   against 74.0): the draft is kept in 53 % of the passes, and a pass costs 1.56 steps.
 - **llama.cpp's text depends on the draft count** (the prose answer ends after 482 tokens with one draft and runs to
   the 600 limit with two). The native server writes the same ids with none, one or two drafts.
+- **Later the same evening** (not alternated with llama.cpp, so no new row above): a gate on the native first draft
+  (`--mtp-pmin1 0.7`) with two drafts gave 98.7 tok/s on code, 82.8 on prose, 74.1 on Italian and 105.3 on the file
+  rewrite, at or above the native one-draft column on every request, and the launcher now starts the native server
+  that way ([the gate](REDLITE_DEV87_GATE.md)). A profile of the verify pass alone put the native three-token pass at
+  27.4 ms and its third token at 6.9 ms ([the verify pass](REDLITE_DEV87_VERIFY.md)).
 
 ## Decision
 
