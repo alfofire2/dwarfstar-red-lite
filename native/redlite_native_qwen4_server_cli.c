@@ -388,6 +388,8 @@ static void usage(FILE *out) {
         "  --context N         positions of state (default 32768); a request's prompt must fit, its answer stops at the end\n"
         "  --cache-mib N       routed-expert cache in MiB (default 18432: every expert of ISTA IQ3_S and the MTP block's)\n"
         "  --batch N           prompt tokens per prefill chunk (default 2048, at most 32768 / top-k)\n"
+        "  --kv f32|f16        K and V of the state in float32 (default) or half: 29 instead of 51 KiB per position, outputs can\n"
+        "                      differ slightly (RL_QWEN4_KV_F16=1)\n"
         "  --mtp               speculative decoding with the file's MTP block (needs every expert resident; exact)\n"
         "  --mtp-depth N       drafts per pass, 1 or 2 (default 1; 2: the second only while the block is sure of both)\n"
         "  --mtp-pmin P        depth 2: the block's least probability of each draft for a second one (default 0.9; 0 = always)\n"
@@ -461,6 +463,7 @@ int main(int argc, char **argv) {
         else if (strcmp(o, "--host") == 0) scfg.host = v;
         else if (strcmp(o, "--port") == 0) { good = parse_u32(v, &u) && u <= 65535u; scfg.port = (uint16_t)u; }
         else if (strcmp(o, "--api-key-file") == 0) key_file = v;
+        else if (strcmp(o, "--kv") == 0) { good = strcmp(v, "f16") == 0 || strcmp(v, "f32") == 0; if (good) setenv("RL_QWEN4_KV_F16", strcmp(v, "f16") == 0 ? "1" : "0", 1); }
         else if (strcmp(o, "--state-dir") == 0) state_dir = v;
         else if (strcmp(o, "--state-max-mib") == 0) good = parse_u32(v, &state_max_mib);
         else if (strcmp(o, "--context") == 0) good = parse_u32(v, &context) && context >= 64u;
@@ -537,7 +540,9 @@ int main(int argc, char **argv) {
         const uint64_t v[] = {g.file_size, stat(ple ? ple : model, &sb2) == 0 ? (uint64_t)sb2.st_size : 0u, c.info->n_layer, c.info->hidden,
                               c.info->vocab, c.info->n_expert, c.info->head_dim, c.info->n_head_kv, c.info->idx_dim, c.info->kpool};
         for (size_t i = 0; i < sizeof(v) / sizeof(v[0]); ++i) for (int b = 0; b < 8; ++b) { t ^= (v[i] >> (8 * b)) & 0xffu; t *= 1099511628211ull; }
-        c.model_tag = t;
+        rl_qwen4_metal_stats kvs;
+        rl_qwen4_metal_get_stats(c.m, &kvs);
+        c.model_tag = kvs.kv_f16 ? (t ^ 0x6631365f6b76ull) * 1099511628211ull : t;   /* half K/V: other files; float32 keeps its names */
         if (stat(state_dir, &sb) != 0 || !S_ISDIR(sb.st_mode)) { fprintf(stderr, "--state-dir %s is not a directory\n", state_dir); goto done; }
         if (!rl_statecache_dir_ok(state_dir)) {
             fprintf(stderr, "--state-dir %s must be a directory of yours that group and others cannot write (chmod go-w): its files hold prompts and are loaded as state\n", state_dir);
@@ -567,9 +572,9 @@ int main(int argc, char **argv) {
     {
         rl_qwen4_metal_stats st;
         rl_qwen4_metal_get_stats(c.m, &st);
-        fprintf(stderr, "[redlite-qwen4-server] ready in %.1f s (Metal, expert cache %u MiB: %u of %u slots resident, context %u, prefill chunks of %u%s%s)\n",
+        fprintf(stderr, "[redlite-qwen4-server] ready in %.1f s (Metal, expert cache %u MiB: %u of %u slots resident, context %u, prefill chunks of %u%s%s%s)\n",
                 (now_ms() - t_open) / 1000.0, cache_mib, st.resident_slots, st.slot_capacity, context, batch,
-                !mtp ? "" : depth == 2u ? ", MTP speculation at depth 2" : ", MTP speculation", reuse ? "" : ", no state reuse");
+                !mtp ? "" : depth == 2u ? ", MTP speculation at depth 2" : ", MTP speculation", reuse ? "" : ", no state reuse", st.kv_f16 ? ", K/V in half" : "");
     }
     {
         rl_server_backend backend = {&c, "qwen4-35b-a3b", q4_generate, RL_TOOLS_QWEN4};
