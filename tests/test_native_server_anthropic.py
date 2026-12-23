@@ -201,6 +201,24 @@ class AnthropicMessagesTests(unittest.TestCase):
         self.assertEqual([b["type"] for b in out["content"]], ["text"])
         self.assertTrue(bytes.fromhex(out["content"][0]["text"]).decode().endswith("<think></think>"))
 
+    def test_pings_while_the_prompt_is_read(self):
+        """dev87: pi drops a request that stays silent for 300 s (docs/REDLITE_DEV87_CONTEXT.md)."""
+        for on in (True, False):
+            srv = FakeServer(self.srv.proc.args[0], "--prefill-ms", "500", *(["--ping-ms", "100"] if on else []))
+            try:
+                for path in ("/v1/messages", "/v1/chat/completions"):
+                    body = {"model": "m", "max_tokens": 50, "stream": True, "messages": [{"role": "user", "content": "hi"}]}
+                    text = srv.request("POST", path, body)[1].decode()
+                    ping = 'event: ping\ndata: {"type":"ping"}\n\n' if "messages" in path else ": ping\n\n"
+                    self.assertEqual(text.count(ping) >= 2, on, text)
+                    self.assertNotIn(ping, text[text.index("Ech"):])          # none once text flows
+                    self.assertEqual(text.count("message_start") if "messages" in path else text.count('"role":"assistant"'), 2 if "messages" in path else 1)
+                    body["stream"] = False
+                    self.assertIn("Echo: hi", srv.request("POST", path, body)[1].decode())   # a plain answer has no ping
+                    self.assertNotIn("ping", srv.request("POST", path, body)[1].decode())
+            finally:
+                srv.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -22,6 +22,7 @@ typedef struct {
                                    * Needs hidden, ffn, d_state * n_v and head_dim * n_head in multiples of 256. */
     int mtp;                      /* nonzero: the declared MTP block (blk.n_layer) carries its tensors: an attention layer
                                    * with its own experts, nextn.eh_proj / enorm / hnorm and the hc_head mixer */
+    uint32_t context_length;      /* qwen4exp.context_length, not written when 0 */
 } rl_qwen4_fixture;
 
 /* Writes the file; cut != 0 truncates it to that many bytes (for rejection tests). Returns 0 on failure. */

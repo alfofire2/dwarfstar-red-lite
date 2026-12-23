@@ -35,6 +35,7 @@ static void on_signal(int sig) { (void)sig; g_stop = 1; }
 
 typedef struct {
     unsigned token_delay_ms;
+    unsigned prefill_ms;   /* dev87: silence before the answer, with an empty emit every 20 ms */
     char *state;        /* bytes "ingested" by the previous request (NULL: reset) */
     size_t state_len;
     pthread_mutex_t mu; /* dev56: --workers N runs generations at the same time */
@@ -102,6 +103,7 @@ static int fake_generate(void *ctx, const rl_chat_request *req, rl_server_emit_f
     } else {
         snprintf(buf, sizeof(buf), "Echo: %s", last);
     }
+    for (unsigned t = 0; t < f->prefill_ms; t += 20u) { sleep_ms(20u); if (!emit(sink, "", 0)) break; }
     const int fail_late = strcmp(last, "__fail_late__") == 0;
     const size_t n = strlen(reply);
     result->completion_tokens = 0;
@@ -142,7 +144,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (strcmp(argv[i], "--help") == 0) {
-            printf("Usage: redlite-server-fake [--host H] [--port P] [--token-delay-ms N] [--queue N] [--workers N] [--tool-format json|xml|qwen4] [--qwen4-preset] [--api-key-file FILE] [--selftest]\n");
+            printf("Usage: redlite-server-fake [--host H] [--port P] [--token-delay-ms N] [--prefill-ms N] [--ping-ms N] [--queue N] [--workers N] [--tool-format json|xml|qwen4] [--qwen4-preset] [--api-key-file FILE] [--selftest]\n");
             return 0;
         }
         if (strcmp(argv[i], "--qwen4-preset") == 0) {   /* the Qwen4 server's non-thinking sampling, to test the core's hook */
@@ -153,6 +155,8 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--host") == 0) cfg.host = argv[++i];
         else if (strcmp(argv[i], "--port") == 0) cfg.port = (uint16_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--token-delay-ms") == 0) ctx.token_delay_ms = (unsigned)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--prefill-ms") == 0) ctx.prefill_ms = (unsigned)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--ping-ms") == 0) cfg.ping_ms = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--queue") == 0) cfg.queue_max = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--workers") == 0) cfg.workers = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--api-key-file") == 0) {

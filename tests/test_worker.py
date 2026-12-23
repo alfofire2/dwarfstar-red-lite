@@ -348,10 +348,11 @@ FAKE_KEY = "fake-key-for-tests-0123456789"
 
 
 class DelegateNativeAndKeyTests(unittest.TestCase):
-    def run_cli(self, argv, env=None):
+    def run_cli(self, argv, env=None, ram_gib=48):
         from redlite import cli
         seen = {}
         with mock.patch.dict(os.environ, env or {}), \
+                mock.patch.object(cli, "detect", return_value=mock.Mock(ram_bytes=ram_gib * 1024 ** 3)), \
                 mock.patch.object(worker, "delegate", side_effect=lambda task, cwd, **kw: seen.update(kw) or
                                   {"ok": True, "error": "x"}), \
                 mock.patch("sys.stdout", new_callable=io.StringIO), \
@@ -365,10 +366,12 @@ class DelegateNativeAndKeyTests(unittest.TestCase):
     def test_context_native_state_dir_and_errors(self):
         seen, _ = self.run_cli([])
         self.assertEqual((seen["context"], seen["native"], seen["api_key_file"]), (131072, False, None))
-        seen, _ = self.run_cli(["--native"])
+        seen, _ = self.run_cli(["--native"])   # dev87: the native server's default, 131072 from 40 GiB of RAM
+        self.assertEqual((seen["context"], seen["native"]), (131072, True))
+        seen, _ = self.run_cli(["--native"], ram_gib=24)
         self.assertEqual((seen["context"], seen["native"]), (65536, True))
         seen, _ = self.run_cli([], {"REDLITE_DELEGATE_NATIVE": "1"})
-        self.assertEqual((seen["context"], seen["native"]), (65536, True))
+        self.assertEqual((seen["context"], seen["native"]), (131072, True))
         self.assertEqual(self.run_cli(["--native", "--context", "32768"])[0]["context"], 32768)
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(self.run_cli(["--native", "--state-dir", d])[0]["state_dir"], str(Path(d).resolve()))

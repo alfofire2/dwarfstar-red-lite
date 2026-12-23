@@ -17,15 +17,14 @@ and reviews, the local model writes. Released in 0.10.0; measured on an Apple M4
 3. **Check:** `redlite doctor` shows `pi : OK` and `READY` for `qwen4_llama_server` (llama.cpp) or
    `native_redlite_qwen4_server` (`--native`).
 4. **Serve** in a terminal of its own: `redlite serve --qwen4 --port 8080` (llama.cpp, UD-Q4_K_XL, a 262,144 context),
-   or `redlite serve --qwen4 ista-iq3s --native --port 8080` (Red Lite's runtime, a 65,536 context). It is ready when
+   or `redlite serve --qwen4 ista-iq3s --native --port 8080` (Red Lite's runtime, a 131,072 context on a Mac of 40 GiB or more, 65,536 below). It is ready when
    `curl -s localhost:8080/health` answers; in the evaluations that took 3 to 17 s with the files in the file cache
    (section 1). Ctrl-C stops it.
-5. **Delegate a task:** `redlite delegate --cwd PROJECT "the task, and the command that verifies it"` (add
-   `--context 65536` with the native server). With no server on the port it starts one itself (llama.cpp, or
+5. **Delegate a task:** `redlite delegate --cwd PROJECT "the task, and the command that verifies it"`. With no server on the port it starts one itself (llama.cpp, or
    with `--native` Red Lite's; see below). It prints `DELEGATE DONE` and a short report (section 1); read the diff before trusting it.
 6. **Claude Code:** `redlite setup-claude-code` installs the skill; then ask Claude Code to use the local worker, or
    type `/redlite-worker` (section 2).
-7. **pi by hand:** `redlite setup-pi --qwen4 --port 8080` (`--context 65536` for the native server), then
+7. **pi by hand:** `redlite setup-pi --qwen4 --port 8080` (`--context 131072` for the native server), then
    `pi --provider redlite-qwen4 --model qwen4-35b-a3b`.
 
 A real run on 2026-12-21 (M4 Max 48 GiB): `redlite delegate --cwd DIR --build ista-iq3s --idle-unload 300 "TASK"`
@@ -100,7 +99,7 @@ running. pi runs with a provider written to a temporary directory, without exten
 | `--session NAME` | none | keeps the conversation; the same name later continues it |
 | `--review N` | 0 | up to N rounds of self-review in a second conversation |
 | `--port P` | 8080, or `REDLITE_PORT` | the server's port |
-| `--context N` | 131072, 65536 with `--native` | the context of a server this command starts, and the window pi is told: with a running server that has less, pass its value |
+| `--context N` | 131072 (`--native` on a Mac under 40 GiB of RAM: 65536) | the context of a server this command starts, and the window pi is told: with a running server that has less, pass its value |
 | `--native` | `REDLITE_DELEGATE_NATIVE=1` | a server this command starts is Red Lite's (`serve --qwen4 --native`) |
 | `--state-dir DIR` | none | with `--native`: that server keeps state checkpoints in DIR |
 | `--api-key-file FILE` | none | the server's key file, for a running or a started server (section 2) |
@@ -147,10 +146,11 @@ was left to say why.
 ### dev87 (2026-12-23): the native server and an API key
 
 `redlite delegate --native` (or `REDLITE_DELEGATE_NATIVE=1`) makes a server this command starts
-`redlite serve --qwen4 [BUILD] --native`, with a 65,536 context unless `--context` says otherwise. `--state-dir DIR`
+`redlite serve --qwen4 [BUILD] --native`, with that server's default context (131,072 on a Mac of 40 GiB or more, 65,536
+below) unless `--context` says otherwise. `--state-dir DIR`
 is passed on to it and is an error without `--native`; `--idle-unload` (or `REDLITE_DELEGATE_IDLE_UNLOAD`) is an
-error with it. A server already running on the port is used as it is; pass `--native` or `--context 65536` for a
-native one, so that pi is told the right window.
+error with it. A server already running on the port is used as it is; pass `--context N` when it
+runs with less than 131072, so that pi is told the right window.
 
 `--api-key-file FILE` checks that the file exists, as `serve` does, gives pi the command `!head -n 1 FILE` (as
 `setup-pi` does, so the temporary `models.json` never holds the key) and starts a server with the same option.
@@ -184,7 +184,7 @@ with 24 % fewer tokens.
 
 **pi.** `redlite setup-pi --qwen4 [--port P] [--context N] [--host H] [--api-key-file FILE]` adds the provider
 `redlite-qwen4` to pi's `models.json` (other providers are kept; a new file is created with mode 0600). The context
-defaults to 262144, llama.cpp's; pass `--context 65536` for the native server. Then
+defaults to 262144, llama.cpp's; pass `--context 131072` for the native server. Then
 `pi --provider redlite-qwen4 --model qwen4-35b-a3b`. The provider maps pi's thinking levels to the four efforts the
 template knows and sends Qwen's sampling: temperature 1.0, top-p 0.95, top-k 20 with thinking; temperature 0.7,
 top-p 0.8, presence penalty 1.5 with thinking off.
@@ -691,9 +691,9 @@ runs ran at different power levels, and a chart of their energy would compare th
 `make native`) behind the same OpenAI API, without llama.cpp ([REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md),
 section 8). The callers above need almost no change: the endpoint, the model id `qwen4-35b-a3b`, `GET /health`, the
 four efforts (and `none`), `reasoning_content` and the OpenAI `tool_calls` are the same. `redlite delegate` finds the
-running server on its port but never starts this one itself; pass it `--context 65536`, the native server's window
-(and `redlite setup-pi --qwen4 --context 65536` for pi by hand). On a 48 GiB Mac it starts with a 65536 context,
-18432 MiB of expert cache and the MTP draft; `--context`, `--cache-mib`, `--batch` and `--no-mtp` change them. `--idle-unload` is refused (the native server
+running server on its port but never starts this one itself; its default window is the native server's (for pi by hand,
+`redlite setup-pi --qwen4 --context 131072`). On a 48 GiB Mac it starts with a 131072 context (since dev87,
+[REDLITE_DEV87_CONTEXT.md](REDLITE_DEV87_CONTEXT.md); 65536 before, and below 40 GiB of RAM), 18432 MiB of expert cache and the MTP draft; `--context`, `--cache-mib`, `--batch` and `--no-mtp` change them. `--idle-unload` is refused (the native server
 keeps the model loaded). `--engine-args` passes the rest to `redlite-qwen4-server`, which takes only its own options
 (`redlite-qwen4-server --help`): the request defaults `--max-tokens`, `--temperature`, `--top-k`, `--top-p`,
 `--min-p`, `--presence-penalty` and `--frequency-penalty`, and `--queue`, `--no-reuse`, `--threads`, `--api-key-file`.
@@ -704,7 +704,7 @@ as in section 2: `--api-key-file FILE` (or the same through `--engine-args`) mak
 ```bash
 make native                                            # builds .deps/redmetal/redlite-qwen4-server
 redlite serve --qwen4 ista-iq3s --native --port 8080   # ISTA-DASLab IQ3_S with a borrowed n-gram table
-redlite delegate --cwd PROJECT --context 65536 "the task"   # the window of the native server
+redlite delegate --cwd PROJECT "the task"
 ```
 
 Smoke on the M4 Max 48 GiB (2026-12-20, battery 80 %, 100 W; ISTA IQ3_S, the launcher's settings; `agent_eval.py
@@ -733,7 +733,7 @@ llama.cpp the same task wandered off in 2 of 8 runs (section 5). llama.cpp ran t
 
 So the native server is now a reasonable sub-agent backend on this Mac: the same suite in about the same time as
 llama.cpp, at 71 tok/s of decode against llama.cpp's 100, from one run each. llama.cpp stays the default (faster
-decode and prompt, a 262K context where the native server stops at 65536, more runs behind it); the native server is
+decode and prompt, a 262K context where the native server started at 65536, more runs behind it); the native server is
 the choice when the run should not depend on a third-party engine.
 
 ## Scope boundary

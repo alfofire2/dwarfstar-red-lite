@@ -205,7 +205,7 @@ redlite serve --qwen4 --port 8080          # thinking on, MTP, 262144 context on
 #   redlite download qwen4-ista-iq3s && redlite download qwen4-table     # 16.6 GB + 11.5 GB
 #   redlite serve --qwen4 ista-iq3s --native --port 8080
 npm install -g @earendil-works/pi-coding-agent   # once: pi, the coding agent (also what redlite delegate drives)
-redlite setup-pi --qwen4 --port 8080 && pi --provider redlite-qwen4 --model qwen4-35b-a3b   # --context 65536 for --native
+redlite setup-pi --qwen4 --port 8080 && pi --provider redlite-qwen4 --model qwen4-35b-a3b   # --context 131072 for --native
 # the local model as a sub-agent that writes code (docs/REDLITE_DEV86_SUBAGENT.md):
 redlite delegate --cwd PROJECT --session NAME "the task, with how to verify it"
 redlite setup-claude-code                  # Claude Code plans and reviews, Qwen4 writes through redlite delegate
@@ -226,8 +226,8 @@ model's own summary, the files it changed and the run's numbers.
 - **Stop a server** with Ctrl-C in its terminal. One in the background, as `delegate` starts it:
   `kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)`.
 - **From an installed copy** the server `delegate` would start needs Qwen4's llama.cpp and exits at once without it
-  (`DELEGATE FAILED` and the log path). Start `redlite serve --qwen4 ista-iq3s --native` yourself first, and pass
-  `--context 65536` to `delegate` so pi knows the native server's window.
+  (`DELEGATE FAILED` and the log path). Start `redlite serve --qwen4 ista-iq3s --native` yourself first
+  (its default context, 131072 on a Mac of 40 GiB or more, is the window `delegate` tells pi).
 - **No API key.** `delegate` sends none, so it cannot use a server started with `--api-key-file`: keep the key for a
   server other machines reach (`docs/REDLITE_DEV86_SUBAGENT.md`, section 2).
 - **Exit codes:** 0 done, 124 time limit, 125 loop guard, 126 a hung tool call, 1 nothing could start (pi missing,
