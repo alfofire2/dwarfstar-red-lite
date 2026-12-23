@@ -6,6 +6,16 @@ Checked with model-free tests (`make test`, the server core's selftest, the fake
 of the reference ids, and on the Apple M4 Max 48 GiB with ISTA IQ3_S: `qwen4_server_check.py --mtp` YES, and one
 Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
 
+- **Qwen4 decode +3.5 % plain, +6.6 to +8.4 % with MTP, the same ids** (dev87, `docs/REDLITE_DEV87_DECODE.md`). Three
+  changes, each behind a switch. The MTP block step that only rewrites the K/V of a kept draft stops after K, V and
+  the indexer key and is not waited for (`RL_QWEN4_MTP_KV=0`; bit-identical). The servers and the shared sampler's
+  greedy path take the argmax with the vectorized scan the CLI had (`redlite_native_scan.h`, `RL_QWEN4_HOST_SCAN=0`;
+  the same index, 0.5 to 0.03 ms per row; +4 to +6 % in the native server). Qwen4's fused expert kernels are compiled
+  per weight type of a layer, with type, columns and lanes as function constants (`RL_QWEN4_EX_SPEC=0`; not
+  bit-identical to the general kernels, 1.07e-05 of the largest logit on the synthetic model, parity against the CPU
+  reference unchanged in kind; Qwen3-Next and the prefill keep the general pipelines). M4 Max, macOS 27.3.1, ISTA
+  IQ3_S, CLI against the build of main: code 72.0 to 74.5 tok/s plain, 85.4 to 92.6 at depth 1, prose 78.2 to 83.3.
+  Depth 2 over depth 1 on the eight requests is now +2.6 % (Italian -2.6 %, was -4.1 %): depth 1 stays the default.
 - **Qwen4 long prompts +3.2 %: block scores on simdgroup matrices** (dev87, `docs/REDLITE_DEV87_PROMPT.md`). Past the
   indexer's top-k a prefill chunk scores every finished block for every token; the new Metal kernel `q4_idx_score_mm`
   does it as a product of float32 8x8 matrices, 32 query rows by 32 blocks per SIMD group (`RL_QWEN4_IDX_MM=0` restores

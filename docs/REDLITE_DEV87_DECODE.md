@@ -122,6 +122,11 @@ On the code of the last kept change (eaafc4d), M4 Max 48 GiB:
   MTP verify against single steps: depth 1 59 rows and 39 states, depth 2 59 rows and 29 states, 0 not bit-identical.
 - `scripts/dev/qwen4_server_check.py` with `--mtp`, with `--mtp --mtp-depth 2` and with `--state --mtp`: YES.
 - `scripts/dev/local_ci.sh`: PASS (ruff, compileall, `make native`, `make sanitize`, `make test`).
+- After the merge with the block score kernel (08947e5), same machine: `scripts/dev/qwen4_metal_check.sh --long` every line
+  OK (600 and 2545 ids, the 2545 also in chunks of 1000 and 2048: 0 argmax, expert set and block set mismatches, worst logit
+  1.42e-04 absolute; depth-2 MTP verify over the 2545 ids, 2544 rows and 1272 states, 0 not bit-identical), the three server
+  checks YES again, `local_ci.sh` PASS, and Qwen3-Next's `scripts/regress_m4.sh MODEL --quick` on the IQ2_XXS file: pass=58
+  fail=0 skip=0.
 - New model-free checks: 40 K/V-only steps leave the block's saved state byte for byte equal to that of whole steps, and the
   next draft bit-identical, with a large and a tiny expert cache; the compiled kernels against the general ones over every type
   pair; the vectorized argmax against the plain loop on 3000 rows with ties, NaN and `-inf`. `redlite-qwen4-metal-test`
@@ -130,9 +135,9 @@ On the code of the last kept change (eaafc4d), M4 Max 48 GiB:
 ## Scope boundary
 
 - Measured on one machine (Apple M4 Max 48 GiB, macOS 27.3.1, 100 W) and one file (ISTA-DASLab IQ3_S), full residency.
-  Qwen3-Next: the comparison above only, not `scripts/regress_m4.sh`. Nothing was measured on 24 GiB, on other chips, on UD-Q4_K_XL, Swift or IQ3_XXS builds, or with experts streamed from
+  Qwen3-Next: the comparison above and the quick regression suite, not the full `scripts/regress_m4.sh`. Nothing was measured on 24 GiB, on other chips, on UD-Q4_K_XL, Swift or IQ3_XXS builds, or with experts streamed from
   disk (the K/V-only step runs there in the synthetic test only; the compiled kernels serve GPU-routed decode only).
-- `qwen4_metal_check.sh --long`, sampled (non-greedy) speed and decode speed past the indexer's top-k (position 2048) were
-  not run for this change.
+- Sampled (non-greedy) speed and decode speed past the indexer's top-k (position 2048) were not measured for this change
+  (parity past 2048 is in the `--long` check above).
 - The prefill path is unchanged; `mtp_fill` over a chunk could skip what follows its K/V too, not done.
 
