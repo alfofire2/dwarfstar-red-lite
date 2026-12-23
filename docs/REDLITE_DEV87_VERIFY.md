@@ -3,44 +3,59 @@
 Goal: a cheaper second and third row of the verify pass, every row bit-identical to a single decode step. Targets: a
 three-token pass at or under 24.5 ms and a two-token pass under 19 ms in the native server.
 
-Result: nothing was kept. No source file changed and no switch was added. Neither target was reached.
+Result: nothing was kept. No source file changed and no switch was added. Neither target was reached: the passes take
+20.5 and 27.4 ms.
 
 Everything below: Apple M4 Max 48 GiB, macOS 27.3.1, 100 W charger, ISTA-DASLab IQ3_S, expert cache 18432 MiB, greedy,
 2026-12-23, build of commit 1cd589c. No run below overlaps the idle sleep of 15:47 to 16:14 that day.
 
 ## Profile
 
-`redlite-qwen4 generate --chat --metal`, code prompt, 300 tokens, one run each (14:04 to 14:06); depth 2 with
-`--mtp-pmin 0`, so all 118 passes had three rows. The MTP block's own steps are not part of these numbers.
+`redlite-qwen4 generate --chat --metal --batch 512`, code prompt, 300 tokens, one run each (17:36); depth 2 with
+`--mtp-pmin 0`, so all 118 passes had three rows. The prompt goes through the prefill, so the profile averages decode
+passes only. The MTP block's own steps are not part of the trunk numbers.
 
 | `RL_QWEN4_PROFILE=1`, per trunk pass | plain step | two rows | three rows |
 |---|---|---|---|
-| wall | 14.26 ms | 17.69 ms | 22.34 ms |
-| GPU busy | 12.65 ms | 16.17 ms | 20.42 ms |
+| wall | 13.39 ms | 19.14 ms | 24.60 ms |
+| GPU busy | 12.84 ms | 18.54 ms | 23.91 ms |
+| decode time over passes (trunk, block steps, host) | 13.4 ms | 20.5 ms | 27.4 ms |
 
-Host time outside the wait is 0.25 to 0.82 ms per pass (the n-gram rows are 0.02 / 0.20 / 0.47 ms of it, the logits copy
-0.03 to 0.05 ms). One command buffer and one wait per pass.
+Host time outside the wait is 0.24 to 0.42 ms per pass. One command buffer and one wait per pass.
 
-The MTP block is 0.69 to 0.72 ms per step: 2.2 steps per two-token pass (353 steps, 161 passes) and 4.0 per three-token
-pass (471 steps, 118 passes). So the third token costs about 4.7 ms of trunk and 1.3 ms of block steps.
+The MTP block is 0.70 to 0.73 ms per step: 1.9 steps per two-token pass and 3.5 per three-token pass during decode (353 and
+471 steps in all, 54 of them over the prompt), 1.3 and 2.6 ms per pass. So the second row costs 5.75 ms of trunk and the
+third 5.46 ms: an extra row is 41 to 43 % of a plain step, and the third is not dearer than the second. With the block
+steps a second token costs 7.1 ms and a third 6.9 ms. llama.cpp on the same day: 13.1, 19.8 to 20.2 and 24.3 to 24.7 ms
+per pass ([engines](REDLITE_DEV87_ENGINES.md)), so its second token costs about 6.9 ms and its third about 4.5 ms.
 
-`RL_QWEN4_PROFILE=2` (a command buffer per stage, so the sums are inflated; the plain step is left out because its 792
-buffers of 0.054 ms each make it not comparable):
+`RL_QWEN4_PROFILE=2` (a command buffer per stage, so the sums are a little above profile 1):
 
 | stage, ms per pass | two rows | three rows | third row |
 |---|---|---|---|
-| routed experts | 4.81 | 6.06 | +1.25 |
-| Gated DeltaNet | 4.73 | 5.59 | +0.86 |
-| attention | 3.05 | 3.44 | +0.39 |
-| hyper-connection reads | 3.10 | 3.44 | +0.34 |
-| output head (Q6_K, 248320 rows) | 1.12 | 1.33 | +0.21 |
-| router and shared expert | 1.46 | 1.59 | +0.13 |
-| indexer, n-gram, hc writes | 0.77 | 0.86 | +0.09 |
-| sum | 19.03 | 22.31 | +3.28 |
+| routed experts | 5.12 | 7.47 | +2.35 |
+| Gated DeltaNet | 4.68 | 5.61 | +0.93 |
+| hyper-connection reads | 2.90 | 3.62 | +0.72 |
+| attention | 3.17 | 3.86 | +0.69 |
+| output head (Q6_K, 248320 rows) | 1.39 | 1.80 | +0.41 |
+| router and shared expert | 1.40 | 1.72 | +0.32 |
+| indexer | 0.40 | 0.54 | +0.15 |
+| n-gram, hc writes | 0.41 | 0.41 | 0 |
+| sum | 19.45 | 25.02 | +5.57 |
+
+The routed experts are 42 % of the third row. They run one row after the other, each row with its own route, gate/up and
+down dispatches, over its own eight experts per layer: about 395 MiB of weights per row that no other row reads (1.23 MiB
+per expert in this file, eight of 256 in each of 40 layers), so most of that time is memory traffic that sharing a
+dispatch does not remove.
 
 The only dense weight type without a three-vector kernel is Q5_K (most `attn_qkv_gate` and `ssm_out` matrices, some
-`attn_q` and `attn_output`). Its third row is a product of its own: 429 MiB, 1.21 ms in the three-row profile. The routed
-experts run one row after the other, each row with its own route, gate/up and down dispatches.
+`attn_q` and `attn_output`): its third row is a product of its own over all 39 matrices, 429 MiB (1.47 ms for the same
+bytes in the plain step's profile).
+
+**A first profile was wrong.** The first runs (14:04 to 14:06) read the prompt one token at a time, and
+`RL_QWEN4_PROFILE` then averages over the prompt's 54 single steps as well as the passes: it showed 17.69 and 22.34 ms
+per "pass" and a third row of +3.28 ms, and a floor of 25 ms was drawn from it. The decode time over the passes of those
+same runs (19.9 and 28.5 ms) did not add up, which is how it was found. Profile a verify pass with `--batch N`.
 
 ## Kernels on their own
 
@@ -89,10 +104,11 @@ continuous GPU load. Read them as one session, not as a comparison.
 
 ## Where the floor is
 
-A three-token pass is one trunk pass with three rows (22.3 ms in profile 1) and four block steps (2.9 ms): about 25 ms
-before the host, so 24.5 ms cannot be reached by the Q5_K row alone (under 1 ms). A two-token pass is 17.7 + 1.5 ms, about
-19.2 ms. Most of an extra row is work on other data: its own ten experts per layer (the largest item), its own
-recurrence, attention and dot products.
+A three-token pass is one trunk pass with three rows (24.6 ms) and 3.5 block steps (2.6 ms): 27.4 ms with the host, 2.7
+to 3.1 ms above llama.cpp's. A two-token pass is 19.1 + 1.3 ms, 20.5 ms, level with llama.cpp's 19.8 to 20.2. The whole
+gap is the third token: 6.9 ms here against about 4.5 there. Most of an extra row is work on other data: its own eight
+experts per layer (the largest item, 2.35 ms), its own recurrence, attention and dot products. No kernel change tried
+here reaches 1 % of the pass and stays bit-identical.
 
 Not tried:
 
