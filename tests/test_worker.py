@@ -272,7 +272,7 @@ class StartedServerTests(unittest.TestCase):
             (bin_dir / "pi").chmod(0o755)
             with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}), \
                     mock.patch.object(worker, "STATE_DIR", Path(d) / "state"), \
-                    mock.patch.object(worker, "server_ok", side_effect=lambda port, **kw: bool(started) and not exits), \
+                    mock.patch.object(worker, "server_ok", side_effect=lambda port, host="127.0.0.1": bool(started) and not exits), \
                     mock.patch.object(worker.subprocess, "Popen", side_effect=popen), \
                     mock.patch.object(worker.time, "sleep"), \
                     mock.patch("sys.stderr", new_callable=io.StringIO) as err:
@@ -379,7 +379,7 @@ class DelegateNativeAndKeyTests(unittest.TestCase):
             self.assertEqual(seen, {}, argv)
             self.assertIn(word, err)
 
-    def test_probe_sends_the_key(self):
+    def test_the_probe_sends_no_key_and_delegate_writes_only_the_command(self):
         got = []
 
         class Health(http.server.BaseHTTPRequestHandler):
@@ -392,47 +392,36 @@ class DelegateNativeAndKeyTests(unittest.TestCase):
             def log_message(self, *a):
                 pass
 
+        # a fake pi that keeps the models.json it was given and is refused
+        fake = '''#!/usr/bin/env python3
+import json, os, shutil
+shutil.copy(os.path.join(os.environ["PI_CODING_AGENT_DIR"], "models.json"), "models.json")
+print(json.dumps({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error",
+                                                       "errorMessage": "401: invalid API key"}}), flush=True)
+'''
         srv = http.server.HTTPServer(("127.0.0.1", 0), Health)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
-            self.assertTrue(worker.server_ok(srv.server_port, key=FAKE_KEY))
-            self.assertTrue(worker.server_ok(srv.server_port))
+            with tempfile.TemporaryDirectory() as d:
+                bin_dir, work, keyfile = Path(d) / "bin", Path(d) / "work", Path(d) / "my key"
+                bin_dir.mkdir(), work.mkdir()
+                (bin_dir / "pi").write_text(fake)
+                (bin_dir / "pi").chmod(0o755)
+                keyfile.write_text(FAKE_KEY + "\n")
+                kw = dict(port=srv.server_port, timeout=60, log_dir=Path(d) / "logs", start_server=False)
+                with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}):
+                    r = worker.delegate("task", work, api_key_file=str(keyfile), **kw)
+                    models = (work / "models.json").read_text()   # what pi was given
+                    bare = worker.delegate("task", work, **kw)
+                written = [p.read_text() for p in Path(d).rglob("*") if p.is_file() and p != keyfile]
         finally:
             srv.shutdown()
             srv.server_close()
-        self.assertEqual(got, [f"Bearer {FAKE_KEY}", None])
-
-    def test_pi_gets_the_command_and_the_key_stays_out_of_report_and_log(self):
-        # a fake pi that keeps the models.json it was given and a 401 that echoes the key back
-        fake = f'''#!/usr/bin/env python3
-import json, os, shutil, sys
-shutil.copy(os.path.join(os.environ["PI_CODING_AGENT_DIR"], "models.json"), "models.json")
-print("key is {FAKE_KEY}", file=sys.stderr)
-print(json.dumps({{"type": "message_end", "message": {{"role": "assistant", "content": [], "stopReason": "error",
-                  "errorMessage": "401: invalid API key {FAKE_KEY}"}}}}), flush=True)
-'''
-        with tempfile.TemporaryDirectory() as d:
-            bin_dir, work, keyfile = Path(d) / "bin", Path(d) / "work", Path(d) / "my key"
-            bin_dir.mkdir(), work.mkdir()
-            (bin_dir / "pi").write_text(fake)
-            (bin_dir / "pi").chmod(0o755)
-            keyfile.write_text(FAKE_KEY + "\n")
-            with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}), \
-                    mock.patch.object(worker, "server_ok", return_value=True):
-                r = worker.delegate("task", work, timeout=60, log_dir=Path(d) / "logs", api_key_file=str(keyfile))
-                models = (work / "models.json").read_text()   # what pi was given
-                bare = worker.delegate("task", work, timeout=60, log_dir=Path(d) / "logs")
-                keyfile.write_text("two words " + FAKE_KEY + "\n")
-                bad = worker.delegate("task", work, api_key_file=str(keyfile))
-            logs = Path(r["logs"][0]).read_text()
-            self.assertEqual(r["exit"], 1)
-            self.assertIn("refused the key", r["error"])
-            self.assertNotIn(FAKE_KEY, json.dumps(r) + worker.format_report(r) + logs)
-            self.assertIn("--api-key-file FILE", bare["error"])
-            self.assertFalse(bad["ok"])
-            self.assertNotIn(FAKE_KEY, bad["error"])
-            self.assertEqual(json.loads(models)["providers"]["redlite"]["apiKey"], f"!head -n 1 '{keyfile}'")
-            self.assertNotIn(FAKE_KEY, models)
+        self.assertEqual(got, [None, None])
+        self.assertEqual(json.loads(models)["providers"]["redlite"]["apiKey"], f"!head -n 1 '{keyfile}'")
+        self.assertNotIn(FAKE_KEY, "".join(written) + json.dumps(r) + worker.format_report(r))
+        self.assertIn("refused the key", r["error"])
+        self.assertIn("--api-key-file FILE", bare["error"])
 
 
 if __name__ == "__main__":

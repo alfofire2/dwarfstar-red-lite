@@ -113,22 +113,9 @@ def save_log(text: str, log_dir: str | Path | None = None) -> str:
     return str(path)
 
 
-def read_api_key(path: str) -> str:
-    """The first line of a server's key file, by the native server's rules (1 to 512 bytes of visible ASCII). The
-    ValueError / OSError names the file, never its content."""
-    with open(path, "rb") as f:
-        key = f.readline().strip(b" \t\r\n")
-    if not 0 < len(key) <= 512 or not all(0x21 <= c <= 0x7e for c in key):
-        raise ValueError(f"the first line of the API key file {path} must be 1 to 512 bytes of visible ASCII")
-    return key.decode()
-
-
-def server_ok(port: int, host: str = "127.0.0.1", key: str | None = None) -> bool:
-    request = urllib.request.Request(f"http://{host}:{port}/health")
-    if key:   # unredirected: the key does not follow a redirect to another address
-        request.add_unredirected_header("Authorization", f"Bearer {key}")
+def server_ok(port: int, host: str = "127.0.0.1") -> bool:
     try:
-        with urllib.request.urlopen(request, timeout=3) as r:
+        with urllib.request.urlopen(f"http://{host}:{port}/health", timeout=3) as r:
             return b'"ok"' in r.read()
     except OSError:
         return False
@@ -161,8 +148,7 @@ def ensure_server(port: int, context: int | None, wait: int = SERVER_WAIT, build
                   api_key_file: str | None = None) -> bool:
     """Starts `redlite serve --qwen4` detached when nothing answers on the port; its log goes to the state folder.
     Returns False when the server has not answered after `wait` seconds or has exited (its log says why)."""
-    key = read_api_key(api_key_file) if api_key_file else None
-    if server_ok(port, key=key):
+    if server_ok(port):
         return True
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     log = STATE_DIR / f"qwen4-server-{port}.log"
@@ -175,7 +161,7 @@ def ensure_server(port: int, context: int | None, wait: int = SERVER_WAIT, build
                                 env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])})
     t0 = time.monotonic()
     while time.monotonic() - t0 < wait:
-        if server_ok(port, key=key):
+        if server_ok(port):
             return True
         if proc.poll() is not None:
             print(f"[redlite] the server exited with code {proc.returncode}; see {log}", file=sys.stderr)
@@ -388,14 +374,10 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
     or by a hung tool call is started again up to `retries` times within the same `timeout`: at temperature 1.0 a
     loop is one sampled run's bad luck, and the files it changed stay. Every run's event stream is kept (`logs`).
     `build`, `idle_unload`, `native` and `state_dir` apply only to a server this call starts (`server_command`);
-    `api_key_file` also reaches the health probe and pi, which reads the file itself."""
+    `api_key_file` also reaches pi, which reads the file itself: only its path passes through here."""
     if not shutil.which("pi"):
         return {"ok": False, "error": "the pi coding agent is not installed (npm install -g @earendil-works/pi-coding-agent)"}
-    try:
-        key = read_api_key(api_key_file) if api_key_file else None
-    except (OSError, ValueError) as e:
-        return {"ok": False, "error": str(e)}
-    if not (server_ok(port, key=key) or (start_server and ensure_server(
+    if not (server_ok(port) or (start_server and ensure_server(
             port, context, build=build, idle_unload=idle_unload, native=native, state_dir=state_dir,
             api_key_file=api_key_file))):
         started = f" (the one started here did not answer: see {STATE_DIR / f'qwen4-server-{port}.log'})" if start_server else ""
@@ -417,8 +399,6 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
             write_agent_dir(Path(agent_dir), port, context, api_key_file=api_key_file)
             cmd = pi_command(model_id, prompt, thinking, sess, append_system, context_files, exclude_tools)
             text, rc, reason, killed = run_pi(cmd, cwd, agent_dir, left, loop_guard, progress, tool_timeout)
-        if key and len(key) >= 8:   # a server or a command may echo it; shorter strings would mangle the events
-            text, reason = text.replace(key, "[API key]"), reason.replace(key, "[API key]")
         logs.append(save_log(text, log_dir))
         report = read_pi_events(text)
         tool_timeouts += killed
@@ -433,7 +413,7 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
         if progress:
             progress(f"{time.monotonic() - t0:6.0f} s  stopped ({reason}): starting again ({len(retried)} of {retries})")
     if rc == 0 and report["model_error"]:
-        hint = (" (the server refused the key: --api-key-file must name the file it was started with)" if key else
+        hint = (" (the server refused the key: --api-key-file must name the file it was started with)" if api_key_file else
                 " (the server asks for an API key: pass its key file with --api-key-file FILE)")
         rc, reason = 1, "the model request failed: " + report["model_error"][:200] + (
             hint if report["model_error"].startswith("401") else "")
