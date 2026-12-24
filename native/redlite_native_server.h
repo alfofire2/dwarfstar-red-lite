@@ -87,7 +87,9 @@ typedef struct {
 } rl_server_result;
 
 /* Receives generated UTF-8 bytes (any split). Returns 0 when generation must stop
- * (client disconnected, shutdown requested or a stop sequence matched). */
+ * (client disconnected, shutdown requested or a stop sequence matched).
+ * dev87: with rl_server_config.ping_ms, a backend may call it with no bytes while it reads a long prompt: a streaming client
+ * that heard nothing for ping_ms gets the response headers and a ping. The same for a streaming request waiting in the queue. */
 typedef int (*rl_server_emit_fn)(void *sink, const char *bytes, size_t len);
 
 #define RL_SERVER_CONTEXT_EXCEEDED 1400   /* a status_out value, answered as HTTP 400 */
@@ -123,6 +125,7 @@ typedef struct {
     float nothinking_presence_penalty;
     int read_timeout_s;         /* per-connection receive timeout (default 30) */
     uint32_t queue_max;         /* chat requests waiting behind the running ones before 503 (default 16) */
+    uint32_t ping_ms;           /* dev87: see rl_server_emit_fn (default 0: never). pi gives up after 300 s without a byte */
     uint32_t workers;           /* dev56: generations run at the same time (default 1; the backend must be re-entrant) */
     const char *api_key;        /* NULL: no authentication. Otherwise every request but GET /health must carry
                                  * "Authorization: Bearer KEY" (compared in constant time) or gets 401 unread */

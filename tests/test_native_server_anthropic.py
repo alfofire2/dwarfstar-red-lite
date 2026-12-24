@@ -8,6 +8,10 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
+import select
+import signal
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -200,6 +204,125 @@ class AnthropicMessagesTests(unittest.TestCase):
         out = json.loads(data)
         self.assertEqual([b["type"] for b in out["content"]], ["text"])
         self.assertTrue(bytes.fromhex(out["content"][0]["text"]).decode().endswith("<think></think>"))
+
+    def test_pings_while_the_prompt_is_read(self):
+        """dev87: pi drops a request that stays silent for 300 s (docs/REDLITE_DEV87_CONTEXT.md)."""
+        for on in (True, False):
+            srv = FakeServer(self.srv.proc.args[0], "--prefill-ms", "500", *(["--ping-ms", "100"] if on else []))
+            try:
+                for path in ("/v1/messages", "/v1/chat/completions"):
+                    body = {"model": "m", "max_tokens": 50, "stream": True, "messages": [{"role": "user", "content": "hi"}]}
+                    text = srv.request("POST", path, body)[1].decode()
+                    ping = 'event: ping\ndata: {"type":"ping"}\n\n' if "messages" in path else ": ping\n\n"
+                    self.assertEqual(text.count(ping) >= 2, on, text)
+                    self.assertNotIn(ping, text[text.index("Ech"):])          # none once text flows
+                    self.assertEqual(text.count("message_start") if "messages" in path else text.count('"role":"assistant"'), 2 if "messages" in path else 1)
+                    body["stream"] = False
+                    self.assertIn("Echo: hi", srv.request("POST", path, body)[1].decode())   # a plain answer has no ping
+                    self.assertNotIn("ping", srv.request("POST", path, body)[1].decode())
+            finally:
+                srv.stop()
+
+    # dev87: a streaming request waiting in the queue hears the headers and pings too. The request ahead of it is not
+    # streaming, so its socket stays unreadable until it has finished.
+    PATHS = (("/v1/chat/completions", ": ping\n\n"), ("/v1/messages", 'event: ping\ndata: {"type":"ping"}\n\n'))
+
+    def send(self, srv, path, content="hi", stream=True):
+        body = json.dumps({"model": "m", "max_tokens": 50, "stream": stream,
+                           "messages": [{"role": "user", "content": content}]}).encode()
+        sock = socket.create_connection(("127.0.0.1", srv.port), timeout=10)
+        self.addCleanup(sock.close)
+        sock.sendall(b"POST %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s" % (path.encode(), len(body), body))
+        return sock
+
+    def read(self, sock, until: str | None = None) -> str:
+        data = b""
+        while until is None or until.encode() not in data:
+            chunk = sock.recv(4096)
+            if not chunk:
+                self.assertIsNone(until, data)
+                break
+            data += chunk
+        return data.decode()
+
+    def server(self, *args):
+        srv = FakeServer(self.srv.proc.args[0], *args)
+        self.addCleanup(srv.stop)
+        return srv
+
+    def test_queued_stream_is_pinged(self):
+        srv = self.server("--prefill-ms", "800", "--ping-ms", "100")
+        for path, ping in self.PATHS:
+            ahead = self.send(srv, path, stream=False)
+            queued = self.send(srv, path)
+            early = self.read(queued, ping)
+            self.assertEqual(select.select([ahead], [], [], 0)[0], [], "pinged only after the request ahead had finished")
+            self.assertEqual(srv.request("GET", "/health")[0].status, 200)
+            plain = self.send(srv, path, stream=False)   # queued, not streaming: nothing early, a normal answer
+            self.assertEqual(select.select([plain], [], [], 0.25)[0], [])
+            text = early + self.read(queued)
+            self.assertEqual(text.count("HTTP/1.1"), 1, text)
+            head, body = text.split("\r\n\r\n", 1)
+            self.assertIn("200 OK", head)
+            if "messages" in path:
+                events = parse_events(body.encode())
+                self.assertEqual([k for k, _ in events].count("message_start"), 1)
+                self.assertEqual((events[0][0], events[-1][0]), ("message_start", "message_stop"))
+                self.assertEqual("".join(e["delta"]["text"] for k, e in events if k == "content_block_delta"), "Echo: hi")
+            else:
+                self.assertEqual(body.count('"role":"assistant"'), 1, body)
+                self.assertEqual(len(set(re.findall(r'"id":"([^"]+)"', body))), 1, body)
+                self.assertTrue(body.endswith("data: [DONE]\n\n"), body)
+            answer = self.read(plain)
+            self.assertIn("200 OK", answer)
+            self.assertNotIn("ping", answer)
+            self.assertIn("Echo: hi", answer)
+
+    def test_queued_stream_without_pings_is_unchanged(self):
+        srv = self.server("--prefill-ms", "400", "--ping-ms", "0")
+        for path, _ in self.PATHS:
+            alone = self.read(self.send(srv, path))
+            ahead = self.send(srv, path, stream=False)
+            queued = self.send(srv, path)
+            self.assertEqual(select.select([queued, ahead], [], [], 0.25)[0], [])
+            same = lambda t: re.sub(r'(chatcmpl-redlite-|msg_)[0-9a-f-]+|"created":\d+|"cached_tokens":\d+', "", t)
+            self.assertEqual(same(self.read(queued)), same(alone))
+
+    def test_queued_stream_fails_on_the_open_stream(self):
+        for path, ping in self.PATHS:   # found too long only when it runs; then: still queued at shutdown
+            anthropic = "messages" in path
+            srv = self.server("--prefill-ms", "600", "--ping-ms", "100")
+            self.send(srv, path, stream=False)
+            late = self.read(self.send(srv, path, "__too_long__"))
+            self.assertIn("exceed the context", late)
+            self.assertIn("invalid_request_error", late)
+            self.send(srv, path, stream=False)
+            queued = self.send(srv, path)
+            early = self.read(queued, ping)
+            srv.proc.send_signal(signal.SIGINT)
+            down = early + self.read(queued)
+            self.assertIn("server is shutting down", down)
+            self.assertIn("overloaded_error" if anthropic else '"type":"server_error"', down)
+            for text in (late, down):
+                self.assertEqual(text.count("HTTP/1.1"), 1, text)
+                self.assertIn("200 OK", text)
+                if anthropic:
+                    self.assertEqual(parse_events(text.split("\r\n\r\n", 1)[1].encode())[-1][0], "error")
+            self.assertEqual(srv.stop(), 0)
+
+    def test_queued_client_that_leaves_is_skipped(self):
+        srv = self.server("--prefill-ms", "600", "--ping-ms", "100")
+        ahead = self.send(srv, "/v1/chat/completions", stream=False)
+        gone = self.send(srv, "/v1/chat/completions")
+        self.read(gone, ": ping")
+        gone.close()
+        self.assertIn("Echo: hi", self.read(ahead))
+        self.assertIn("Echo: next", self.read(self.send(srv, "/v1/chat/completions", "next", stream=False)))
+        srv.proc.send_signal(signal.SIGINT)
+        srv.proc.wait(timeout=10)
+        log = srv.proc.stderr.read()
+        self.assertIn("request 2: client closed the connection while queued", log)
+        self.assertNotIn("request 2: prompt=", log)
 
 
 if __name__ == "__main__":

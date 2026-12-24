@@ -1,0 +1,156 @@
+{
+  "id": "dev87-qwen4-context",
+  "machine": "Apple M4 Max 48 GiB",
+  "os": "macOS 27.3.1",
+  "date": "2026-12-23",
+  "commit": "f7a478d (on main 23ffb92)",
+  "power": "100 W charger",
+  "model": "ISTA-DASLab Qwen4-35B-A3B GSQ-RCO IQ3_S, n-gram table from UD-Q4_K_XL",
+  "server": "redlite-qwen4-server MODEL --ple TABLE --context N --cache-mib 18432 --mtp, chunks of 2048",
+  "memory_gib_process_footprint": {
+    "note": "proc_pid_rusage footprint; the mapped dense weights (about 3 GiB, estimated from file sizes) are not in it; state 52,096 bytes per position, 3.18 GiB per 65536",
+    "65536_before_23ffb92": {
+      "idle": 20.93,
+      "peak": 26.0
+    },
+    "65536_after": {
+      "idle": 17.75,
+      "peak": 22.81
+    },
+    "131072_after": {
+      "idle": 17.75,
+      "peak": 26.15
+    },
+    "196608_no_mtp_cache_17408": {
+      "idle": 17.33,
+      "peak": 27.89
+    },
+    "not_run_extrapolated_total": {
+      "196608_mtp": 32.5,
+      "262144_mtp": 35.9
+    }
+  },
+  "needles": "three codes hidden at 10, 50 and 90 % of the prompt found in every run (63,586, about 128,426 and 193,864 prompt tokens)",
+  "parity_metal_vs_cpu_reference_on_copied_state_64_tokens": {
+    "65500": {
+      "steps": {
+        "expert_sets": "equal",
+        "block_sets": "equal, 1 near-tie",
+        "argmax": "64/64",
+        "logits_max_abs": 0.00027
+      },
+      "mtp_block": {
+        "argmax": "64/64",
+        "logits_max_abs": 9.9e-05
+      },
+      "chunk": {
+        "argmax": "64/64",
+        "logits_max_abs": 3.6e-05
+      }
+    },
+    "131000": {
+      "steps": {
+        "expert_sets": "equal",
+        "block_sets": "equal",
+        "argmax": "64/64",
+        "logits_max_abs": 9.6e-05
+      },
+      "mtp_block": {
+        "argmax": "64/64",
+        "logits_max_abs": 7.6e-05
+      },
+      "chunk": {
+        "argmax": "64/64",
+        "logits_max_abs": 4.3e-05
+      }
+    },
+    "mtp_verify_300_ids_depth_1_and_2": "every row and state bit-identical to single steps at both positions",
+    "limit": "shows the two backends agree from P on, not that the state at P is right"
+  },
+  "llama_cpp_at_65500": {
+    "red_lite_vs_llama_batch_512": {
+      "argmax_differ": 0,
+      "logits_max_abs": 5.7,
+      "kl_mean": 8.4e-06,
+      "expert_sets_differ": "799 of 2560",
+      "block_sets_differ": "571 of 640"
+    },
+    "control_llama_512_vs_llama_4": {
+      "argmax_differ": 0,
+      "logits_max_abs": 5.66,
+      "kl_mean": 1.7e-05,
+      "expert_sets_differ": 1237,
+      "block_sets_differ": 601
+    },
+    "reading": "the strict set check fails at every length tried (1024 to 65500); Red Lite differs from llama.cpp by no more than llama.cpp from itself"
+  },
+  "speed_tok_s": {
+    "same_21579_token_prompt": {
+      "context_65536": {
+        "prompt": [
+          851.5,
+          955.0,
+          960.3
+        ],
+        "second_turn": [
+          73.1,
+          72.1,
+          72.5
+        ]
+      },
+      "context_131072": {
+        "prompt": [
+          809.0,
+          948.2,
+          951.0
+        ],
+        "second_turn": [
+          73.4,
+          72.6,
+          73.0
+        ]
+      }
+    },
+    "full_prompts": {
+      "65536_63586_tokens": {
+        "prompt": 657.7,
+        "seconds": 97,
+        "second_turn": 68.5
+      },
+      "131072_128426_tokens": {
+        "prompt": [
+          611.3,
+          740.8,
+          741.6,
+          546.4
+        ],
+        "seconds": "173 to 235",
+        "second_turn": [
+          61.3,
+          62.1,
+          64.7,
+          61.8
+        ]
+      },
+      "196608_no_mtp_193864_tokens": {
+        "prompt": 511.6,
+        "seconds": 379,
+        "second_turn": 54.4
+      }
+    },
+    "indexer_ms": {
+      "prefill_chunk_at_63586": "285 of 1999",
+      "prefill_chunk_at_128421": "598 of 2326",
+      "decode_token_at_63586": "2.19 of 22.2",
+      "decode_token_at_128421": "3.25 of 23.3"
+    }
+  },
+  "client_silence_limits_s": {
+    "pi_1.3.0_without_ping": 300,
+    "claude_code_without_ping": 360,
+    "pi_with_ping": "answered after 947",
+    "claude_code_with_ping": "answered after 540, gave up before 947"
+  },
+  "decision": "redlite serve --qwen4 --native and delegate --native start at 131072 from 40 GiB of RAM, 65536 below",
+  "scope": "one machine, one file, C sources as text; llama.cpp not run past 65,564 positions; 196608 and 262144 with MTP not run (over the 32 GiB limit set for the work); no Mac below 40 GiB; no agent task with a long history"
+}

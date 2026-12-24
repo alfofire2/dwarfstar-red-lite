@@ -193,6 +193,7 @@ int rl_qwen4_fixture_write(const char *path, const char *arch, const rl_qwen4_fi
     kv_u32(K("block_count"), n_block);
     kv_u32(K("nextn_predict_layers"), 1u);
     kv_u32(K("embedding_length"), f->hidden);
+    if (f->context_length) kv_u32(K("context_length"), f->context_length);
     kv_u32(K("expert_count"), f->n_expert); kv_u32(K("expert_used_count"), f->top_k);
     kv_u32(K("expert_feed_forward_length"), f->ffn); kv_u32(K("expert_shared_feed_forward_length"), f->ffn);
     kv_u32(K("attention.head_count"), f->n_head); kv_u32(K("attention.head_count_kv"), f->n_head_kv); kv_u32(K("attention.key_length"), f->head_dim);

@@ -468,8 +468,15 @@ code (0.362 against 0.415 J) and barely moved on prose (0.437 against 0.430 J).
 - One sweep, one run per setting, on UD-Q4_K_XL only.
 - Red Lite's own Metal runtime does not get the same gain from depth 2 (ISTA IQ3_S, medians of three runs, depth 1
   against depth 2): code 84.35 against 86.70 tok/s, prose 76.44 against 74.71, a 22K-token prompt 77.38 against 79.03.
-  Its third row costs almost a third of a pass, so depth 2 is opt-in there (`--mtp-depth 2`;
+  Its third row costs almost a third of a pass, so depth 2 was opt-in there in release 0.10 (`--mtp-depth 2`;
   `benchmarks/m4max-dev86-qwen4-mtp-depth2.json`).
+  Measured again after the dev87 decode work (unreleased), on eight kinds of request through the native server with
+  the same answers at both depths: +2.6 % as the geometric mean, from -2.6 % on Italian prose to +7.5 % rewriting a
+  file (`benchmarks/m4max-dev87-qwen4-decode.json`). A gate on the first draft (`--mtp-pmin1 0.7`: a draft
+  the block gives less than 0.7 is not verified, and its pass drafts no second token) removes the losses: two drafts
+  with it are at or above one draft on each of the eight requests in two series (geometric mean +5.2 % and +4.8 %,
+  Italian +2.5 % and +2.3 %, English prose level), and `redlite serve --qwen4 --native` now starts the server that
+  way (unreleased; `benchmarks/m4max-dev87-qwen4-gate.json`, [the gate](REDLITE_DEV87_GATE.md)).
 
 **The agent suite written for the 2-bit model no longer separates anything.** At every reasoning effort UD-Q4_K_XL
 passed the six hard tasks (`low` in 167 s, `xhigh` in 522 s), and at `low` three of the four other builds that ran
@@ -494,6 +501,41 @@ the second run 332 to 358 hidden tests.
   runs, and the decode rate of the tasks fell into two levels (about 60 to 79 and 91 to 103 tok/s) that follow the
   power situation rather than the file (the cause was not measured). Tables: [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md), section 8; record
   `benchmarks/m4max-dev86-qwen4-xhard.json`.
+
+<p align="center"><img src="img/qwen4_engines_decode.svg" alt="Decode speed of Red Lite's native Qwen4 runtime and llama.cpp with no, one and two MTP drafts on the M4 Max"></p>
+
+**Red Lite's own runtime solves the long suite as well as llama.cpp and is slower once two drafts are used.** On
+2026-12-23 (M4 Max, macOS 27.3.1, ISTA IQ3_S, unreleased code) the xhard suite ran twice through the native server at
+a 131072 context and twice through llama.cpp, one after the other.
+- **Tasks:** 8 and 8 of 10 native (356 and 360 of 360 hidden tests), 7 and 8 of 10 llama.cpp (352 and 357). With
+  sampling and two runs per engine that is the same result.
+- **Speed in those runs:** 77.8 and 79.7 tok/s of decode native (one draft per pass), 95.8 and 99.6 llama.cpp (two).
+- **Where the difference is:** with no draft and with one the engines are level (code: 74.6 against 76.2, 93 against
+  95 tok/s). A three-token pass costs the native runtime about 28.5 ms and llama.cpp 24.5, so with two drafts code
+  runs at 98 against 111 tok/s and a file rewrite at 104 against 120.
+- **Two drafts are not always better:** on Italian prose llama.cpp falls from 78.6 tok/s with one draft to 72.8 with
+  two, below its 76.7 without any. Its text also changes with the draft count; the native server's ids do not.
+- **Energy:** 0.41 to 0.44 J of GPU energy per token on both engines, and about 100 W for the whole Mac under either
+  (1.21 J per token native, 1.14 llama.cpp, from the battery's own accumulator).
+- **With two drafts behind a first-draft gate** (what `redlite serve --qwen4 --native` starts since that evening)
+  two more native runs solved 8 and 10 of 10 at 82.3 and 83.3 tok/s of decode, 0.42 and 0.41 J per token
+  ([REDLITE_DEV87_GATE.md](REDLITE_DEV87_GATE.md)), and a third the next morning 6 of 10 at 86.5 tok/s (one answer cut
+  at the client's output limit, one task out of time with all its tests passing;
+  [REDLITE_DEV87_INDEXER.md](REDLITE_DEV87_INDEXER.md)): one sampled run is worth about two tasks either way.
+  llama.cpp is still faster in agent work.
+- **A text the machine has not read was slower than the published prompt speeds.** Every token needs sixteen rows
+  of a 10.7 GiB table on disk, and opening the model pushed that table out of the page cache. With that fixed, a
+  server just started reads a new 25,000-token text at about 990 tok/s where it read 820, and decodes it 5.6 % faster.
+  In the hour-long agent suite the system took a third of the table back and no gain was measured
+  ([REDLITE_DEV87_TABLE.md](REDLITE_DEV87_TABLE.md)).
+- **Answers after a very long prompt got a little faster.** Past 2,048 positions every attention layer scores all the
+  blocks of the context for each new token. With that scoring on a matrix kernel an answer after a 109,000-token
+  prompt is written at 80.8 tok/s where it was 77.7 (+3.9 %, two drafts), after 71,000 tokens at 81.9 against 80.0;
+  after 29,000 tokens, the size of an agent turn, nothing changes
+  ([REDLITE_DEV87_INDEXER.md](REDLITE_DEV87_INDEXER.md); record `benchmarks/m4max-dev87-qwen4-idx-m1.json`).
+- llama.cpp stays the default of `redlite serve --qwen4`. The earlier xhard record is no baseline for this: it ran
+  on a 48 W charger, where llama.cpp decoded at 72 to 76 tok/s on the same file
+  ([REDLITE_DEV87_ENGINES.md](REDLITE_DEV87_ENGINES.md); record `benchmarks/m4max-dev87-qwen4-engines.json`).
 
 <p align="center"><img src="img/qwen4_xhard_settings.svg" alt="Tokens written and GPU energy of four xhard runs on Swift IQ3_S at different efforts and with self review"></p>
 

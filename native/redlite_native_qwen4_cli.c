@@ -17,6 +17,11 @@
  *                                                 computes that product over the 4 streams at once with a kernel that
  *                                                 is not float32-exact (docs/WHAT_DID_NOT_WORK.md), so this compares
  *                                                 the rest of the block on its own
+ *   (--tokens @FILE reads the ids from FILE, everywhere)
+ *   parity and metal-parity: --state-from P       dev87: the first P ids through the Metal prefill, the comparison from P on
+ *                                                 with the reference on a copy of Metal's state (positions the reference
+ *                                                 cannot reach by itself); parity's dump, router and block files then start
+ *                                                 at P (the oracle's --prefix-batch B --dump-from P)
  *   greedy MODEL --tokens IDS --max-tokens N      greedy continuation as token ids
  *   metal-parity MODEL --tokens IDS               the Metal backend against the CPU reference on the same tokens (macOS):
  *          [--cache-mib N] [--max-tokens N]       per-layer error, router and block-choice equality, expert bytes read,
@@ -46,6 +51,7 @@
  *          [--mtp]                                with --metal: speculation, the block drafting the token after the next
  *                                                 and the trunk verifying both in one pass (the ids are the run's
  *                                                 without it; needs GPU-routed decode with the block's experts resident)
+ *          [--mtp-pmin1 P]                        with --mtp: a first draft under P is not verified, one plain step (0)
  *          [--mtp-depth 2] [--mtp-pmin P]         with --mtp: up to two drafts per pass (the second from the block's own
  *                                                 output), verified with the pending token in one three-row pass; the
  *                                                 second draft is made and verified only while the block's softmax
@@ -62,6 +68,7 @@
 #include "redlite_native_quant_cpu.h"
 #include "redlite_native_server.h"
 #include "redlite_native_tokenizer.h"
+#include "redlite_native_scan.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -70,28 +77,52 @@
 #include <time.h>
 #include <unistd.h>
 
+/* The router near-tie tolerance of every parity run here, relative to the tenth probability. 1e-4 until dev87: on
+ * 4,200 ids of C sources two sets differed by 1.09e-04 and 1.10e-04, rounding that one hyper-connection read of the
+ * model multiplies by 35 (docs/REDLITE_DEV87_PARITY.md). */
+#define Q4_ROUTER_TIE_REL 2e-4f
+
 static const char *arg_value(int argc, char **argv, const char *name, const char *fallback) {
     for (int i = 2; i + 1 < argc; ++i) if (strcmp(argv[i], name) == 0) return argv[i + 1];
     return fallback;
 }
 
-static uint32_t parse_tokens(const char *s, uint32_t *out, uint32_t cap) {
-    uint32_t n = 0;
-    while (s && *s && n < cap) {
-        char *end = NULL;
-        const unsigned long v = strtoul(s, &end, 10);
-        if (end == s) break;
-        out[n++] = (uint32_t)v;
-        s = *end == ',' ? end + 1 : end;
+/* --tokens: a comma-separated list of ids, or @FILE holding one (commas or white space; a long list does not fit a command
+ * line). An array of *count ids the caller frees (count 0 without the option); NULL with a message on anything that is not
+ * an id: nothing is dropped (dev87). */
+static uint32_t *load_tokens(const char *arg, uint32_t *count) {
+    char *buf = NULL;
+    *count = 0;
+    if (arg[0] == '@') {
+        FILE *f = fopen(arg + 1, "rb");
+        long size = -1;
+        if (f && fseek(f, 0, SEEK_END) == 0 && (size = ftell(f)) >= 0 && fseek(f, 0, SEEK_SET) == 0) buf = (char *)malloc((size_t)size + 1u);
+        const int ok = buf && fread(buf, 1u, (size_t)size, f) == (size_t)size;
+        if (f) fclose(f);
+        if (!ok) { fprintf(stderr, "--tokens: cannot read %s\n", arg + 1); free(buf); return NULL; }
+        buf[size] = '\0';
+        arg = buf;
     }
-    return n;
+    uint32_t *ids = (uint32_t *)malloc((strlen(arg) / 2u + 1u) * sizeof(uint32_t));   /* an id and its separator: two bytes or more */
+    if (!ids) fprintf(stderr, "--tokens: out of memory\n");
+    for (const char *s = arg; ids;) {
+        s += strspn(s, ", \t\r\n");
+        if (!*s) break;
+        char *end = NULL;
+        const unsigned long v = *s >= '0' && *s <= '9' ? strtoul(s, &end, 10) : 0u;
+        if (!end || v > UINT32_MAX || (*end && !strchr(", \t\r\n", *end))) {
+            fprintf(stderr, "--tokens: not a token id at byte %zu\n", (size_t)(s - arg));
+            free(ids); ids = NULL; break;
+        }
+        ids[(*count)++] = (uint32_t)v;
+        s = end;
+    }
+    free(buf);
+    return ids;
 }
 
-/* the first index of the largest value, as `if (x[i] > x[best]) best = i` gives it (NaNs never win, a NaN at 0 does),
- * in two passes: a max over 8 independent lanes the compiler vectorizes, then the first index equal to it (dev86:
- * 0.40 -> 0.03 ms over the 248320 logits; the MTP loop takes three per pass) */
 #ifdef RL_QWEN4_METAL
-/* the softmax probability of x[top] (top: the argmax), for the depth-2 gate only (a speed heuristic, never the
+/* the softmax probability of x[top] (top: the argmax), for the draft gates only (a speed heuristic, never the
  * output): logits more than 16 below the top are left out (each under 1.2e-7 of it) */
 static float top_prob(const float *x, uint32_t n, uint32_t top) {
     const float mx = x[top], lo = mx - 16.0f;
@@ -100,20 +131,6 @@ static float top_prob(const float *x, uint32_t n, uint32_t top) {
     return 1.0f / sum;
 }
 #endif
-
-static uint32_t argmax(const float *x, uint32_t n) {
-    if (!n) return 0;
-    float m[8];
-    for (uint32_t j = 0; j < 8u; ++j) m[j] = x[0];
-    uint32_t i = 0;
-    for (; i + 8u <= n; i += 8u)
-        for (uint32_t j = 0; j < 8u; ++j) m[j] = x[i + j] > m[j] ? x[i + j] : m[j];
-    float best = m[0];
-    for (uint32_t j = 1; j < 8u; ++j) best = m[j] > best ? m[j] : best;
-    for (; i < n; ++i) best = x[i] > best ? x[i] : best;
-    for (i = 0; i < n; ++i) if (x[i] == best) return i;
-    return 0;
-}
 
 /* max |a - b| and that over max |b| */
 static double max_diff(const float *a, const float *b, size_t n, double *rel) {
@@ -125,6 +142,16 @@ static double max_diff(const float *a, const float *b, size_t n, double *rel) {
     }
     *rel = scale > 0.0 ? d / scale : d;
     return d;
+}
+
+/* KL(p || q) in nats of the distributions the two logit rows give */
+static double kl_div(const float *p, const float *q, uint32_t n) {
+    double mp = p[0], mq = q[0], sp = 0.0, sq = 0.0, kl = 0.0;
+    for (uint32_t i = 1; i < n; ++i) { if (p[i] > mp) mp = p[i]; if (q[i] > mq) mq = q[i]; }
+    for (uint32_t i = 0; i < n; ++i) { sp += exp(p[i] - mp); sq += exp(q[i] - mq); }
+    const double lp = mp + log(sp), lq = mq + log(sq);
+    for (uint32_t i = 0; i < n; ++i) kl += exp(p[i] - lp) * ((p[i] - lp) - (q[i] - lq));
+    return kl;
 }
 
 static double now_ms(void) {
@@ -166,7 +193,7 @@ typedef struct {
     /* --mtp-measure: rounds where the next two tokens are known, drafts of depth 1 equal to the greedy token, and of
      * depth 1 and 2 both equal; the MTP block's wall time (prompt positions and the two draft steps of each round).
      * --mtp: passes, first drafts kept, second drafts kept and passes of three rows (depth 2) */
-    uint32_t mtp_rounds, mtp_hit1, mtp_hit2, mtp_three, mtp_steps; double mtp_prompt_s, mtp_ms;
+    uint32_t mtp_rounds, mtp_hit1, mtp_hit2, mtp_three, mtp_gated, mtp_steps; double mtp_prompt_s, mtp_ms;
     uint32_t mtp_drafts, mtp_full;   /* dev87: drafts with logits, of them on the full head */
 } gen_result;
 
@@ -198,10 +225,12 @@ static void draft_rows(rl_qwen4 *m, const uint32_t *prompt, uint32_t np, const u
  * row's argmax, else taken back; the ids are those of a run without it (mtp_rounds passes, mtp_hit1 drafts kept).
  * depth 2 (with mtp == 2): the block drafts a second token from its own output and the first draft, the trunk runs the
  * three in one pass (rl_qwen4_metal_verify, n = 3) and keeps the rows up to the first draft that is not the argmax
- * before it (mtp_hit2: second drafts kept). */
+ * before it (mtp_hit2: second drafts kept).
+ * pmin1 (with mtp == 2): a first draft the block gives less than pmin1 is not verified, the pass is one plain step
+ * (mtp_gated); 0 = every draft is verified. */
 static int generate(const char *path, const char *ple, uint32_t context, int threads, int metal, uint32_t cache_mib, uint32_t batch, const rl_tokenizer *tk,
                     const uint32_t *prompt, uint32_t n_prompt, uint32_t max_new, FILE *text, uint32_t *out, gen_result *res, char *err, size_t cap, int mtp, int depth,
-                    float pmin) {
+                    float pmin, float pmin1) {
     memset(res, 0, sizeof(*res));
     if (!n_prompt) { snprintf(err, cap, "the prompt has no tokens"); return 0; }
     if (mtp && !metal) { snprintf(err, cap, "--mtp and --mtp-measure need --metal"); return 0; }
@@ -240,7 +269,7 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
 #define STEP(tok, lg) (metal ? rl_qwen4_metal_step(m, (tok), (lg), NULL, err, cap) : rl_qwen4_cpu_step(m, (tok), (lg), NULL, err, cap))
 #define PREFILL(ids, c, lg) rl_qwen4_metal_prefill(m, (ids), (c), (lg), NULL, err, cap)
 #else
-    (void)cache_mib; (void)depth; (void)pmin;
+    (void)cache_mib; (void)depth; (void)pmin; (void)pmin1;
     if (ok && metal) { snprintf(err, cap, "this redlite-qwen4 was built without the Metal backend (macOS only)"); ok = 0; }
 #define STEP(tok, lg) rl_qwen4_cpu_step(m, (tok), (lg), NULL, err, cap)
 #define PREFILL(ids, c, lg) 0
@@ -280,44 +309,46 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
                     if (n_ > 0) fwrite(piece_, 1u, (size_t)n_, text); fflush(text); } } while (0)
     float *lg2 = ok && mtp == 2 ? (float *)malloc(3u * (size_t)vocab * sizeof(float)) : NULL, *h2 = ok && mtp == 2 ? (float *)malloc(3u * W * sizeof(float)) : NULL;
     if (ok && mtp == 2 && (!lg2 || !h2)) { snprintf(err, cap, "out of memory"); ok = 0; }
-    const char *etr = getenv("RL_QWEN4_MTP_TRACE");   /* per depth-2 pass: p1 p2 rows kept */
-    FILE *trace = etr && mtp == 2 && depth == 2 ? fopen(etr, "w") : NULL;
-    for (uint32_t next = ok && mtp == 2 ? argmax(logits, vocab) : 0u; ok && mtp == 2;) {
+    const char *etr = getenv("RL_QWEN4_MTP_TRACE");   /* per pass: p1 p2 rows kept ms (rows 1: a gated single step) */
+    FILE *trace = etr && mtp == 2 ? fopen(etr, "w") : NULL;
+    for (uint32_t next = ok && mtp == 2 ? rl_argmax(logits, vocab) : 0u; ok && mtp == 2;) {
         if (rl_tokenizer_is_eog(tk, next)) { res->eos = 1; break; }
         EMIT(next);
         if (res->n_new == max_new) break;
         const uint32_t pos = n_prompt + res->n_new - 1u;   /* the position of next; h_prev: the trunk's residual before it */
-        double tm = now_ms();
+        const double t_pass = now_ms();
+        double tm = t_pass;
         draft_rows(m, prompt, n_prompt, out, res->n_new, 0, 0u, sp, res);
         if (!(ok = MTP(next, pos, mlog, depth == 2 ? h_mtp : NULL))) break;
-        uint32_t toks[3] = { next, argmax(mlog, vocab), 0u }, n = 2u;
+        uint32_t toks[3] = { next, rl_argmax(mlog, vocab), 0u }, n = 2u;
         /* depth 2: a second draft only when the block is sure of the first (p >= pmin), verified only when it is sure
          * of it too, else the pass is depth 1's (llama.cpp's p_min, applied from the second draft on) */
-        float p1 = depth == 2 && (pmin > 0.0f || trace) ? top_prob(mlog, vocab, toks[1]) : 1.0f, p2 = 0.0f;
-        if (depth == 2 && p1 >= pmin) {   /* the second draft: the block again from its own output and the first draft */
+        float p1 = pmin1 > 0.0f || trace || (depth == 2 && pmin > 0.0f) ? top_prob(mlog, vocab, toks[1]) : 1.0f, p2 = 0.0f;
+        const int gated = p1 < pmin1;
+        if (depth == 2 && !gated && p1 >= pmin) {   /* the second draft: the block again from its own output and the first draft */
             res->mtp_steps++;
             draft_rows(m, prompt, n_prompt, out, res->n_new, 1, toks[1], sp, res);
             if (!(ok = rl_qwen4_metal_mtp_step(m, h_mtp, toks[1], pos + 1u, mlog, NULL, NULL, err, cap))) break;
-            toks[2] = argmax(mlog, vocab);
+            toks[2] = rl_argmax(mlog, vocab);
             p2 = pmin > 0.0f || trace ? top_prob(mlog, vocab, toks[2]) : 1.0f;
             n = p2 >= pmin ? 3u : 2u;
         }
         res->mtp_ms += now_ms() - tm;
-        const int v = rl_qwen4_metal_verify(m, toks, n, lg2, h2, err, cap);
+        const int v = gated ? -1 : rl_qwen4_metal_verify(m, toks, n, lg2, h2, err, cap);
         if (v == 0) { ok = 0; break; }
-        if (v < 0) {   /* no pass here (past the indexer's top-k, or the context's end): one step */
+        if (v < 0) {   /* gated, or no pass here (past the indexer's top-k, or the context's end): one step */
             memset(&tr[0], 0, sizeof(tr[0])); tr[0].residual = h_prev;
             if (!(ok = rl_qwen4_metal_step(m, next, logits, tr, err, cap))) break;
-            res->steps++;
-            next = argmax(logits, vocab);
+            res->steps++; res->mtp_gated += (uint32_t)gated;
+            next = rl_argmax(logits, vocab);
+            if (trace) fprintf(trace, "%.6f 0 1 1 %.3f\n", p1, now_ms() - t_pass);
             continue;
         }
         res->steps++; res->mtp_rounds++; res->mtp_three += n == 3u;
         /* row r's argmax is the token after toks[r]: the drafts are kept up to the first that is not it */
-        uint32_t kept = 1u, a = argmax(lg2, vocab);
-        while (kept < n && a == toks[kept]) a = argmax(lg2 + (size_t)kept++ * vocab, vocab);
+        uint32_t kept = 1u, a = rl_argmax(lg2, vocab);
+        while (kept < n && a == toks[kept]) a = rl_argmax(lg2 + (size_t)kept++ * vocab, vocab);
         if (kept < n && !(ok = rl_qwen4_metal_take_back(m, n - kept, err, cap))) break;
-        if (trace) fprintf(trace, "%.6f %.6f %u %u\n", p1, p2, n, kept);
         memcpy(h_prev, h2, W * sizeof(float));   /* the residual at pos */
         int stop = 0;
         for (uint32_t r = 1; r < kept; ++r) {   /* each kept draft: emitted, and the block's K/V at its position rewritten
@@ -332,6 +363,7 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
             memcpy(h_prev, h2 + (size_t)r * W, W * sizeof(float));
         }
         if (!ok || stop) break;
+        if (trace) fprintf(trace, "%.6f %.6f %u %u %.3f\n", p1, p2, n, kept, now_ms() - t_pass);
         next = a;
     }
     if (trace) fclose(trace);
@@ -339,7 +371,7 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
 #undef EMIT
 #endif
     while (ok && mtp != 2 && res->n_new < max_new) {
-        const uint32_t next = argmax(logits, vocab);
+        const uint32_t next = rl_argmax(logits, vocab);
         if (rl_tokenizer_is_eog(tk, next)) { res->eos = 1; break; }
         out[res->n_new++] = next;
         if (text) {
@@ -355,14 +387,14 @@ static int generate(const char *path, const char *ple, uint32_t context, int thr
             const double tm = now_ms();
             draft_rows(m, prompt, n_prompt, out, res->n_new, 0, 0u, sp, res);
             ok = MTP(next, pos, mlog, h_mtp);
-            d1[j + 1u] = ok ? argmax(mlog, vocab) : 0u;
+            d1[j + 1u] = ok ? rl_argmax(mlog, vocab) : 0u;
             if (ok) {
                 float *keep = h_prev;
                 h_prev = h_mtp;
                 draft_rows(m, prompt, n_prompt, out, res->n_new, 1, d1[j + 1u], sp, res);
                 ok = MTP(d1[j + 1u], pos + 1u, mlog, NULL);
                 h_prev = keep;
-                d2[j + 2u] = ok ? argmax(mlog, vocab) : 0u;
+                d2[j + 2u] = ok ? rl_argmax(mlog, vocab) : 0u;
             }
             res->mtp_ms += now_ms() - tm;
             if (j >= 2u) {   /* the round at j - 2 is complete: out[j - 1] and out[j] are known */
@@ -486,12 +518,13 @@ static int text_command(int argc, char **argv) {
         const int mtp = has_flag(argc, argv, "--mtp-measure") ? 1 : has_flag(argc, argv, "--mtp") ? 2 : 0;
         const int depth = atoi(arg_value(argc, argv, "--mtp-depth", "1"));
         const float pmin = (float)atof(arg_value(argc, argv, "--mtp-pmin", "0.9"));
+        const float pmin1 = (float)atof(arg_value(argc, argv, "--mtp-pmin1", "0"));
         if (depth != 1 && depth != 2) { fprintf(stderr, "--mtp-depth is 1 or 2\n"); free(ids); rl_tokenizer_destroy(tk); rl_gguf_model_close(&g); return 2; }
         uint32_t *out = (uint32_t *)malloc(((size_t)max_new + 1u) * sizeof(uint32_t));
         gen_result res;
         const int ok = out && generate(path, arg_value(argc, argv, "--ple", NULL), (uint32_t)strtoul(arg_value(argc, argv, "--context", "0"), NULL, 10),
                                        atoi(arg_value(argc, argv, "--threads", "0")), metal, (uint32_t)strtoul(arg_value(argc, argv, "--cache-mib", "4096"), NULL, 10),
-                                       batch, tk, ids, n, max_new, stdout, out, &res, err, sizeof(err), mtp, depth, pmin);
+                                       batch, tk, ids, n, max_new, stdout, out, &res, err, sizeof(err), mtp, depth, pmin, pmin1);
         if (out) {
             fprintf(stderr, "prompt ids: "); print_ids(stderr, ids, n);
             fprintf(stderr, "generated ids: "); print_ids(stderr, out, res.n_new);
@@ -502,14 +535,14 @@ static int text_command(int argc, char **argv) {
                 fprintf(stderr, "MTP draft head: the full head in %u of %u drafts (%.1f %%), the others on a row prefix (RL_QWEN4_MTP_DRAFT_ROWS)\n",
                         res.mtp_full, res.mtp_drafts, 100.0 * res.mtp_full / res.mtp_drafts);
             if (mtp == 2 && depth == 1)
-                fprintf(stderr, "MTP speculation: %u two-token passes, draft kept in %u (%.1f %%), %u single steps; %.3f tokens per pass; MTP block %.2f ms per step (%u steps; %.2f s over the prompt positions, in the prompt time)\n",
-                        res.mtp_rounds, res.mtp_hit1, res.mtp_rounds ? 100.0 * res.mtp_hit1 / res.mtp_rounds : 0.0, res.steps - res.mtp_rounds,
+                fprintf(stderr, "MTP speculation: %u two-token passes, draft kept in %u (%.1f %%), %u single steps (%u gated); %.3f tokens per pass; MTP block %.2f ms per step (%u steps; %.2f s over the prompt positions, in the prompt time)\n",
+                        res.mtp_rounds, res.mtp_hit1, res.mtp_rounds ? 100.0 * res.mtp_hit1 / res.mtp_rounds : 0.0, res.steps - res.mtp_rounds, res.mtp_gated,
                         res.mtp_rounds ? 1.0 + (double)res.mtp_hit1 / res.mtp_rounds : 0.0, res.mtp_steps > n ? res.mtp_ms / (res.mtp_steps - n) : 0.0, res.mtp_steps, res.mtp_prompt_s);
             if (mtp == 2 && depth == 2)
-                fprintf(stderr, "MTP speculation, depth 2: %u passes (%u of three tokens), first draft kept in %u (%.1f %%), both in %u (%.1f %%), %u single steps; %.3f tokens per pass; "
+                fprintf(stderr, "MTP speculation, depth 2: %u passes (%u of three tokens), first draft kept in %u (%.1f %%), both in %u (%.1f %%), %u single steps (%u gated); %.3f tokens per pass; "
                         "MTP block %.2f ms per step (%u steps; %.2f s over the prompt positions, in the prompt time)\n",
                         res.mtp_rounds, res.mtp_three, res.mtp_hit1, res.mtp_rounds ? 100.0 * res.mtp_hit1 / res.mtp_rounds : 0.0, res.mtp_hit2,
-                        res.mtp_rounds ? 100.0 * res.mtp_hit2 / res.mtp_rounds : 0.0, res.steps - res.mtp_rounds,
+                        res.mtp_rounds ? 100.0 * res.mtp_hit2 / res.mtp_rounds : 0.0, res.steps - res.mtp_rounds, res.mtp_gated,
                         res.mtp_rounds ? 1.0 + (double)(res.mtp_hit1 + res.mtp_hit2) / res.mtp_rounds : 0.0, res.mtp_steps > n ? res.mtp_ms / (res.mtp_steps - n) : 0.0, res.mtp_steps, res.mtp_prompt_s);
             if (mtp == 1 && res.mtp_rounds)
                 fprintf(stderr, "MTP measure (drafts not used): %u rounds, depth 1 accepted %u (%.1f %%), depth 1 and 2 accepted %u (%.1f %%); tokens per round %.3f at depth 1, %.3f at depth 2; "
@@ -544,7 +577,7 @@ static int ids_are(const rl_tokenizer *tk, const char *text, int special, const 
  * unicode_regex_split_custom_qwen35 / _qwen2 and its ignore_merges rule; the real vocabulary is compared with llama.cpp
  * itself by scripts/dev/qwen4_tokenizer_check.sh. */
 static int text_selftest(char *summary, size_t cap) {
-    static const rl_qwen4_fixture fx = { 256u, 2u, 32u, 40u, 8u, 3u, 256u, 4u, 2u, 64u, 16u, 2u, 32u, 8u, 2u, 4u, 64u, 2u, 4u, 9u, 64u, 4u, 4u, 1u, 1, 1 };
+    static const rl_qwen4_fixture fx = { 256u, 2u, 32u, 40u, 8u, 3u, 256u, 4u, 2u, 64u, 16u, 2u, 32u, 8u, 2u, 4u, 64u, 2u, 4u, 9u, 64u, 4u, 4u, 1u, 1, 1, 0u };
     char path[256] = "", err[512] = "", chat[256];
 #define FAIL(...) do { fprintf(stderr, "text selftest failed: " __VA_ARGS__); fprintf(stderr, "\n"); rl_qwen4_fixture_temp_remove(path); return 0; } while (0)
     if (!rl_qwen4_fixture_temp_path(path, sizeof(path))) { path[0] = '\0'; FAIL("cannot create a private temporary directory"); }
@@ -616,31 +649,36 @@ static int text_selftest(char *summary, size_t cap) {
     enum { NEW = 8 };
     uint32_t out_a[NEW], out_b[NEW];
     gen_result ra, rb;
-    int gen_ok = ok && generate(path, NULL, 0u, 2, 0, 0u, 0u, tk, prompt, n_prompt, NEW, NULL, out_a, &ra, err, sizeof(err), 0, 1, 0.0f) &&
-                 generate(path, NULL, 0u, 2, 0, 0u, 0u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 0, 1, 0.0f);
+    int gen_ok = ok && generate(path, NULL, 0u, 2, 0, 0u, 0u, tk, prompt, n_prompt, NEW, NULL, out_a, &ra, err, sizeof(err), 0, 1, 0.0f, 0.0f) &&
+                 generate(path, NULL, 0u, 2, 0, 0u, 0u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 0, 1, 0.0f, 0.0f);
     gen_ok = gen_ok && ra.n_new == rb.n_new && ra.eos == rb.eos && (ra.eos || ra.n_new == NEW) && memcmp(out_a, out_b, ra.n_new * sizeof(uint32_t)) == 0;
     const char *metal_note = "";
 #ifdef RL_QWEN4_METAL
     if (gen_ok) {
-        gen_ok = generate(path, NULL, 0u, 2, 1, 64u, 0u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 0, 1, 0.0f);
+        gen_ok = generate(path, NULL, 0u, 2, 1, 64u, 0u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 0, 1, 0.0f, 0.0f);
         if (gen_ok && (ra.n_new != rb.n_new || ra.eos != rb.eos || memcmp(out_a, out_b, ra.n_new * sizeof(uint32_t)) != 0)) {
             gen_ok = 0; snprintf(err, sizeof(err), "the Metal backend's greedy ids differ from the CPU reference's");
         }
         /* the MTP block measuring beside the trunk: the same ids again, and every round counted */
-        gen_ok = gen_ok && generate(path, NULL, 0u, 2, 1, 64u, 3u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 1, 1, 0.0f);
+        gen_ok = gen_ok && generate(path, NULL, 0u, 2, 1, 64u, 3u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 1, 1, 0.0f, 0.0f);
         if (gen_ok && (ra.n_new != rb.n_new || memcmp(out_a, out_b, ra.n_new * sizeof(uint32_t)) != 0 || rb.mtp_steps != n_prompt + 2u * (rb.n_new - 1u) ||
                        (rb.n_new >= 3u && rb.mtp_rounds != rb.n_new - 3u))) {
             gen_ok = 0; snprintf(err, sizeof(err), "--mtp-measure changed the greedy ids or miscounted (%u MTP steps, %u rounds)", rb.mtp_steps, rb.mtp_rounds);
         }
         /* speculation: the same ids, the passes and the kept drafts counted */
         for (int depth = 1; depth <= 2; ++depth) {
-            gen_ok = gen_ok && generate(path, NULL, 0u, 2, 1, 64u, 0u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 2, depth, 0.0f);
+            gen_ok = gen_ok && generate(path, NULL, 0u, 2, 1, 64u, 0u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 2, depth, 0.0f, 0.0f);
             if (gen_ok && (ra.n_new != rb.n_new || memcmp(out_a, out_b, ra.n_new * sizeof(uint32_t)) != 0 || rb.mtp_rounds == 0u || rb.mtp_hit1 > rb.mtp_rounds ||
                            rb.mtp_hit2 > rb.mtp_hit1 || (depth == 1 && rb.mtp_hit2))) {
                 gen_ok = 0; snprintf(err, sizeof(err), "--mtp --mtp-depth %d changed the greedy ids or ran no pass (%u passes, %u and %u kept)", depth, rb.mtp_rounds, rb.mtp_hit1, rb.mtp_hit2);
             }
         }
-        metal_note = ", Metal backend: the same ids, also with the MTP block measuring beside it and speculating at depth 1 and 2";
+        /* every draft gated (no probability reaches 2): the same ids, single steps only */
+        gen_ok = gen_ok && generate(path, NULL, 0u, 2, 1, 64u, 0u, tk, prompt, n_prompt, NEW, NULL, out_b, &rb, err, sizeof(err), 2, 2, 0.0f, 2.0f);
+        if (gen_ok && (ra.n_new != rb.n_new || memcmp(out_a, out_b, ra.n_new * sizeof(uint32_t)) != 0 || rb.mtp_rounds != 0u || (rb.n_new > 1u && !rb.mtp_gated))) {
+            gen_ok = 0; snprintf(err, sizeof(err), "--mtp-pmin1 changed the greedy ids or let a pass through (%u passes, %u gated)", rb.mtp_rounds, rb.mtp_gated);
+        }
+        metal_note = ", Metal backend: the same ids, also with the MTP block measuring beside it, speculating at depth 1 and 2 and with every draft gated";
     }
 #endif
     free(prompt);
@@ -680,6 +718,24 @@ static int selftest(void) {
     prev[0] = -1; prev[1] = -1;
     rl_qwen4_ple_rows(&in, mult, off, vocab, 5, prev, rows0);
     if (rows[0] != 5 || rows[2] != 2000 + 97 % 70 || memcmp(rows, rows0, sizeof(rows)) != 0) { fprintf(stderr, "PLE hash EOS cut selftest failed\n"); return 1; }
+    {   /* --tokens: a list, what is no id refused, and a file of more ids than the 65536 the array once held (dev87) */
+        uint32_t n = 0, *ids = load_tokens("5, 6,\n4294967295,", &n);
+        int ok = ids && n == 3u && ids[0] == 5u && ids[1] == 6u && ids[2] == UINT32_MAX;
+        free(ids);
+        ok = ok && !load_tokens("5,x", &n) && !load_tokens("5,-6", &n) && !load_tokens("5.5", &n) && !load_tokens("4294967296", &n);
+        char path[256] = "", arg[260];
+        ok = ok && rl_qwen4_fixture_temp_path(path, sizeof(path));
+        FILE *f = ok ? fopen(path, "wb") : NULL;
+        for (uint32_t i = 0; f && i < 70000u; ++i) fprintf(f, "%u%s", i, i % 16u == 15u ? "\n" : ",");
+        ok = f && fclose(f) == 0;
+        snprintf(arg, sizeof(arg), "@%s", path);
+        ids = ok ? load_tokens(arg, &n) : NULL;
+        ok = ids && n == 70000u;
+        for (uint32_t i = 0; ok && i < n; ++i) ok = ids[i] == i;
+        free(ids);
+        if (path[0]) rl_qwen4_fixture_temp_remove(path);
+        if (!ok) { fprintf(stderr, "--tokens selftest failed\n"); return 1; }
+    }
     char text[512];
     if (!text_selftest(text, sizeof(text))) return 1;
     printf("redlite-qwen4 selftest: OK (IQ4_NL, BF16, n-gram hash; %s)\n", text);
@@ -699,6 +755,32 @@ static void top5(const float *x, uint32_t n, uint32_t *ids) {
     }
 }
 
+/* dev87, --state-from P: the first P ids through the Metal prefill (chunks of 2048), the MTP block over them too with h
+ * (then h: the trunk's residual at P - 1, the block's next input). The comparisons then start at P, the reference from a
+ * copy of this state (rl_qwen4_metal_to_cpu): they show that the two backends agree from P on, not that the state at P is
+ * right, which only another implementation that read the same ids can show (parity --ref with --state-from). */
+static int metal_prefix(rl_qwen4 *m, const uint32_t *tokens, uint32_t P, float *h, char *err, size_t cap) {
+    const size_t W = (size_t)rl_qwen4_get_info(m)->hc * rl_qwen4_get_info(m)->hidden;
+    const uint32_t B = 2048u;
+    float *res = h ? (float *)malloc((size_t)(B + 1u) * W * sizeof(float)) : NULL;   /* [0]: the residual before the chunk */
+    rl_qwen4_trace *tr = h ? (rl_qwen4_trace *)calloc(B, sizeof(rl_qwen4_trace)) : NULL;
+    int ok = !h || (res && tr);
+    if (!ok) snprintf(err, cap, "out of memory");
+    const double t0 = now_ms();
+    if (ok && h) memset(res, 0, W * sizeof(float));
+    for (uint32_t i = 0; ok && i < P;) {
+        const uint32_t c = P - i < B ? P - i : B;
+        for (uint32_t k = 0; h && k < c; ++k) tr[k].residual = res + (size_t)(k + 1u) * W;
+        ok = rl_qwen4_metal_prefill(m, tokens + i, c, NULL, tr, err, cap) && (!h || rl_qwen4_metal_mtp_fill(m, res, tokens + i, c, i, err, cap));
+        if (ok && h) memcpy(res, res + (size_t)c * W, W * sizeof(float));
+        i += c;
+    }
+    if (ok && h) memcpy(h, res, W * sizeof(float));
+    free(res); free(tr);
+    if (ok) printf("state from Metal: %u ids in chunks of %u, %.1f s\n", P, B, (now_ms() - t0) / 1000.0);
+    return ok;
+}
+
 /* The Metal backend against the CPU reference, each with its own state, on the same tokens. The reference follows
  * Metal's experts and blocks where they differ by a near-tie (float32 on the GPU, double on the CPU) and counts it;
  * any other difference of the sets fails. batch != 0: the prompt goes through the batched prefill in chunks of batch
@@ -708,30 +790,34 @@ static void top5(const float *x, uint32_t n, uint32_t *ids) {
  * the pass's first `good` ids the true ones and the rest another id (good cycles from depth + 1 down to 1, so with depth
  * 2 a third of the passes keep three rows, a third two and a third one), the others taken back. Every kept row must be
  * bit-identical to the reference, and the state after every pass and take-back must hash as the reference's after the
- * same ids (the DeltaNet states, the n-gram ring and history, the positions; the K/V the later rows read). */
-static int metal_verify(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, uint32_t cache_mib, uint32_t depth) {
+ * same ids (the DeltaNet states, the n-gram ring and history, the positions; the K/V the later rows read). from: the ids
+ * before it go through the prefill once, and both runs start from a mark there. */
+static int metal_verify(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, uint32_t cache_mib, uint32_t depth, uint32_t from) {
     const rl_qwen4_info *in = rl_qwen4_get_info(m);
     const size_t V = in->vocab, W = (size_t)in->hc * in->hidden;
     const uint32_t rows = depth + 1u;
     char err[512] = "";
-    float *ref = (float *)malloc((size_t)n * V * sizeof(float)), *ref_h = (float *)malloc((size_t)n * W * sizeof(float));
+    float *ref = (float *)malloc((size_t)(n - from) * V * sizeof(float)), *ref_h = (float *)malloc((size_t)(n - from) * W * sizeof(float));
     float *lg = (float *)malloc(3u * V * sizeof(float)), *hh = (float *)malloc(3u * W * sizeof(float));
-    uint64_t *ref_hash = (uint64_t *)malloc((size_t)n * sizeof(uint64_t));
+    uint64_t *ref_hash = (uint64_t *)malloc((size_t)(n - from) * sizeof(uint64_t));
     uint32_t passes = 0, backs = 0, singles = 0, bad = 0, rows_cmp = 0, states = 0, kept_n[4] = {0, 0, 0, 0}, first_sparse = UINT32_MAX;
     int rc = 1;
-    if (!ref || !ref_h || !lg || !hh || !ref_hash || n < 2u || (depth != 1u && depth != 2u)) { fprintf(stderr, "metal-parity --verify needs --tokens (two or more) and --mtp-depth 1 or 2\n"); goto done; }
+    if (!ref || !ref_h || !lg || !hh || !ref_hash || n - from < 2u || (depth != 1u && depth != 2u)) { fprintf(stderr, "metal-parity --verify needs --tokens (two or more) and --mtp-depth 1 or 2\n"); goto done; }
     if (!rl_qwen4_metal_open(m, cache_mib, err, sizeof(err))) { fprintf(stderr, "Metal open failed: %s\n", err); goto done; }
     rl_qwen4_metal_stats st;
     rl_qwen4_metal_get_stats(m, &st);
     if (!st.verify || (depth == 2u && !st.verify3)) { fprintf(stderr, "the Metal backend runs no MTP verify of depth %u with this cache (GPU-routed decode with the block's experts resident)\n", depth); goto close; }
-    for (uint32_t i = 0; i < n; ++i) {
+    if (from && (!metal_prefix(m, tokens, from, NULL, err, sizeof(err)) || !rl_qwen4_metal_mark(m, err, sizeof(err)))) { fprintf(stderr, "prefix: %s\n", err); goto close; }
+    for (uint32_t i = from; i < n; ++i) {
         rl_qwen4_trace t;
-        memset(&t, 0, sizeof(t)); t.residual = ref_h + (size_t)i * W;
-        if (!rl_qwen4_metal_step(m, tokens[i], ref + (size_t)i * V, &t, err, sizeof(err))) { fprintf(stderr, "step %u: %s\n", i, err); goto close; }
-        ref_hash[i] = rl_qwen4_metal_state_hash(m);
+        memset(&t, 0, sizeof(t)); t.residual = ref_h + (size_t)(i - from) * W;
+        if (!rl_qwen4_metal_step(m, tokens[i], ref + (size_t)(i - from) * V, &t, err, sizeof(err))) { fprintf(stderr, "step %u: %s\n", i, err); goto close; }
+        ref_hash[i - from] = rl_qwen4_metal_state_hash(m);
     }
-    rl_qwen4_metal_reset(m);
-    for (uint32_t i = 0; i < n;) {
+    if (!from) rl_qwen4_metal_reset(m);
+    else if (!rl_qwen4_metal_rewind(m, err, sizeof(err))) { fprintf(stderr, "rewind: %s\n", err); goto close; }
+    double rel;
+    for (uint32_t i = from; i < n;) {
         const uint32_t k = n - i < rows ? n - i : rows;   /* the last ids: a shorter pass */
         const uint32_t good = k - passes % k;
         uint32_t toks[3];
@@ -742,7 +828,7 @@ static int metal_verify(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, uint32_
             rl_qwen4_trace t;
             memset(&t, 0, sizeof(t)); t.residual = hh;
             if (!rl_qwen4_metal_step(m, tokens[i], lg, &t, err, sizeof(err))) { fprintf(stderr, "step %u: %s\n", i, err); goto close; }
-            if (memcmp(lg, ref + (size_t)i * V, V * sizeof(float)) != 0 || memcmp(hh, ref_h + (size_t)i * W, W * sizeof(float)) != 0) {
+            if (memcmp(lg, ref + (size_t)(i - from) * V, V * sizeof(float)) != 0 || memcmp(hh, ref_h + (size_t)(i - from) * W, W * sizeof(float)) != 0) {
                 printf("  step %u after the passes: DIFFERENT\n", i); bad++;
             }
             singles++; i++;
@@ -751,8 +837,8 @@ static int metal_verify(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, uint32_
         passes++;
         if ((i + k) / in->kpool > in->idx_top_k / in->kpool && first_sparse == UINT32_MAX) first_sparse = i;
         for (uint32_t r = 0; r < good; ++r, ++rows_cmp)
-            if (memcmp(lg + r * V, ref + (size_t)(i + r) * V, V * sizeof(float)) != 0 || memcmp(hh + r * W, ref_h + (size_t)(i + r) * W, W * sizeof(float)) != 0) {
-                printf("  pass at %u, row %u: DIFFERENT (logits max abs %.3e)\n", i, r, max_diff(lg + r * V, ref + (size_t)(i + r) * V, V, NULL)); bad++;
+            if (memcmp(lg + r * V, ref + (size_t)(i - from + r) * V, V * sizeof(float)) != 0 || memcmp(hh + r * W, ref_h + (size_t)(i - from + r) * W, W * sizeof(float)) != 0) {
+                printf("  pass at %u, row %u: DIFFERENT (logits max abs %.3e)\n", i, r, max_diff(lg + r * V, ref + (size_t)(i - from + r) * V, V, &rel)); bad++;
             }
         if (good < k) {
             if (!rl_qwen4_metal_take_back(m, k - good, err, sizeof(err))) { fprintf(stderr, "take-back at %u: %s\n", i, err); goto close; }
@@ -760,14 +846,14 @@ static int metal_verify(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, uint32_
         }
         kept_n[good]++;
         states++;
-        if (rl_qwen4_metal_state_hash(m) != ref_hash[i + good - 1u]) { printf("  state after the pass at %u (%u of %u rows kept): DIFFERENT\n", i, good, k); bad++; }
+        if (rl_qwen4_metal_state_hash(m) != ref_hash[i - from + good - 1u]) { printf("  state after the pass at %u (%u of %u rows kept): DIFFERENT\n", i, good, k); bad++; }
         i += good;
     }
     char sparse[64] = "none past the indexer's top-k";
     if (first_sparse != UINT32_MAX) snprintf(sparse, sizeof(sparse), "past the indexer's top-k from position %u", first_sparse);
-    printf("MTP verify, depth %u, vs single Metal steps (%u ids, expert cache %u MiB): %s: %u passes of up to %u rows (%s), "
+    printf("MTP verify, depth %u, vs single Metal steps (%u ids from position %u, expert cache %u MiB): %s: %u passes of up to %u rows (%s), "
            "three rows kept in %u, two in %u, one in %u (%u take-backs), %u single steps; %u rows and %u states compared, %u not bit-identical\n",
-           depth, n, cache_mib, bad || !passes ? "FAILED" : "OK", passes, rows, sparse, kept_n[3], kept_n[2], kept_n[1],
+           depth, n - from, from, cache_mib, bad || !passes ? "FAILED" : "OK", passes, rows, sparse, kept_n[3], kept_n[2], kept_n[1],
            backs, singles, rows_cmp, states, bad);
     rc = bad || !passes ? 1 : 0;
 close:
@@ -777,7 +863,7 @@ done:
     return rc;
 }
 
-static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, uint32_t max_new, uint32_t cache_mib, uint32_t batch, int mtp) {
+static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, uint32_t max_new, uint32_t cache_mib, uint32_t batch, int mtp, uint32_t from) {
     const rl_qwen4_info *in = rl_qwen4_get_info(m);
     char err[512] = "";
     const size_t W = (size_t)in->hc * in->hidden, n_route = (size_t)in->n_layer * in->top_k;
@@ -809,16 +895,23 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
         rl_qwen4_metal_get_stats(m, &st);
         if (!st.mtp) { fprintf(stderr, "the Metal backend runs no MTP block with this cache (GPU routing needs the block's experts resident too)\n"); rl_qwen4_metal_close(m); return 1; }
     }
+    if (from) {   /* both from Metal's state at `from`, the MTP block from the same residual */
+        if (!metal_prefix(m, tokens, from, mtp ? hp_m : NULL, err, sizeof(err)) || !rl_qwen4_metal_to_cpu(m, err, sizeof(err))) {
+            fprintf(stderr, "state from Metal at %u: %s\n", from, err); rl_qwen4_metal_close(m); return 1;
+        }
+        memcpy(hp_c, hp_m, W * sizeof(float));
+    }
     uint32_t ties = 0, mismatches = 0, sel_ties = 0, sel_mismatches = 0, argmax_fail = 0, next = 0, done = 0;
-    double worst_logit = 0.0, worst_layer_rel = 0.0, ms_m = 0.0, ms_c = 0.0;
+    double worst_logit = 0.0, worst_layer_rel = 0.0, ms_m = 0.0, ms_c = 0.0, kl_worst = 0.0, kl_sum = 0.0;
+    uint32_t kl_n = 0;
     uint64_t bytes_before = 0, bytes_last = 0;
     uint32_t chunk_end = 0;
     double chunk_ms = 0.0;
     int rc = 0;
-    for (uint32_t i = 0; i < total; ++i) {
+    for (uint32_t i = from; i < total; ++i) {
         const uint32_t tok = i < n_tokens ? tokens[i] : next;
         const int pre = batch && i < n_tokens;   /* this token came through a prefill chunk */
-        const uint32_t slot = pre ? i % batch : 0u;
+        const uint32_t slot = pre ? (i - from) % batch : 0u;
         rl_qwen4_trace tc;
         rl_qwen4_metal_stats st;
         memset(&tc, 0, sizeof(tc));
@@ -841,12 +934,12 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
         const int has_logits = i == chunk_end;
         const float *lay_t = lay_m + (size_t)slot * in->n_layer * W;
         tc.layers = lay_c; tc.final_norm = fin_c; tc.residual = mtp ? res_c : NULL;
-        tc.router_ref = (const int32_t *)ids_m + (size_t)slot * n_route; tc.router_tie_rel = 1e-4f;
+        tc.router_ref = (const int32_t *)ids_m + (size_t)slot * n_route; tc.router_tie_rel = Q4_ROUTER_TIE_REL;
         tc.sel_ref = sel_m + (size_t)slot * n_sel; tc.sel_tie_rel = 5e-4f;
         const double t1 = now_ms();
         if (!rl_qwen4_cpu_step(m, tok, log_c, &tc, err, sizeof(err))) { fprintf(stderr, "CPU step %u failed: %s\n", i, err); rc = 1; break; }
         const double t2 = now_ms();
-        if (i) { ms_m += chunk_ms; ms_c += t2 - t1; }   /* the first token pays the first expert loads and page faults */
+        if (i > from) { ms_m += chunk_ms; ms_c += t2 - t1; }   /* the first token pays the first expert loads and page faults */
         ties += tc.router_ties; mismatches += tc.router_mismatches; sel_ties += tc.sel_ties; sel_mismatches += tc.sel_mismatches;
         double rel = 0.0, layer_rel = 0.0, final_rel = 0.0, logit_rel = 0.0;
         uint32_t layer_at = 0;
@@ -857,13 +950,18 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
         }
         if (!has_logits) {   /* inside a prefill chunk: no logits of its own */
             printf("token[%u]=%u attended %u | prefill chunk, no logits | layers worst rel %.2e at %u | CPU %.0f ms\n", i, tok, tr[slot].attended, layer_rel, layer_at, t2 - t1);
+            if (tc.router_ties || tc.router_mismatches) printf("  router near-ties (the reference follows Metal) %u, expert set mismatches %u (largest gap %.2e)\n", tc.router_ties, tc.router_mismatches, (double)tc.router_gap);
+            if (tc.sel_ties || tc.sel_mismatches) printf("  block choice near-ties (the reference follows Metal) %u, block set mismatches %u (largest gap %.2e of the best score)\n", tc.sel_ties, tc.sel_mismatches, (double)tc.sel_gap);
             if (layer_rel > worst_layer_rel) worst_layer_rel = layer_rel;
             done++;
             continue;
         }
         max_diff(fin_m, fin_c, in->hidden, &final_rel);
         const double d_logit = max_diff(log_m, log_c, in->vocab, &logit_rel);
-        const uint32_t a = argmax(log_m, in->vocab), b = argmax(log_c, in->vocab);
+        const uint32_t a = rl_argmax(log_m, in->vocab), b = rl_argmax(log_c, in->vocab);
+        const double kl = kl_div(log_c, log_m, in->vocab);
+        if (kl > kl_worst) kl_worst = kl;
+        kl_sum += kl; kl_n++;
         printf("token[%u]=%u attended %u | argmax Metal %u, CPU %u %s | layers worst rel %.2e at %u | final rel %.2e | logits max abs %.3e | Metal %.1f ms%s, CPU %.0f ms | expert bytes read %llu\n",
                i, tok, tr[slot].attended, a, b, a == b ? "same" : "DIFFERENT", layer_rel, layer_at, final_rel, d_logit, chunk_ms, pre ? " (chunk / tokens)" : "", t2 - t1,
                (unsigned long long)bytes_last);
@@ -876,13 +974,13 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
             rl_qwen4_trace mm, mc;
             memset(&mm, 0, sizeof(mm)); memset(&mc, 0, sizeof(mc));
             mm.router_ids = mids_m;
-            mc.router_ids = mids_c; mc.router_ref = (const int32_t *)mids_m; mc.router_tie_rel = 1e-4f;
+            mc.router_ids = mids_c; mc.router_ref = (const int32_t *)mids_m; mc.router_tie_rel = Q4_ROUTER_TIE_REL;
             if (!rl_qwen4_metal_mtp_step(m, hp_m, tok, i, mlog_m, ho_m, &mm, err, sizeof(err)) ||
                 !rl_qwen4_cpu_mtp_step(m, hp_c, tok, i, mlog_c, ho_c, &mc, err, sizeof(err))) { fprintf(stderr, "MTP step %u failed: %s\n", i, err); rc = 1; break; }
             double mrel = 0.0, hrel = 0.0;
             const double md = max_diff(mlog_m, mlog_c, in->vocab, &mrel);
             max_diff(ho_m, ho_c, W, &hrel);
-            const uint32_t ma = argmax(mlog_m, in->vocab), mb = argmax(mlog_c, in->vocab);
+            const uint32_t ma = rl_argmax(mlog_m, in->vocab), mb = rl_argmax(mlog_c, in->vocab);
             printf("  mtp[%u] argmax Metal %u, CPU %u %s | trunk argmax %u | logits max abs %.3e | residual rel %.2e%s\n", i, ma, mb, ma == mb ? "same" : "DIFFERENT",
                    a, md, hrel, mc.router_mismatches ? " | EXPERT SET MISMATCH" : mc.router_ties ? " | router near-tie" : "");
             mtp_argmax_fail += ma != mb; mtp_ties += mc.router_ties; mtp_mismatches += mc.router_mismatches; mtp_agree += ma == a; mtp_n++;
@@ -916,8 +1014,8 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
                    mok ? "OK" : "FAILED", mtp_n, mtp_argmax_fail, mtp_worst_logit, mtp_worst_res, mtp_ties, mtp_mismatches, mtp_agree, mtp_n, (unsigned long long)st.mtp_steps);
             ok = ok && mok;
         }
-        printf("metal-parity: %s (%u tokens, argmax mismatches %u, worst logit abs %.3e, worst layer rel %.2e, router near-ties %u, expert set mismatches %u, block near-ties %u, block set mismatches %u)\n",
-               ok ? "OK" : "FAILED", done, argmax_fail, worst_logit, worst_layer_rel, ties, mismatches, sel_ties, sel_mismatches);
+        printf("metal-parity: %s (%u tokens, argmax mismatches %u, worst logit abs %.3e, worst layer rel %.2e, router near-ties %u, expert set mismatches %u, block near-ties %u, block set mismatches %u, KL worst %.2e mean %.2e)\n",
+               ok ? "OK" : "FAILED", done, argmax_fail, worst_logit, worst_layer_rel, ties, mismatches, sel_ties, sel_mismatches, kl_worst, kl_n ? kl_sum / kl_n : 0.0);
         rc = ok ? 0 : 1;
     }
     rl_qwen4_metal_close(m);
@@ -930,24 +1028,29 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "selftest") == 0) return selftest();
     if (argc < 3) {
-        fprintf(stderr, "usage: redlite-qwen4 audit|parity|greedy MODEL [--tokens IDS] [--ref DUMP] [--ref-from N] [--router-ref FILE] [--sel-ref FILE] [--mtp-ref DUMP [--mtp-eh-ref]] [--max-tokens N] [--context N] [--threads N] [--ple FILE]\n"
+        fprintf(stderr, "usage: redlite-qwen4 audit|parity|greedy MODEL [--tokens IDS] [--ref DUMP] [--ref-from N] [--state-from P] [--router-ref FILE] [--sel-ref FILE] [--mtp-ref DUMP [--mtp-eh-ref]] [--max-tokens N] [--context N] [--threads N] [--ple FILE]\n"
                         "       redlite-qwen4 tokenize MODEL --text TEXT | --file FILE [--no-special] [--chat] | --chat-json FILE\n"
-                        "       redlite-qwen4 generate MODEL --prompt TEXT [--chat] [--metal [--batch N] [--mtp [--mtp-depth 2 [--mtp-pmin P]] | --mtp-measure]] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
-                        "       redlite-qwen4 metal-parity MODEL --tokens IDS [--batch N | --mtp | --verify [--mtp-depth 2]] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
+                        "       redlite-qwen4 generate MODEL --prompt TEXT [--chat] [--metal [--kv f32|f16] [--batch N] [--mtp [--mtp-depth 2 [--mtp-pmin P]] [--mtp-pmin1 P] | --mtp-measure]] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
+                        "       redlite-qwen4 metal-parity MODEL --tokens IDS [--state-from P] [--batch N | --mtp | --verify [--mtp-depth 2]] [--kv f32|f16] [--max-tokens N] [--cache-mib N] [--context N] [--threads N] [--ple FILE]\n"
                         "       redlite-qwen4 selftest\n");
         return 2;
     }
     const char *cmd = argv[1], *path = argv[2];
+    const char *kv = arg_value(argc, argv, "--kv", NULL);   /* dev87: the Metal backend's K/V type; the CPU reference stays float32 */
+    if (kv && strcmp(kv, "f16") != 0 && strcmp(kv, "f32") != 0) { fprintf(stderr, "--kv is f32 or f16\n"); return 2; }
+    if (kv) setenv("RL_QWEN4_KV_F16", strcmp(kv, "f16") == 0 ? "1" : "0", 1);
     if (strcmp(cmd, "tokenize") == 0 || strcmp(cmd, "generate") == 0) return text_command(argc, argv);
     char err[512] = "";
-    static uint32_t tokens[65536];   /* dev86 stage 6: parity runs past 4096 positions */
-    const uint32_t n_tokens = parse_tokens(arg_value(argc, argv, "--tokens", ""), tokens, 65536u);
+    uint32_t n_tokens = 0, *tokens = load_tokens(arg_value(argc, argv, "--tokens", ""), &n_tokens);
+    if (!tokens) return 2;
     const uint32_t max_new = (uint32_t)strtoul(arg_value(argc, argv, "--max-tokens", "0"), NULL, 10);
+    const uint32_t from = (uint32_t)strtoul(arg_value(argc, argv, "--state-from", "0"), NULL, 10);
+    if (from && from >= n_tokens) { fprintf(stderr, "--state-from %u: there are %u ids\n", from, n_tokens); free(tokens); return 2; }
     uint32_t context = (uint32_t)strtoul(arg_value(argc, argv, "--context", "0"), NULL, 10);
     if (!context) context = n_tokens + max_new > 64u ? n_tokens + max_new : 64u;
     rl_qwen4 *m = NULL;
     if (!rl_qwen4_open(path, arg_value(argc, argv, "--ple", NULL), context, atoi(arg_value(argc, argv, "--threads", "0")), &m, err, sizeof(err))) {
-        fprintf(stderr, "open failed: %s\n", err); return 1;
+        fprintf(stderr, "open failed: %s\n", err); free(tokens); return 1;
     }
     const rl_qwen4_info *in = rl_qwen4_get_info(m);
     int rc = 0;
@@ -965,7 +1068,7 @@ int main(int argc, char **argv) {
         for (uint32_t i = 0; !rc && i < n_tokens + max_new; ++i) {
             const uint32_t tok = i < n_tokens ? tokens[i] : next;
             if (!rl_qwen4_cpu_step(m, tok, logits, NULL, err, sizeof(err))) { fprintf(stderr, "step %u failed: %s\n", i, err); rc = 1; break; }
-            next = argmax(logits, in->vocab);
+            next = rl_argmax(logits, in->vocab);
             if (i + 1u == n_tokens) printf("generated:");
             if (i + 1u >= n_tokens && i + 1u < n_tokens + max_new) { printf(" %u", next); fflush(stdout); }
         }
@@ -974,9 +1077,9 @@ int main(int argc, char **argv) {
     } else if (strcmp(cmd, "metal-parity") == 0) {
 #ifdef RL_QWEN4_METAL
         if (has_flag(argc, argv, "--verify")) rc = metal_verify(m, tokens, n_tokens, (uint32_t)strtoul(arg_value(argc, argv, "--cache-mib", "4096"), NULL, 10),
-                                                                (uint32_t)strtoul(arg_value(argc, argv, "--mtp-depth", "1"), NULL, 10));
+                                                                (uint32_t)strtoul(arg_value(argc, argv, "--mtp-depth", "1"), NULL, 10), from);
         else rc = metal_parity(m, tokens, n_tokens, max_new, (uint32_t)strtoul(arg_value(argc, argv, "--cache-mib", "4096"), NULL, 10),
-                               (uint32_t)strtoul(arg_value(argc, argv, "--batch", "0"), NULL, 10), has_flag(argc, argv, "--mtp"));
+                               (uint32_t)strtoul(arg_value(argc, argv, "--batch", "0"), NULL, 10), has_flag(argc, argv, "--mtp"), from);
 #else
         fprintf(stderr, "this redlite-qwen4 was built without the Metal backend (macOS only)\n"); rc = 2;
 #endif
@@ -998,9 +1101,19 @@ int main(int argc, char **argv) {
         int32_t *sel = (int32_t *)malloc((size_t)in->n_attention * n_top * sizeof(int32_t));
         if (sel_path && !sel_ref) { fprintf(stderr, "cannot read %s\n", sel_path); rc = 2; }
         if (router_path && !router_ref) { fprintf(stderr, "cannot read %s\n", router_path); rc = 2; }
-        double worst_logit = 0.0, worst_layer_rel = 0.0;
+        double worst_logit = 0.0, worst_layer_rel = 0.0, worst_kl = 0.0, sum_kl = 0.0;
         uint32_t argmax_fail = 0, compared = 0;
-        const uint32_t ref_from = (uint32_t)strtoul(arg_value(argc, argv, "--ref-from", "0"), NULL, 10);
+        const uint32_t ref_from = (uint32_t)strtoul(arg_value(argc, argv, "--ref-from", from ? arg_value(argc, argv, "--state-from", "0") : "0"), NULL, 10);
+        if (from && !rc) {   /* dev87: the reference from Metal's state; the oracle's router and block files then start there too (its --prefix-batch) */
+#ifdef RL_QWEN4_METAL
+            if (ref_from < from || arg_value(argc, argv, "--mtp-ref", NULL)) { fprintf(stderr, "--state-from: the dump must start at it or later, and --mtp-ref is not read\n"); rc = 2; }
+            else if (!rl_qwen4_metal_open(m, (uint32_t)strtoul(arg_value(argc, argv, "--cache-mib", "4096"), NULL, 10), err, sizeof(err)) ||
+                     !metal_prefix(m, tokens, from, NULL, err, sizeof(err)) || !rl_qwen4_metal_to_cpu(m, err, sizeof(err))) { fprintf(stderr, "state from Metal at %u: %s\n", from, err); rc = 1; }
+            rl_qwen4_metal_close(m);
+#else
+            fprintf(stderr, "--state-from needs the Metal backend (macOS)\n"); rc = 2;
+#endif
+        }
         /* dev86: the MTP block, fed (h_{i-1}, x_i) at position i as llama.cpp's draft-mtp driver feeds it */
         const char *mtp_path = arg_value(argc, argv, "--mtp-ref", NULL);
         FILE *mtp_ref = mtp_path ? fopen(mtp_path, "rb") : NULL;
@@ -1013,14 +1126,14 @@ int main(int argc, char **argv) {
         if (mtp_path && (!mtp_ref || !h_prev || !h_cur || !mtp_mine || !mtp_theirs || !in->has_mtp)) { fprintf(stderr, "--mtp-ref needs a readable dump and a model with the MTP block\n"); rc = 2; }
         double mtp_worst_logit = 0.0, mtp_worst_res = 0.0, mtp_worst_eh = 0.0;
         uint32_t mtp_argmax_fail = 0, mtp_agree_mine = 0, mtp_agree_theirs = 0, mtp_ties = 0, mtp_mismatches = 0;
-        for (uint32_t i = 0; !rc && i < n_tokens; ++i) {
+        for (uint32_t i = from; !rc && i < n_tokens; ++i) {
             memset(&trace, 0, sizeof(trace));
             trace.embed = mine; trace.layers = mine + in->hidden; trace.final_norm = trace.layers + (size_t)in->n_layer * W;
             trace.residual = h_cur;
             float *logits = trace.final_norm + in->hidden;
             if (router_ref && route) {
                 if (fread(route, sizeof(int32_t), n_route, router_ref) != n_route) { fprintf(stderr, "the router file ends before token %u\n", i); rc = 1; break; }
-                trace.router_ref = route; trace.router_tie_rel = 1e-4f;
+                trace.router_ref = route; trace.router_tie_rel = Q4_ROUTER_TIE_REL;
             }
             if (sel_ref && sel && !rc) {   /* one record per attention layer: count, then the kept blocks; fewer than n_top = everything is attended */
                 for (uint32_t a = 0; a < in->n_attention && !rc; ++a) {
@@ -1047,7 +1160,7 @@ int main(int argc, char **argv) {
                 mt.router_ids = mtp_ids;
                 if (have) {
                     memcpy(mtp_route, mtp_theirs + in->vocab + 2u * W, in->top_k * sizeof(int32_t));
-                    mt.router_ref = mtp_route; mt.router_tie_rel = 1e-4f;
+                    mt.router_ref = mtp_route; mt.router_tie_rel = Q4_ROUTER_TIE_REL;
                     if (mtp_eh_follow) mt.mtp_eh_ref = mtp_theirs + in->vocab + W;
                 }
                 if (!rl_qwen4_cpu_mtp_step(m, h_prev, tokens[i], i, mtp_mine, mtp_mine + in->vocab, &mt, err, sizeof(err))) { fprintf(stderr, "MTP step %u failed: %s\n", i, err); rc = 1; break; }
@@ -1059,9 +1172,9 @@ int main(int argc, char **argv) {
                     max_diff(mtp_mine + in->vocab, mtp_theirs + in->vocab, W, &rrel);
                     max_diff(mtp_mine + in->vocab + W, mtp_theirs + in->vocab + W, W, &erel);
                     if (erel > mtp_worst_eh) mtp_worst_eh = erel;
-                    const uint32_t a = argmax(mtp_mine, in->vocab), b = argmax(mtp_theirs, in->vocab);
+                    const uint32_t a = rl_argmax(mtp_mine, in->vocab), b = rl_argmax(mtp_theirs, in->vocab);
                     /* the draft for x_{i+1}, against the trunk's own prediction of it (the logits of step i) */
-                    const uint32_t trunk_a = argmax(trace.final_norm + in->hidden, in->vocab);
+                    const uint32_t trunk_a = rl_argmax(trace.final_norm + in->hidden, in->vocab);
                     mtp_agree_mine += a == trunk_a;
                     mtp_agree_theirs += b == trunk_a;
                     printf("mtp[%u] argmax %u (llama.cpp %u) %s | trunk argmax %u | logits max abs %.3e rel %.2e | residual rel %.2e | eh_proj rel %.2e%s\n",
@@ -1087,10 +1200,14 @@ int main(int argc, char **argv) {
             double final_rel = 0.0, logit_rel = 0.0;
             max_diff(trace.final_norm, t_final, in->hidden, &final_rel);
             const double d_logit = max_diff(logits, t_logits, in->vocab, &logit_rel);
-            const uint32_t a = argmax(logits, in->vocab), b = argmax(t_logits, in->vocab);
-            printf("token[%u]=%u attended %u | argmax %u (llama.cpp %u) %s | embed %.2e | layers worst rel %.2e at %u | final rel %.2e | logits max abs %.3e | %.0f ms\n",
-                   i, tokens[i], trace.attended, a, b, a == b ? "same" : "DIFFERENT", d_embed, layer_rel, layer_at, final_rel, d_logit,
+            const uint32_t a = rl_argmax(logits, in->vocab), b = rl_argmax(t_logits, in->vocab);
+            const double kl = kl_div(t_logits, logits, in->vocab);
+            if (kl > worst_kl) worst_kl = kl;
+            sum_kl += kl;
+            printf("token[%u]=%u attended %u | argmax %u (llama.cpp %u) %s | embed %.2e | layers worst rel %.2e at %u | final rel %.2e | logits max abs %.3e | KL %.2e | %.0f ms\n",
+                   i, tokens[i], trace.attended, a, b, a == b ? "same" : "DIFFERENT", d_embed, layer_rel, layer_at, final_rel, d_logit, kl,
                    trace.ms_recurrent + trace.ms_attention + trace.ms_ffn + trace.ms_hc + trace.ms_ple + trace.ms_output);
+            if (a != b) printf("  llama.cpp's margin of its argmax over this one's: %.4f\n", (double)t_logits[b] - t_logits[a]);
             if (first_bad != UINT32_MAX) printf("  first layer above 0.1%%: %u (%s)\n", first_bad, in->recurrent[first_bad] ? "Gated DeltaNet" : "attention");
             if (d_logit > worst_logit) worst_logit = d_logit;
             if (layer_rel > worst_layer_rel) worst_layer_rel = layer_rel;
@@ -1100,8 +1217,8 @@ int main(int argc, char **argv) {
             /* llama.cpp runs this graph in float32 on the GPU and the reference in double on the CPU: the bound is on the drift, not on bits */
             const int ok = argmax_fail == 0 && mismatches == 0 && sel_mismatches == 0 && worst_logit < 0.05 && worst_layer_rel < 0.01 &&
                            (!mtp_ref || (mtp_argmax_fail == 0 && mtp_mismatches == 0 && mtp_worst_logit < 0.05 && mtp_worst_res < 0.01));
-            printf("parity: %s (%u tokens compared, argmax mismatches %u, worst logit abs %.3e, worst layer rel %.2e", ok ? "OK" : "FAILED",
-                   compared, argmax_fail, worst_logit, worst_layer_rel);
+            printf("parity: %s (%u tokens compared, argmax mismatches %u, worst logit abs %.3e, worst layer rel %.2e, KL worst %.2e mean %.2e", ok ? "OK" : "FAILED",
+                   compared, argmax_fail, worst_logit, worst_layer_rel, worst_kl, compared ? sum_kl / compared : 0.0);
             if (router_ref) printf(", router near-ties %u, expert set mismatches %u", ties, mismatches);
             if (sel_ref) printf(", sparse selections checked %u, near-ties %u, block set mismatches %u", sel_checked, sel_ties, sel_mismatches);
             if (mtp_ref) printf(", MTP%s: argmax mismatches %u, worst logit abs %.3e, worst residual rel %.2e, eh_proj rel %.2e, expert near-ties %u, expert set mismatches %u, MTP argmax = trunk argmax %u (llama.cpp's %u) of %u",
@@ -1120,5 +1237,6 @@ int main(int argc, char **argv) {
         fprintf(stderr, "unknown command %s\n", cmd); rc = 2;
     }
     rl_qwen4_close(m);
+    free(tokens);
     return rc;
 }

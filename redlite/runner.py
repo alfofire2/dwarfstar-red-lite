@@ -284,11 +284,13 @@ def qwen4_server_cmd(model: str, host: str, port: int, context: int, mtp: str | 
 def qwen4_native_server_cmd(model: str, host: str, port: int, context: int, ple: str | None = None,
                             cache_mib: int = 18432, mtp: bool = True, batch: int | None = None,
                             extra: list[str] | None = None, api_key_file: str | None = None,
-                            state_dir: str | None = None) -> list[str]:
+                            state_dir: str | None = None, kv: str | None = None) -> list[str]:
     """dev86: redlite-qwen4-server, the native Qwen4 runtime behind the OpenAI server core (no llama.cpp). Sampling
     defaults are the llama-server command's (Qwen's thinking-mode values); --mtp is the file's own MTP block, which
-    the server drops with a note when the cache cannot hold every expert. One draft per pass; --engine-args --mtp-depth 2
-    drafts two while the block is sure of them."""
+    the server drops with a note when the cache cannot hold every expert. dev87: two drafts per pass while the block
+    is sure of them, and a first draft it gives less than 0.7 is not verified (the same ids; over one draft, the M4 Max
+    gained on each of eight kinds of request, docs/REDLITE_DEV87_GATE.md). The server reads its options in order, so
+    --engine-args --mtp-depth 1 --mtp-pmin1 0 gives the release 0.10.1 behaviour back."""
     exe = native_qwen4_server()
     cmd = [str(exe), model, "--host", host, "--port", str(port), "--context", str(context), "--cache-mib", str(cache_mib)]
     if ple:
@@ -296,11 +298,13 @@ def qwen4_native_server_cmd(model: str, host: str, port: int, context: int, ple:
     if batch:
         cmd += ["--batch", str(batch)]
     if mtp:
-        cmd += ["--mtp"]
+        cmd += ["--mtp", "--mtp-depth", "2", "--mtp-pmin1", "0.7"]
     if api_key_file:
         cmd += ["--api-key-file", api_key_file]
     if state_dir:   # dev87: checkpoints of the state on disk
         cmd += ["--state-dir", state_dir]
+    if kv:   # dev87: K and V of the state in f32 (default) or f16
+        cmd += ["--kv", kv]
     return cmd + (extra or [])
 
 

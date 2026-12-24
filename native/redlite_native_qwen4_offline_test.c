@@ -10,6 +10,7 @@
 #include "redlite_native_qwen4.h"
 #include "redlite_native_qwen4_fixture.h"
 #include "redlite_native_gguf_dir.h"
+#include "redlite_native_scan.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -21,7 +22,7 @@ enum { H = 16, HC = 2, W = HC * H, RANK = 4, VOCAB = 12, NE = 4, TOPK = 2, FF = 
        IDXH = 2, IDXD = 4, IDX_TOPK = 8, KPOOL = 2, DCONV = 4, DS = 4, NK = 2, NV = 4, PLE_ROWS = 20, PLE_DIM = 4, STEPS = 24 };
 
 static const rl_qwen4_fixture fixture = { H, HC, RANK, VOCAB, NE, TOPK, FF, NH, NKV, HD, ROPE, IDXH, IDXD, IDX_TOPK, KPOOL, DCONV, DS, NK, NV,
-                                          PLE_ROWS / 4, PLE_DIM, 2u, 2u, 0u, 0, 1 };
+                                          PLE_ROWS / 4, PLE_DIM, 2u, 2u, 0u, 0, 1, 0u };
 
 static int write_fixture(const char *path, const char *arch, size_t cut) { return rl_qwen4_fixture_write(path, arch, &fixture, cut); }
 
@@ -31,6 +32,18 @@ int main(void) {
     char path[256], err[256] = "";
     CHECK(rl_qwen4_fixture_temp_path(path, sizeof(path)), "cannot create a private temporary directory");
     CHECK(write_fixture(path, "qwen4exp", 0u), "cannot write %s", path);
+
+    /* dev87: the vectorized argmax against the plain loop: ties, NaN, -inf, every remainder of 8 */
+    static float row[600];
+    for (uint32_t r = 0, x = 1u; r < 3000u; ++r) {
+        const uint32_t len = 1u + r % 600u;
+        for (uint32_t i = 0; i < len; ++i) {
+            x = x * 1664525u + 1013904223u;
+            const uint32_t k = x >> 16;
+            row[i] = r % 3u && k % 41u == 0u ? NAN : k % 7u == 0u || r % 50u == 0u ? -INFINITY : (float)(k % 97u) - 48.0f;
+        }
+        CHECK(rl_argmax(row, len) == rl_argmax_plain(row, len), "argmax over %u values (row %u)", len, r);
+    }
 
     /* metadata arrays */
     uint64_t v[8];
@@ -63,6 +76,22 @@ int main(void) {
             if (pass) CHECK(memcmp(logits, first[i], sizeof(logits)) == 0, "step %u differs after a reset", i);
         }
         CHECK(!rl_qwen4_cpu_step(m, 0u, logits, NULL, err, sizeof(err)), "a step past the context must be refused");
+        rl_qwen4_reset(m);
+    }
+    /* a reset leaves the K/V and the indexer's keys as they are (dev87): after a full context of other tokens, trunk and MTP
+     * block, the first tokens again must give the first run's logits bit for bit */
+    {
+        float *hz = (float *)calloc(W, sizeof(float));
+        CHECK(hz, "out of memory");
+        for (uint32_t i = 0; i < STEPS; ++i)
+            CHECK(rl_qwen4_cpu_step(m, (tokens[i] * 5u + 1u) % VOCAB, logits, NULL, err, sizeof(err)) &&
+                  rl_qwen4_cpu_mtp_step(m, hz, tokens[i], i, NULL, NULL, NULL, err, sizeof(err)), "other tokens, step %u: %s", i, err);
+        free(hz);
+        rl_qwen4_reset(m);
+        for (uint32_t i = 0; i < STEPS; ++i) {
+            CHECK(rl_qwen4_cpu_step(m, tokens[i], logits, NULL, err, sizeof(err)), "step %u: %s", i, err);
+            CHECK(memcmp(logits, first[i], sizeof(logits)) == 0, "step %u reads what another sequence left before the reset", i);
+        }
         rl_qwen4_reset(m);
     }
     CHECK(!rl_qwen4_cpu_step(m, VOCAB, logits, NULL, err, sizeof(err)), "a token outside the vocabulary must be refused");
@@ -102,6 +131,15 @@ int main(void) {
         CHECK(rl_qwen4_get_info(m)->has_mtp == 0u, "a file without nextn tensors must have no MTP block");
         CHECK(!rl_qwen4_cpu_mtp_step(m, h_prev, 0u, 0u, mtp_logits, NULL, NULL, err, sizeof(err)), "an MTP step without the block must be refused");
         rl_qwen4_close(m);
+    }
+
+    {   /* dev87: a context past the model's own (qwen4exp.context_length) is refused, one of its size is not */
+        rl_qwen4_fixture small = fixture;
+        small.context_length = STEPS;
+        CHECK(rl_qwen4_fixture_write(path, "qwen4exp", &small, 0u), "rewrite");
+        CHECK(rl_qwen4_open(path, NULL, STEPS, 2, &m, err, sizeof(err)), "open at the model's context: %s", err);
+        rl_qwen4_close(m);
+        CHECK(!rl_qwen4_open(path, NULL, STEPS + 1u, 2, &m, err, sizeof(err)) && strstr(err, "context_length"), "a context past the model's must be refused");
     }
 
     /* rejections: another architecture, and truncations at every sixteenth of the file */

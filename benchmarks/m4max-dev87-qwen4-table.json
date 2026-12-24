@@ -1,0 +1,275 @@
+{
+ "name": "dev87 Qwen4 n-gram table and the page cache",
+ "date": "2026-12-23",
+ "machine": "Apple M4 Max 48 GiB",
+ "os": "macOS 27.3.1",
+ "power": "100 W charger",
+ "model": "ISTA-DASLab Qwen4-35B-A3B IQ3_S, n-gram table of UD-Q4_K_XL (10.73 GiB, 160003584 rows IQ4_NL, 16 rows per token)",
+ "tool": "redlite-qwen4 generate --chat --metal --cache-mib 18432 --context 65536 --batch 2048 --max-tokens 300, RL_QWEN4_PROFILE=1, no MTP",
+ "doc": "docs/REDLITE_DEV87_TABLE.md",
+ "note": "one run per row; a new text is one the machine had not read (the rows' pages cold unless the table is resident); table resident from scripts/dev/page_cache_resident.py",
+ "before_the_change": {
+  "time": "21:50 to 22:03 CET",
+  "rows": [
+   {
+    "run": "54-token prompt",
+    "ngram_ms_per_step": 0.012,
+    "step_ms": 13.461,
+    "gpu_busy_ms": 12.92,
+    "decode_tok_s": 74.06
+   },
+   {
+    "run": "29232-token prompt, first read",
+    "ngram_ms_per_step": 0.543,
+    "step_ms": 15.22,
+    "gpu_busy_ms": 14.049,
+    "prompt_tok_s": 735.93,
+    "decode_tok_s": 65.53
+   },
+   {
+    "run": "new text A, table 37.8 % resident",
+    "ngram_ms_per_step": 0.869,
+    "step_ms": 15.905,
+    "prompt_tokens": 32598,
+    "prompt_tok_s": 795.76,
+    "decode_tok_s": 62.7
+   },
+   {
+    "run": "new text B after reading the whole table (100 % before, 47.1 % after)",
+    "ngram_ms_per_step": 1.341,
+    "step_ms": 16.232,
+    "prompt_tokens": 33481,
+    "prompt_tok_s": 845.62,
+    "decode_tok_s": 61.44
+   },
+   {
+    "run": "text A again",
+    "ngram_ms_per_step": 0.03,
+    "step_ms": 14.73,
+    "prompt_tokens": 32598,
+    "prompt_tok_s": 967.07,
+    "decode_tok_s": 67.69
+   },
+   {
+    "run": "new text C, table read first, RL_POOL_NOCACHE=1",
+    "ngram_ms_per_step": 0.014,
+    "step_ms": 14.7,
+    "prompt_tokens": 29388,
+    "prompt_tok_s": 1045.62,
+    "decode_tok_s": 67.83
+   },
+   {
+    "run": "new text D, RL_POOL_NOCACHE=1 (table 95.6 % after)",
+    "ngram_ms_per_step": 0.129,
+    "step_ms": 14.766,
+    "prompt_tokens": 22621,
+    "prompt_tok_s": 1041.56,
+    "decode_tok_s": 67.53
+   }
+  ],
+  "process_seconds_one_token": {
+   "RL_POOL_NOCACHE=1": [
+    3.21,
+    2.98
+   ],
+   "RL_POOL_NOCACHE=0": [
+    3.99,
+    3.27,
+    3.12
+   ]
+  }
+ },
+ "after_the_change": {
+  "time": "22:07 to 22:11 CET",
+  "old": "RL_POOL_NOCACHE=0 RL_QWEN4_PLE_WARM=0",
+  "new": "defaults",
+  "rows": [
+   {
+    "run": "old 1",
+    "table_resident_before_after_percent": [
+     94.7,
+     65.0
+    ],
+    "ngram_ms_per_step": 0.625,
+    "step_ms": 15.399,
+    "prompt_tokens": 27276,
+    "prompt_tok_s": 830.33,
+    "decode_tok_s": 64.75
+   },
+   {
+    "run": "new 1",
+    "table_resident_before_after_percent": [
+     65.0,
+     100.0
+    ],
+    "ngram_ms_per_step": 0.013,
+    "step_ms": 14.774,
+    "prompt_tokens": 28941,
+    "prompt_tok_s": 934.78,
+    "decode_tok_s": 67.5
+   },
+   {
+    "run": "old 2",
+    "table_resident_before_after_percent": [
+     100.0,
+     73.7
+    ],
+    "ngram_ms_per_step": 0.375,
+    "step_ms": 15.644,
+    "prompt_tokens": 26344,
+    "prompt_tok_s": 769.84,
+    "decode_tok_s": 63.75
+   },
+   {
+    "run": "new 2",
+    "table_resident_before_after_percent": [
+     73.7,
+     100.0
+    ],
+    "ngram_ms_per_step": 0.014,
+    "step_ms": 14.358,
+    "prompt_tokens": 25157,
+    "prompt_tok_s": 990.55,
+    "decode_tok_s": 69.44
+   },
+   {
+    "run": "old 3",
+    "table_resident_before_after_percent": [
+     100.0,
+     78.7
+    ],
+    "ngram_ms_per_step": 0.378,
+    "step_ms": 15.469,
+    "prompt_tokens": 26503,
+    "prompt_tok_s": 824.3,
+    "decode_tok_s": 64.47
+   },
+   {
+    "run": "new 3",
+    "table_resident_before_after_percent": [
+     78.7,
+     100.0
+    ],
+    "ngram_ms_per_step": 0.013,
+    "step_ms": 14.642,
+    "prompt_tokens": 19188,
+    "prompt_tok_s": 1011.41,
+    "decode_tok_s": 68.1
+   }
+  ],
+  "medians": {
+   "prompt_tok_s": {
+    "old": 824.3,
+    "new": 990.55
+   },
+   "decode_tok_s": {
+    "old": 64.47,
+    "new": 68.1
+   }
+  }
+ },
+ "agent_suite": {
+  "time": "20:36 to 21:48 CET (without the change), 22:19 to 23:30 CET (with it); 2026-12-24 00:55 to 01:59 CET (with it and --kv f16)",
+  "tool": "redlite serve --qwen4 ISTA-IQ3_S --native (context 131072, --mtp --mtp-depth 2 --mtp-pmin1 0.7) + scripts/dev/agent_eval.py --suite xhard --thinking high --driver delegate; one sampled run each",
+  "rows": [
+   {
+    "run": "without the change",
+    "tasks_passed": 8,
+    "hidden_tests": "357/360",
+    "requests": 199,
+    "decode_tokens": 222339,
+    "decode_tok_s": 82.27,
+    "prefill_tokens": 135690,
+    "prefill_tok_s": 717.7,
+    "prefill_tok_s_requests_of_2000_or_more": 833.3,
+    "gpu_j_per_token": 0.421,
+    "tokens_per_pass": 2.515,
+    "wall_min": 71.6
+   },
+   {
+    "run": "with the change",
+    "tasks_passed": 10,
+    "hidden_tests": "360/360",
+    "requests": 226,
+    "decode_tokens": 266239,
+    "decode_tok_s": 83.33,
+    "prefill_tokens": 137409,
+    "prefill_tok_s": 693.2,
+    "prefill_tok_s_requests_of_2000_or_more": 787.7,
+    "gpu_j_per_token": 0.409,
+    "tokens_per_pass": 2.558,
+    "wall_min": 70.9,
+    "table_resident_after_percent": 68.8
+   },
+   {
+    "run": "with the change, --kv f16",
+    "tasks_passed": 7,
+    "hidden_tests": "332/360",
+    "requests": 171,
+    "decode_tokens": 220593,
+    "decode_tok_s": 84.3,
+    "prefill_tokens": 117248,
+    "prefill_tok_s": 759.9,
+    "prefill_tok_s_requests_of_2000_or_more": 858.2,
+    "gpu_j_per_token": 0.417,
+    "tokens_per_pass": 2.531,
+    "wall_min": 63.7,
+    "table_resident_after_percent": 84.6,
+    "unsolved": "c_port timed out at 1200 s with 36/36 hidden tests, interp 76/79, db_migrate 4/29"
+   }
+  ],
+  "idle_server": {
+   "time": "about 23:33 CET",
+   "seconds": 80,
+   "table_resident_percent": 100.0,
+   "footprint_gb": 18,
+   "free_pages_gib": 3.4
+  },
+  "note": "no gain measured in the agent suite, with a float32 state or with --kv f16 (decode inside the spread of such runs; the prompt figure of the f16 run is not separable from half K/V's own effect); a long context takes the memory the table sits in (long_prompts)"
+ },
+ "long_prompts": {
+  "time": "2026-12-24 00:49 to 00:54 CET",
+  "tool": "redlite serve --qwen4 ISTA-IQ3_S --native [--kv f16], two chat requests of 200000 bytes of source each, max_tokens 40; one run per configuration, f32 first",
+  "rows": [
+   {
+    "kv": "f32",
+    "idle_table_resident_percent": 100.0,
+    "idle_footprint_gb": 18,
+    "prompts": [
+     {
+      "tokens": 70958,
+      "prompt_tok_s": 802.1,
+      "table_resident_after_percent": 47.5,
+      "footprint_gb": 26
+     },
+     {
+      "tokens": 67202,
+      "prompt_tok_s": 835.6,
+      "table_resident_after_percent": 56.8,
+      "footprint_gb": 26
+     }
+    ]
+   },
+   {
+    "kv": "f16",
+    "idle_table_resident_percent": 100.0,
+    "idle_footprint_gb": 18,
+    "prompts": [
+     {
+      "tokens": 70958,
+      "prompt_tok_s": 951.2,
+      "table_resident_after_percent": 100.0,
+      "footprint_gb": 24
+     },
+     {
+      "tokens": 67202,
+      "prompt_tok_s": 957.5,
+      "table_resident_after_percent": 99.4,
+      "footprint_gb": 24
+     }
+    ]
+   }
+  ]
+ },
+ "checks": "qwen4_metal_check.sh --long every line OK, RL_QWEN4_LONG_TEST=262100 OK, qwen4_server_check.py --mtp / --mtp --mtp-depth 2 --mtp-pmin1 0.7 / --state with the latter YES, local_ci.sh PASS, Qwen3 regress_m4.sh --quick pass=58 fail=0 skip=0"
+}

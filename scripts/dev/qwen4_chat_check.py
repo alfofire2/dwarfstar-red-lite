@@ -5,8 +5,12 @@
 
 For every conversation of tests/test_native_server_qwen4.py (single and multi turn, system prompts, tools, tool calls and
 their results in and out of order, thinking on, off and at each effort) the ids redlite-qwen4-server would prefill
-(`redlite-qwen4 tokenize MODEL --chat-json`: the server core's renderer and the native tokenizer) must equal llama-server's:
-its /apply-template of the same request body, tokenized by its /tokenize with special tokens parsed, as its chat path does.
+(`redlite-qwen4 tokenize MODEL --chat-json`: the server core's renderer and the native tokenizer) are compared with
+llama-server's /apply-template of the same request body. dev87: the server core encodes every data span on its own, as
+Qwen's encoder does, so its ids may differ from llama.cpp's joint /tokenize where text would merge across a data /
+protocol boundary. The check is therefore: the ids detokenize (llama-server's /detokenize) to the template's text byte
+for byte, and the control tokens are the same ones in the same order as in llama.cpp's ids; the conversations whose ids
+differ from the joint encoding are counted (scripts/dev/qwen4_segment_ids_check.py checks the ids against Qwen's encoder).
 Without --port it starts the pin's llama-server on 127.0.0.1:8094 on the CPU (-ngl 0: the weights are mapped, nothing runs
 on the GPU) and stops it at the end. Needs scripts/bootstrap_qwen4.sh and bash scripts/build_qwen4.sh.
 """
@@ -99,23 +103,33 @@ def main() -> int:
             print(f"qwen4 chat check: FAILED (redlite-qwen4 tokenize --chat-json: {out.stderr.strip()})")
             return 1
         lines = out.stdout.splitlines()
-        total = 0
+        first_special = post(port, "/tokenize", {"content": "<|endoftext|>", "add_special": False, "parse_special": True})["tokens"]
+        if len(first_special) != 1:
+            print("qwen4 chat check: FAILED (<|endoftext|> is not one token)")
+            return 1
+        total = differ = 0
         for i, body in enumerate(bodies):
             prompt = post(port, "/apply-template", body)["prompt"]
             ref = post(port, "/tokenize", {"content": prompt, "add_special": False, "parse_special": True})["tokens"]
             got = [int(x) for x in lines[i].split(",")] if i < len(lines) and lines[i] else []
-            if got != ref:
-                at = next((k for k, (a, b) in enumerate(zip(got, ref)) if a != b), min(len(got), len(ref)))
-                print(f"qwen4 chat check: FAILED (conversation {i}: {len(got)} native ids, {len(ref)} llama.cpp ids, "
-                      f"first difference at {at})")
-                print("  llama.cpp prompt:", json.dumps(prompt)[:2000])
+            text = post(port, "/detokenize", {"tokens": got})["content"]
+            if text != prompt:
+                at = next((k for k, (a, b) in enumerate(zip(text, prompt)) if a != b), min(len(text), len(prompt)))
+                print(f"qwen4 chat check: FAILED (conversation {i}: the native ids' text differs from the template's at character {at})")
+                print("  native:   ", json.dumps(text[max(0, at - 60):at + 60]))
+                print("  llama.cpp:", json.dumps(prompt[max(0, at - 60):at + 60]))
                 return 1
-            total += len(ref)
+            if [t for t in got if t >= first_special[0]] != [t for t in ref if t >= first_special[0]]:
+                print(f"qwen4 chat check: FAILED (conversation {i}: control tokens differ from llama.cpp's)")
+                return 1
+            total += len(got)
+            differ += got != ref
             efforts = body.get("reasoning_effort") or body.get("chat_template_kwargs", {}) or "default"
             print(f"PASS  conversation {i}: {len(body['messages'])} messages, tools {len(body.get('tools', []))}, "
-                  f"effort {efforts}: {len(ref)} ids identical")
-        print(f"qwen4 chat check: OK ({len(bodies)} conversations, {total} ids identical to llama.cpp at the Qwen4 pin, "
-              f"{Path(args.model).name})")
+                  f"effort {efforts}: {len(got)} ids, same text and control tokens"
+                  + ("" if got == ref else f" ({len(ref)} ids in llama.cpp's joint encoding)"))
+        print(f"qwen4 chat check: OK ({len(bodies)} conversations, {total} ids: the template's text and control tokens of "
+              f"llama.cpp at the Qwen4 pin; ids equal its joint encoding in {len(bodies) - differ}, {Path(args.model).name})")
         return 0
     finally:
         if proc:

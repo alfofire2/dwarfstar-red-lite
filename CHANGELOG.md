@@ -6,6 +6,161 @@ Checked with model-free tests (`make test`, the server core's selftest, the fake
 of the reference ids, and on the Apple M4 Max 48 GiB with ISTA IQ3_S: `qwen4_server_check.py --mtp` YES, and one
 Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
 
+- **Qwen4 parity on a second long text: a 4096-token chunk is as exact as 2048; the strict check is text-dependent**
+  (dev87, `docs/REDLITE_DEV87_PARITY.md`). M4 Max, ISTA IQ3_S, the first 4,200 ids of the needle prompt: Metal against
+  the CPU reference in chunks of 4096 and of 2048 gives the same result, and it fails the strict expert-set check: 11
+  near-ties and 2 sets that differ with gaps of 1.09e-04 and 1.10e-04 of the tenth probability (tolerance 1e-04); 0
+  argmax and 0 block-set mismatches, KL worst 9.2e-10. The first 1,700 ids pass. The streams differ by up to 6e-03 at
+  one token: there the second hyper-connection read of layer 26 multiplies a rounding-level difference by 35, shown
+  with two runs of the reference alone that differ only in the order of a sum. No kernel was changed. The router
+  tolerance of the parity tools is now 2e-04 (`Q4_ROUTER_TIE_REL`): tried on the first 10,000 ids of that text, OK
+  with 47 near-ties, a largest gap of 1.48e-04, 0 sets that differ, 0 argmax mismatches, KL worst 9.2e-10 (the kept
+  blocks: largest gap 4.09e-04 against 5e-04). `metal-parity` prints near-tie and mismatch lines with their gap
+  inside prefill chunks too. `scripts/dev/server_check.py` skips the server's SSE ping comments: the state check of
+  `qwen4_server_check.py` stopped with a JSON error the one time its 7,168-token prompt took more than 10 s to read.
+- **Fix: `redlite delegate` reported an answer cut at the output limit as `DELEGATE DONE`** (dev87,
+  `docs/REDLITE_DEV86_SUBAGENT.md` section 5). pi asks for at most 32,768 tokens per answer and ends the run when an
+  answer reaches it, with the tool call being written left unfinished. In an xhard run on the M4 Max (2026-12-24)
+  the model was cut inside the call that writes its file after 101,000 characters of reasoning: no file, 0 of 79, and
+  a report that said done. Now it is `DELEGATE STOPPED: the model's answer was cut at the output limit before it
+  finished`, exit code 123, and the task is started again like a loop stop (`--retries`, default 1) with a note to
+  think less before acting and to write a long file in steps; the report shows only the end of a cut answer. Tested
+  with a fake pi (216 Python tests) and once with the real pi on the M4 Max with the limit lowered to 4,096 tokens:
+  cut, started again, cut again, exit 123. A retry that succeeds after a cut has not been seen with a real pi.
+- **Opt-in half-precision K/V for the native Qwen4 state: 262144 with MTP fits 48 GiB** (dev87,
+  `docs/REDLITE_DEV87_KV16.md`). `--kv f16` on `redlite-qwen4-server`, `redlite-qwen4 generate` / `metal-parity` and
+  `redlite serve --qwen4 NAME --native` (`RL_QWEN4_KV_F16=1`): the K and V rows of the ten attention layers and of the
+  MTP block are stored as half, the indexer's keys stay float32; 29,568 against 52,096 bytes per position. On the M4
+  Max 48 GiB with ISTA IQ3_S and `--mtp`, a 254,484-token prompt at context 262144 peaks at 27.39 GiB of footprint
+  (131072: 23.46 against 26.2 in float32) and three codes hidden in it are found. **Not parity-exact:** against the
+  float32 CPU reference the strict expert-set check fails at long prompts (1 mismatch at 600 ids, 18 at 2545; 0 argmax
+  mismatches, KL worst 3.0e-07), and a 400-token answer differs from float32's from character 703. No speed gain
+  (decode 2 to 4 % lower). The default stays float32, byte-identical to before, and the default context stays 131072.
+  State files carry the precision and one precision refuses the other's. `--kv` with `--qwen4` and without `--native`
+  is now refused (it was ignored). `metal-parity` prints the worst and mean KL of the logits.
+- **Qwen4 decode at long contexts: the indexer's block scores of a step on a matrix kernel** (dev87,
+  `docs/REDLITE_DEV87_INDEXER.md`). Past 2,048 positions every attention layer scores each finished block for each
+  token; a decode step and the MTP verify rows did it with one thread per block (`q4_idx_score`). They now run
+  `q4_idx_score_m1`, one token by 32 blocks per SIMD group on 8x8 matrices (`RL_QWEN4_IDX_M1=0` restores the scalar
+  kernel). M4 Max, ISTA IQ3_S, two MTP drafts behind the gate, medians of three alternated runs a side: 77.72 to
+  80.75 tok/s at a 109,264-token prompt (+3.9 %), 79.99 to 81.94 at 71,041 (+2.4 %; without drafts 65.31 to 66.79,
+  +2.3 %), 82.88 to 83.23 at 29,126 (+0.4 %, inside the spread: no gain at the size of an agent turn). The same text in
+  every run. Verify rows and single steps run the same kernel and stay bit-identical to each other (checked from
+  position 65,500 at depth 1 and 2); against the scalar kernel bit-identity is not promised. The chunk kernel reused
+  for a step was 2.5 % slower and is recorded in `docs/WHAT_DID_NOT_WORK.md`. Not measured: a full 131072 context or
+  more. One xhard run through the native server on this code: 6 of 10 tasks (8 and 10 with the same configuration the
+  evening before; one answer cut at the client's 32,768 output tokens, one task out of time with every test passing),
+  86.5 tok/s of decode: no gain and no regression to read from one sampled run.
+- **Qwen4 native runtime: the n-gram table stays in the page cache; new text is read 20 % faster** (dev87,
+  `docs/REDLITE_DEV87_TABLE.md`). Every token needs sixteen rows of a 10.73 GiB table, one random page each, read from
+  the mapped file. Opening the model at full residency read 12.64 GiB of experts through the page cache and pushed
+  the table out, so the rows of a text the machine had not read came from the SSD: 0.4 to 1.3 ms per decode step, and
+  a prompt read at 770 to 850 tok/s where a repeated one reads at about 1000. Now, with every expert resident, the
+  pool reads the experts past the page cache (`RL_POOL_NOCACHE=0` restores it) and a background block reads the table
+  once after the preload (`RL_QWEN4_PLE_WARM=0` skips it). M4 Max, ISTA IQ3_S, texts not read before, old and new
+  alternated, medians of three: prompt 824 to 991 tok/s (+20 %), plain decode 64.5 to 68.1 tok/s (+5.6 %), the row
+  time 0.38 to 0.63 ms down to 0.013 per step. The start takes the same 3 s. No arithmetic changes. The prompt speeds
+  published before were medians over repeated runs of one prompt, so they did not show this.
+  `scripts/dev/page_cache_resident.py FILE...` prints how much of a file is in the page cache. Qwen3-Next is not
+  touched. **The agent suite did not show it:** one xhard run through the native server with the change solved 10 of
+  10 at 83.3 tok/s (82.3 and 8 of 10 without it the same evening, inside the spread of such runs), prompts were read
+  no faster, and after the 71 minutes 68.8 % of the table was resident. A long context takes the memory the table
+  sits in: one 71,000-token prompt grows the server from 18 to 26 GB and leaves 47.5 % of the table resident, while
+  with `--kv f16` (24 GB) it stays whole. The suite with `--kv f16` (one run): 84.3 tok/s, 7 of 10, the table
+  84.6 % resident at the end, so no gain to see there either. Not measured: a 24 GiB Mac, a Mac with more than
+  48 GiB.
+- **`redlite serve --qwen4 NAME --native` drafts two tokens behind a first-draft gate** (dev87,
+  `docs/REDLITE_DEV87_GATE.md`). The launcher starts the native server with `--mtp --mtp-depth 2 --mtp-pmin1 0.7`
+  where it passed `--mtp` (so does `redlite delegate --native`); `redlite-qwen4-server` and `redlite-qwen4 generate`
+  keep their own defaults (one draft, no gate). The same ids. Two drafts alone lost to one on Italian prose; the
+  gate also skips the second draft of a pass it gates, and with it two drafts are at or above one on each of eight
+  kinds of request in two series on the M4 Max (ISTA IQ3_S, medians of three, 2026-12-23): code 93.0 to 98.7 tok/s
+  (+6.1 %, +5.5 % in the second series), a file rewrite 97.6 to 105.3 (+7.9 %, +7.8 %), Italian 72.3 to 74.1 (+2.5 %,
+  +2.3 %; two drafts without the gate -3.2 %), English prose +0.5 % and +0.1 %; geometric mean +5.2 % and +4.8 %.
+  Thresholds 0.6 and 0.8 gave +4.1 %. Checked in that configuration: the server check and its `--state` variant,
+  a 4224-token prompt (the text of the plain decode), three sampled requests with a fixed seed (the same messages as
+  without MTP). `--engine-args --mtp-depth 1 --mtp-pmin1 0` gives the earlier behaviour back.
+  `scripts/dev/qwen4_server_check.py` takes `--mtp-pmin1`. The xhard agent suite through the launcher's server, one
+  run: 8 of 10 tasks as in the morning's two runs with one draft, decode 82.3 tok/s over the run against 77.8 and
+  79.7, 0.421 J/token against 0.437 and 0.436. `agent_eval.py` reads the depth 2 draft counters from the server log.
+  Not measured: other builds, a second agent run.
+- **`--mtp-pmin1 P`: a first MTP draft the block is unsure of is not verified (opt-in)** (dev87,
+  `docs/REDLITE_DEV87_GATE.md`). On `redlite-qwen4 generate` and `redlite-qwen4-server`: when the block's probability
+  of its draft is under `P` the pass is one plain step. The same ids. On the M4 Max (ISTA IQ3_S, eight kinds of
+  request, medians of three): at 0.7 Italian prose 72.6 to 75.6 tok/s (+4.1 %; +5.2 % at 0.6), which puts one draft
+  above no draft there (74.0), code -0.1 %, prose +0.2 %, the others -0.8 to +1.3 %, geometric mean +0.5 %. The tools'
+  default stays 0 (off): at depth 1 one request of eight gains and the rest move by the run-to-run spread. `RL_QWEN4_MTP_TRACE=FILE` now
+  also works at depth 1 and in the server (one line per pass: p1 p2 rows kept ms), and the statistics lines count the
+  gated single steps.
+- **Tried, nothing kept: cheaper extra rows in the MTP verify pass** (dev87, `docs/REDLITE_DEV87_VERIFY.md`). On the M4
+  Max a plain step takes 13.4 ms, a two-token pass 20.5 and a three-token pass 27.4 (llama.cpp: 13.1, about 20 and
+  about 24.5): each extra row is 41 to 43 % of a step, 42 % of it the row's own routed experts. Three kernel attempts
+  were either not bit-identical to a single step or under 1 % of the pass.
+- **Native Qwen4 context 131072 on Macs of 40 GiB or more, 3.2 GiB less memory at any context** (dev87,
+  `docs/REDLITE_DEV87_CONTEXT.md`). The server kept an unused second copy of its K/V and indexer state (the CPU
+  reference's, zeroed at open and at every reset): it is no longer touched when only Metal runs, 26.0 to 22.8 GiB of
+  peak footprint at 65536. `redlite serve --qwen4 --native` and `redlite delegate --native` now start at 131072 from
+  40 GiB of RAM (65536 below, where nothing was measured); the launcher warns when a full context would pass 70 % of
+  the memory. M4 Max 48 GiB, ISTA IQ3_S, `--mtp`: 26.15 GiB peak footprint at 131072 (about 29.2 with the dense
+  weights), a 128,426-token prompt read in 173 to 235 s, three hidden codes found in every run (also at 193,864 tokens
+  on a 196608 context without MTP), the same speed as a 65536 server on the same prompt. Parity from any position
+  (`metal-parity` and `parity --state-from P`, `--tokens @FILE`): Metal against the CPU reference on a copied state
+  at 65,500 and 131,000, sets equal, argmax 64 of 64, MTP verify bit-identical; model-free at 65,500 and 262,100.
+  Against llama.cpp reading the 65,500 ids itself the argmax is 64 of 64 and the KL 8.4e-6, but the strict set check
+  fails, as llama.cpp does against itself with another prefix batch (`docs/WHAT_DID_NOT_WORK.md`). A context above
+  the file's `qwen4exp.context_length` is refused; `--tokens` no longer drops ids past 65536. The server pings a
+  streaming client after 10 s of silence while it reads a prompt (pi gave up at 300 s; Claude Code still stops at
+  about 600 s), and a checkpoint larger than `--state-max-mib` is not written.
+- **A streaming request waiting in the server queue hears headers and pings** (dev87, `docs/REDLITE_DEV87_CONTEXT.md`).
+  With `rl_server_config.ping_ms` (`redlite-qwen4-server`: 10 s; Qwen3's `redlite-server` leaves it off and is
+  unchanged) the accepting thread sends the response headers and a ping to every queued streaming request that has
+  heard nothing for that long, with non-blocking writes. A failure found after that (prompt too long, server shutting
+  down) arrives as an error event on the open stream, with its own type (`invalid_request_error`,
+  `context_length_exceeded`, Anthropic `overloaded_error`). Tested with the echo backend only (four tests, also under
+  ASan+UBSan), not with pi or Claude Code. A request read slowly on the accepting thread can delay these pings by up
+  to 30 s per read.
+- **The native Qwen4 server against llama.cpp, same day and power: llama.cpp stays the default** (dev87,
+  `docs/REDLITE_DEV87_ENGINES.md`, `benchmarks/m4max-dev87-qwen4-engines.json`). M4 Max 48 GiB, macOS 27.3.1, ISTA
+  IQ3_S, 2026-12-23. The xhard suite twice per engine: 8 and 8 of 10 tasks through `redlite serve --qwen4 --native`
+  at a 131072 context (356 and 360 of 360 hidden tests, 77.8 and 79.7 tok/s of decode, one draft per pass), 7 and 8
+  through llama.cpp (352 and 357, 95.8 and 99.6 tok/s, two drafts). Greedy decode on five requests: level without
+  drafts (code 74.6 against 76.2 tok/s) and with one (93 against 95), behind with two (98 against 111, a file rewrite
+  104 against 120), because a three-token pass costs about 28.5 ms against 24.5. GPU energy 0.41 to 0.44 J per
+  token on both; the whole Mac about 100 W under either (1.21 against 1.14 J per token). A new chart
+  (`docs/img/qwen4_engines_decode.svg`). The xhard record of 2026-12-19 ran on a 48 W charger and is no baseline
+  for speed or power.
+- **Qwen4 decode +3.5 % plain, +6.6 to +8.4 % with MTP, the same ids** (dev87, `docs/REDLITE_DEV87_DECODE.md`). Three
+  changes, each behind a switch. The MTP block step that only rewrites the K/V of a kept draft stops after K, V and
+  the indexer key and is not waited for (`RL_QWEN4_MTP_KV=0`; bit-identical). The servers and the shared sampler's
+  greedy path take the argmax with the vectorized scan the CLI had (`redlite_native_scan.h`, `RL_QWEN4_HOST_SCAN=0`;
+  the same index, 0.5 to 0.03 ms per row; +4 to +6 % in the native server). Qwen4's fused expert kernels are compiled
+  per weight type of a layer, with type, columns and lanes as function constants (`RL_QWEN4_EX_SPEC=0`; not
+  bit-identical to the general kernels, 1.07e-05 of the largest logit on the synthetic model, parity against the CPU
+  reference unchanged in kind; Qwen3-Next and the prefill keep the general pipelines). M4 Max, macOS 27.3.1, ISTA
+  IQ3_S, CLI against the build of main: code 72.0 to 74.5 tok/s plain, 85.4 to 92.6 at depth 1, prose 78.2 to 83.3.
+  Depth 2 over depth 1 on the eight requests is now +2.6 % (Italian -2.6 %, was -4.1 %): depth 1 stays the default.
+- **Qwen4 long prompts +3.2 %: block scores on simdgroup matrices** (dev87, `docs/REDLITE_DEV87_PROMPT.md`). Past the
+  indexer's top-k a prefill chunk scores every finished block for every token; the new Metal kernel `q4_idx_score_mm`
+  does it as a product of float32 8x8 matrices, 32 query rows by 32 blocks per SIMD group (`RL_QWEN4_IDX_MM=0` restores
+  `q4_idx_score`; decode steps and MTP verify rows got a kernel of their own later, the entry above). M4 Max, macOS 27.3.1, ISTA IQ3_S: 997 to 1029 tok/s on
+  a 19,466-token prompt, +1.5 % at 9,744 tokens; the indexer's kernels 90 to 30 ms per chunk. Model-free: the kernel
+  against the scalar one (difference 0 on this GPU, bound 1e-6) and a prefill with each; real model: parity on 2,545
+  ids in chunks of 1000 with the same numbers on and off. The backend's scratch sizes are now computed in 64 bits. The
+  DeltaNet convolution window in registers was measured first and not built (bound 2.2 %).
+- **MTP depth 2 measured on eight kinds of request: depth 1 stays the default** (dev87, `docs/REDLITE_DEV87_MTP.md`).
+  `scripts/dev/qwen4_mtp_depth_bench.py` runs code, prose, Italian, an agent turn, a file rewrite, JSON and two
+  thinking requests through the native server at both depths, alternated, and requires the same answers. M4 Max,
+  ISTA IQ3_S: geometric mean +2.0 %, from -4.1 % (Italian prose) to +5.6 % (JSON); answers identical.
+- **`redlite delegate --native`, `--state-dir`, `--api-key-file`** (dev87, `docs/REDLITE_DEV86_SUBAGENT.md`). A server
+  delegate starts can be the project's own `redlite-qwen4-server` (`--native` or `REDLITE_DELEGATE_NATIVE=1`; that
+  server's default context unless `--context`; `--idle-unload` is refused with it, `--state-dir` needs it). `--api-key-file FILE` makes a
+  protected server usable: the path goes to a started server and to pi as `!head -n 1 FILE`; delegate never reads the
+  key and probes `/health` without it. Tested with fake pi and fake servers (209 Python tests) and once on the real
+  model (M4 Max 48 GiB, ISTA IQ3_S: a two-bug file fixed in 8.4 s, 401 without the key, 200 with it).
+- **`qwen4_chat_check.py` follows the data-span encoding** (dev87, `docs/REDLITE_DEV87_SERVER.md`). The server core's
+  ids must detokenize to llama.cpp's template text byte for byte with the same control tokens; ids that differ from its
+  joint encoding at a data boundary are counted, not failed. ISTA IQ3_S, CPU only: 10 conversations OK, 8 with
+  llama.cpp's ids.
 - **Qwen4 chunks of 20 to 31 tokens on the dequant + MPS products** (dev87, `docs/REDLITE_DEV87_PROMPT.md`). The
   threshold was 32; the row kernels below it cost about 5 ms a token against a fixed 75 ms (`RL_QWEN4_GEMM_MIN=32`
   restores it). M4 Max, ISTA IQ3_S: chunks of 20 +9.8 % prompt speed, of 24 about +29 %; parity run

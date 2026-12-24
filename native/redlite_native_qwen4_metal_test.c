@@ -16,6 +16,7 @@
 
 #include "redlite_native_qwen4_private.h"
 #include "redlite_native_qwen4_fixture.h"
+#include "redlite_native_engine_internal.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -25,9 +26,19 @@
 
 enum { H = 256, HC = 4, W = HC * H, VOCAB = 40, NE = 8, TOPK = 3, LAYERS = 16, N_ATT = 4, IDX_TOPK = 8, KPOOL = 2, STEPS = 40 };
 #define TOL 1e-3
+/* dev87: the bound of a Metal against CPU reference comparison. The suite runs twice, the second time with K and V in half
+ * (RL_QWEN4_KV_F16=1) while the reference stays in float32, so there the error is the rounding of K and V, which the
+ * first run does not have; the bound is TOL at both (the worst values seen are in docs/REDLITE_DEV87_KV16.md). Metal
+ * against Metal (chunks and steps, verify passes, marks, state streams) reads the same stored halves and keeps TOL or
+ * bit-identity. */
+static double cpu_tol = TOL;
+/* In half the stored K and V are rounded and the float32 reference's are not, so an expert or block near-tie can
+ * resolve the other way. Where that happens (fresh_slab_check) the reference follows Metal's set inside this score
+ * gap, as metal-parity does on its own near-ties, and the count is printed. 0 in float32: the sets must be equal. */
+static float half_tie_rel = 0.0f;
 
 static const rl_qwen4_fixture fixture = { H, HC, 32u, VOCAB, NE, TOPK, 256u, 4u, 2u, 64u, 16u, 2u, 32u, IDX_TOPK, KPOOL, 4u, 64u, 2u, 4u,
-                                          9u, 64u, LAYERS, 4u, 1u, 1, 0 };
+                                          9u, 64u, LAYERS, 4u, 1u, 1, 0, 0u };
 
 #define CHECK(cond, ...) do { if (!(cond)) { fprintf(stderr, "qwen4 metal test failed: " __VA_ARGS__); fprintf(stderr, "\n"); return 1; } } while (0)
 
@@ -126,7 +137,7 @@ static int prefill_check(const char *path, const rl_qwen4_fixture *fx, uint32_t 
             const double rc_ = rel_diff(p_log + (size_t)(i0 + n - 1u) * VOCAB, c_log + (size_t)(i0 + n - 1u) * VOCAB, VOCAB, NULL);
             if (rl > w_log) w_log = rl;
             if (rc_ > c_wlog) c_wlog = rc_;
-            PCHECK(rl <= TOL && rc_ <= TOL, "chunks of %u: logits of token %u differ from the decode by %.3e, from the reference by %.3e", C, i0 + n - 1u, rl, rc_);
+            PCHECK(rl <= TOL && rc_ <= cpu_tol, "chunks of %u: logits of token %u differ from the decode by %.3e, from the reference by %.3e", C, i0 + n - 1u, rl, rc_);
         }
         for (uint32_t i = STEPS; i < T; ++i) {
             rl_qwen4_trace t;
@@ -149,7 +160,7 @@ static int prefill_check(const char *path, const rl_qwen4_fixture *fx, uint32_t 
                 if (i < STEPS && r > w_lay) w_lay = r;
                 if (i >= STEPS && r > x_lay) x_lay = r;
                 if (rc2 > c_wlay) c_wlay = rc2;
-                PCHECK(r <= TOL && rc2 <= TOL, "chunks of %u, token %u: streams after layer %u differ from the decode by %.3e, from the reference by %.3e", C, i, l, r, rc2);
+                PCHECK(r <= TOL && rc2 <= cpu_tol, "chunks of %u, token %u: streams after layer %u differ from the decode by %.3e, from the reference by %.3e", C, i, l, r, rc2);
             }
         }
     }
@@ -210,29 +221,43 @@ static int fresh_slab_check(const char *path, const rl_qwen4_fixture *fx) {
     CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
     CHECK(rl_qwen4_open(path, NULL, STEPS, 4, &m, err, sizeof(err)), "open: %s", err);
     if (!rl_qwen4_metal_open(m, 256u, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: Metal open: %s\n", err); rl_qwen4_close(m); return 1; }
+    uint32_t ties = 0, sel_ties = 0;
+    float gap = 0.0f, sel_gap = 0.0f;
+    static int32_t sel[STEPS][N_ATT * (IDX_TOPK / KPOOL)];
     for (uint32_t i0 = 0; i0 < STEPS;) {
         const uint32_t n = i0 < SPREAD ? 1u : STEPS - i0;
         memset(tr, 0, sizeof(tr));
-        for (uint32_t i = 0; i < n; ++i) tr[i].layers = m_lay[i0 + i];
+        static uint32_t m_ids[STEPS][LAYERS * TOPK], c_ids[LAYERS * TOPK];
+        for (uint32_t i = 0; i < n; ++i) { tr[i].layers = m_lay[i0 + i]; tr[i].router_ids = m_ids[i0 + i]; tr[i].sel_out = sel[i0 + i]; }
         uint32_t ids[STEPS];
         for (uint32_t i = 0; i < n; ++i) ids[i] = test_token(i0 + i);
         if (!rl_qwen4_metal_prefill(m, ids, n, m_log, tr, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: prefill at %u: %s\n", i0, err); goto out; }
         for (uint32_t i = 0; i < n; ++i) {
             rl_qwen4_trace tc;
             memset(&tc, 0, sizeof(tc));
-            tc.layers = c_lay[i0 + i];
+            tc.layers = c_lay[i0 + i]; tc.router_ids = c_ids;
+            if (half_tie_rel > 0.0f) { tc.router_ref = (const int32_t *)m_ids[i0 + i]; tc.router_tie_rel = half_tie_rel; tc.sel_ref = sel[i0 + i]; tc.sel_tie_rel = half_tie_rel; }
             if (!rl_qwen4_cpu_step(m, ids[i], c_log, &tc, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: CPU step %u: %s\n", i0 + i, err); goto out; }
+            ties += tc.router_ties; sel_ties += tc.sel_ties;
+            if (tc.router_ties && tc.router_gap > gap) gap = tc.router_gap;
+            if (tc.sel_ties && tc.sel_gap > sel_gap) sel_gap = tc.sel_gap;
+            if (tc.sel_mismatches) { fprintf(stderr, "qwen4 metal test failed: fresh slabs, token %u: kept blocks differ by %.2e\n", i0 + i, (double)tc.sel_gap); goto out; }
+            for (uint32_t l = 0; l < LAYERS; ++l) if (!same_set(m_ids[i0 + i] + l * TOPK, c_ids + l * TOPK, TOPK)) {
+                fprintf(stderr, "qwen4 metal test failed: fresh slabs, token %u layer %u: router ids differ (CPU %u %u %u, Metal %u %u %u)\n", i0 + i, l,
+                        c_ids[l * TOPK], c_ids[l * TOPK + 1], c_ids[l * TOPK + 2], m_ids[i0 + i][l * TOPK], m_ids[i0 + i][l * TOPK + 1], m_ids[i0 + i][l * TOPK + 2]);
+                goto out;
+            }
             for (uint32_t l = 0; l < LAYERS; ++l) {
                 const double r = rel_diff(m_lay[i0 + i] + (size_t)l * W, c_lay[i0 + i] + (size_t)l * W, W, NULL);
-                if (r > TOL) { fprintf(stderr, "qwen4 metal test failed: fresh slabs, chunk at %u (%u tokens), token %u: streams after layer %u differ by %.3e\n", i0, n, i0 + i, l, r); goto out; }
+                if (r > cpu_tol) { fprintf(stderr, "qwen4 metal test failed: fresh slabs, chunk at %u (%u tokens), token %u: streams after layer %u differ by %.3e\n", i0, n, i0 + i, l, r); goto out; }
             }
         }
         const double rl = rel_diff(m_log, c_log, VOCAB, NULL);
-        if (rl > TOL) { fprintf(stderr, "qwen4 metal test failed: fresh slabs, chunk at %u: logits differ by %.3e\n", i0, rl); goto out; }
+        if (rl > cpu_tol) { fprintf(stderr, "qwen4 metal test failed: fresh slabs, chunk at %u: logits differ by %.3e\n", i0, rl); goto out; }
         i0 += n;
     }
     printf("redlite-qwen4 Metal prefill test (%u experts per layer, fresh backend): OK (%d one-token chunks, then one of %d tokens whose expert plans span\n"
-           "  more than three slabs, one of them new: streams and logits within %.0e of the CPU reference)\n", fx->n_expert, SPREAD, STEPS - SPREAD, TOL);
+           "  more than three slabs, one of them new: streams and logits within %.0e of the CPU reference; near-ties followed: %u expert (largest gap %.2e), %u block (%.2e))\n", fx->n_expert, SPREAD, STEPS - SPREAD, TOL, ties, (double)gap, sel_ties, (double)sel_gap);
     rc = 0;
 out:
     rl_qwen4_metal_close(m);
@@ -288,7 +313,7 @@ static int mtp_check(const char *path, const rl_qwen4_fixture *fx, uint32_t cach
                 const double rl = rel_diff(mlog_m, mlog_c, VOCAB, NULL), rr = rel_diff(ho_m, ho_c, W, NULL);
                 if (rl > w_log) w_log = rl;
                 if (rr > w_res) w_res = rr;
-                if (rl > TOL || rr > TOL) { fprintf(stderr, "qwen4 metal test failed: MTP step %u: logits differ by %.3e, residual by %.3e\n", i, rl, rr); goto out; }
+                if (rl > cpu_tol || rr > cpu_tol) { fprintf(stderr, "qwen4 metal test failed: MTP step %u: logits differ by %.3e, residual by %.3e\n", i, rl, rr); goto out; }
                 memcpy(hp_c, res_c, sizeof(hp_c));
             }
             memcpy(hp_m, res_m, sizeof(hp_m));
@@ -319,6 +344,33 @@ static int mtp_check(const char *path, const rl_qwen4_fixture *fx, uint32_t cach
         if (rf > TOL) { fprintf(stderr, "qwen4 metal test failed: the draft after a chunked MTP fill differs by %.3e\n", rf); goto out; }
         printf("redlite-qwen4 Metal MTP fill (expert cache %u MiB): OK (the block over %d positions in one chunk, the next draft within %.2e)\n",
                cache_mib, STEPS - 1, rf);
+        /* dev87: a step without logits or residual (K/V only, not waited for) leaves the block's state of a whole step: the saved
+         * state byte for byte, and the last position's draft */
+        char *blob[2] = {NULL, NULL}; size_t len[2] = {0, 0};
+        uint64_t kv0 = 0;
+        int ok = 1, same = 0;
+        for (int k = 0; ok && k < 2; ++k) {
+            for (uint32_t i = 0; ok && i < STEPS; ++i)   /* other tokens first, so a row left unwritten shows */
+                ok = rl_qwen4_metal_mtp_step(m, hs[STEPS - 1u - i], (toks[i] + 5u) % VOCAB, i, NULL, ho_m, NULL, err, sizeof(err));
+            rl_qwen4_metal_get_stats(m, &st); kv0 = st.mtp_kv;
+            for (uint32_t i = 0; ok && i < STEPS; ++i) ok = rl_qwen4_metal_mtp_step(m, hs[i], toks[i], i, NULL, k ? NULL : ho_m, NULL, err, sizeof(err));
+            rl_qwen4_metal_get_stats(m, &st); kv0 = st.mtp_kv - kv0;
+            FILE *f = ok ? open_memstream(&blob[k], &len[k]) : NULL;
+            ok = f && rl_qwen4_metal_state_save(m, 1, f, err, sizeof(err));
+            if (f) fclose(f);
+            if (ok && k == 0 && kv0) { ok = 0; snprintf(err, sizeof(err), "a step with a residual took the K/V path"); }
+        }
+        same = ok && len[0] == len[1] && memcmp(blob[0], blob[1], len[0]) == 0;
+        free(blob[0]); free(blob[1]);
+        const char *sw = getenv("RL_QWEN4_MTP_KV");
+        const uint64_t want = sw && atoi(sw) == 0 ? 0u : STEPS;
+        if (!same || kv0 != want || !rl_qwen4_metal_mtp_step(m, hs[STEPS - 1u], toks[STEPS - 1u], STEPS - 1u, mlog_m, NULL, NULL, err, sizeof(err)) ||
+            memcmp(mlog_m, mfirst[STEPS - 1u], sizeof(mlog_m)) != 0) {
+            fprintf(stderr, "qwen4 metal test failed: K/V-only MTP steps: state %s, %llu of %llu on the K/V path, or another draft (%s)\n", same ? "equal" : "different",
+                    (unsigned long long)kv0, (unsigned long long)want, err); goto out;
+        }
+        printf("redlite-qwen4 Metal MTP K/V step (expert cache %u MiB): OK (%llu of %d steps without logits wrote only the block's K/V, up to two in flight; the\n"
+               "  saved state and the next draft bit-identical to whole steps)\n", cache_mib, (unsigned long long)kv0, STEPS);
     }
     {   /* dev87: a draft over a row prefix (the last position again, as a rejected draft is overwritten): the first VOCAB / 2 logits
          * are the full head's, the rest -inf, so the argmax is the prefix's, and the setting is one-shot */
@@ -601,6 +653,53 @@ out:
     return rc;
 }
 
+/* dev87: a state stream saved at one K/V precision is refused at the other, the session untouched; the half stream is
+ * smaller by two bytes per K and V value */
+static int precision_check(const char *path, const rl_qwen4_fixture *fx) {
+    char err[512] = "", *blob[2] = {NULL, NULL};
+    size_t len[2] = {0, 0};
+    static float lg[VOCAB];
+    rl_qwen4 *m = NULL;
+    uint32_t toks[21];
+    int rc = 1;
+    const char *was = getenv("RL_QWEN4_KV_F16");
+    const int half = was && atoi(was) != 0;
+    for (uint32_t i = 0; i < 21u; ++i) toks[i] = test_token(i);
+    CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
+    for (int round = 0; round < 3; ++round) {   /* 0: save in float32; 1: in half, the float32 one refused; 2: float32 again */
+        setenv("RL_QWEN4_KV_F16", round == 1 ? "1" : "0", 1);
+        if (!rl_qwen4_open(path, NULL, STEPS, 4, &m, err, sizeof(err)) || !rl_qwen4_metal_open(m, 64u, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: precision: %s\n", err); goto out; }
+        rl_qwen4_metal_stats st;
+        rl_qwen4_metal_get_stats(m, &st);
+        if (st.kv_f16 != (round == 1)) { fprintf(stderr, "qwen4 metal test failed: precision: RL_QWEN4_KV_F16 not followed\n"); goto out; }
+        if (round) {
+            const int other = round == 1 ? 0 : 1;
+            FILE *f = fmemopen(blob[other], len[other], "rb");
+            const int ok = f && rl_qwen4_metal_state_load(m, 0, f, len[other], err, sizeof(err));
+            if (f) fclose(f);
+            if (ok || !strstr(err, "K/V in") || rl_qwen4_metal_position(m) != 0u) { fprintf(stderr, "qwen4 metal test failed: precision: a state of the other K/V type was not refused (%s)\n", err); goto out; }
+        }
+        if (round < 2) {
+            if (!rl_qwen4_metal_prefill(m, toks, 21u, lg, NULL, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: precision: %s\n", err); goto out; }
+            FILE *f = open_memstream(&blob[round], &len[round]);
+            const int ok = f && rl_qwen4_metal_state_save(m, 0, f, err, sizeof(err));
+            if (f) fclose(f);
+            if (!ok) { fprintf(stderr, "qwen4 metal test failed: precision: save: %s\n", err); goto out; }
+        }
+        if (round == 2 && len[0] - len[1] != 2u * 2u * 21u * N_ATT * (size_t)rl_qwen4_get_info(m)->n_head_kv * fx->head_dim) {
+            fprintf(stderr, "qwen4 metal test failed: precision: streams of %zu and %zu bytes\n", len[0], len[1]); goto out;
+        }
+        rl_qwen4_metal_close(m); rl_qwen4_close(m); m = NULL;
+    }
+    printf("redlite-qwen4 Metal K/V precision test: OK (state streams of %zu bytes in float32 and %zu in half, each refused by the other, the session untouched)\n", len[0], len[1]);
+    rc = 0;
+out:
+    setenv("RL_QWEN4_KV_F16", half ? "1" : "0", 1);
+    if (m) { rl_qwen4_metal_close(m); rl_qwen4_close(m); }
+    free(blob[0]); free(blob[1]);
+    return rc;
+}
+
 /*
  * dev87: q4_dn_state_r4 (RL_QWEN4_STATE_SG=2, the default) against q4_dn_state_sg (1). The same calls on a backend of
  * each: STEPS decode steps, a prefill in chunks of 1, 7 and the rest, then verify passes of three and two rows with a
@@ -611,6 +710,7 @@ out:
 #define R4_TOL 2e-4
 typedef struct {
     float log[STEPS][VOCAB], lay[STEPS][LAYERS * W], plog[3][VOCAB], play[STEPS][LAYERS * W], vlog[10][VOCAB], vres[10][W];
+    uint32_t ex_spec;
 } r4_run;
 
 static int r4_once(const char *path, const char *sw, r4_run *o) {
@@ -628,6 +728,7 @@ static int r4_once(const char *path, const char *sw, r4_run *o) {
 #define RAN(part) do { rl_qwen4_metal_get_stats(m, &st); if ((st.dn_r4 > n0) != (sw[0] == '2')) RFAIL("%s: %llu dispatches of q4_dn_state_r4", part, (unsigned long long)(st.dn_r4 - n0)); n0 = st.dn_r4; } while (0)
     rl_qwen4_metal_get_stats(m, &st);
     if (!st.verify || !st.verify3) RFAIL("no verify pass on this backend");
+    o->ex_spec = st.ex_spec;
     for (uint32_t i = 0; i < STEPS; ++i) {
         rl_qwen4_trace t;
         memset(&t, 0, sizeof(t)); t.layers = o->lay[i];
@@ -685,19 +786,244 @@ static int r4_check(const char *path, const rl_qwen4_fixture *fx) {
     return 0;
 }
 
-int main(int argc, char **argv) {
-    char path[256], err[512] = "";
-    if (argc == 3 && strcmp(argv[1], "--write") == 0) {   /* keep the synthetic model, e.g. for `redlite-qwen4 metal-parity` */
-        CHECK(rl_qwen4_fixture_write(argv[2], "qwen4exp", &fixture, 0u), "cannot write %s", argv[2]);
-        printf("wrote %s (vocabulary %d)\n", argv[2], VOCAB);
-        return 0;
+/*
+ * dev87: a prefill on q4_idx_score_mm (RL_QWEN4_IDX_MM=1) against one on q4_idx_score (0). Chunks of 3, 70, 1 and 57
+ * tokens: with blocks of 2 the indexer scores up to 65 blocks (three tiles of 32, the last of one block) for tiles of 16
+ * tokens, whole and partial, from first positions 3 and 73, neither a block's first. Router ids and kept blocks must be
+ * equal, streams and logits within TOL, and the counter must show the new kernel on the three chunks longer than one
+ * token (the first only when it goes past the top-k), never on the one-token chunk and never under 0. The one-token
+ * chunk is on q4_idx_score_m1 in the second run (unless RL_QWEN4_IDX_M1=0 outside) and on q4_idx_score in the first.
+ */
+enum { IDX_T = 131 };
+typedef struct { float lay[IDX_T][LAYERS * W], log[4][VOCAB]; uint32_t ids[IDX_T][LAYERS * TOPK]; int32_t sel[IDX_T][N_ATT * MAX_TOP]; } idx_run;
+
+static int idx_once(const char *path, const char *sw, uint32_t n_top, idx_run *o) {
+    static const uint32_t chunks[4] = { 3u, 70u, 1u, 57u };
+    char err[512] = "";
+    rl_qwen4 *m = NULL;
+    int rc = 1;
+    const char *m1_env = getenv("RL_QWEN4_IDX_M1");
+    const int m1_had = m1_env != NULL, m1_outside = !m1_env || atoi(m1_env) != 0, m1_on = sw[0] == '1' && m1_outside;
+    setenv("RL_QWEN4_IDX_MM", sw, 1);
+    if (!m1_on) setenv("RL_QWEN4_IDX_M1", "0", 1);   /* the scalar run is scalar for the one-token chunk too */
+    const int opened = rl_qwen4_open(path, NULL, IDX_T, 4, &m, err, sizeof(err)) && rl_qwen4_metal_open(m, 64u, err, sizeof(err));
+    if (m1_had) setenv("RL_QWEN4_IDX_M1", m1_outside ? "1" : "0", 1); else unsetenv("RL_QWEN4_IDX_M1");   /* read at open */
+    if (!opened) { fprintf(stderr, "qwen4 metal test failed: block scores, open: %s\n", err); if (m) rl_qwen4_close(m); return 1; }
+    for (uint32_t c = 0, i0 = 0; c < 4u; i0 += chunks[c++]) {
+        rl_qwen4_trace tr[70];
+        uint32_t toks[70];
+        rl_qwen4_metal_stats s0, s1;
+        memset(tr, 0, sizeof(tr));
+        for (uint32_t i = 0; i < chunks[c]; ++i) {
+            toks[i] = test_token(i0 + i);
+            tr[i].layers = o->lay[i0 + i]; tr[i].router_ids = o->ids[i0 + i]; tr[i].sel_out = o->sel[i0 + i];
+        }
+        rl_qwen4_metal_get_stats(m, &s0);
+        if (!rl_qwen4_metal_prefill(m, toks, chunks[c], o->log[c], tr, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: block scores, prefill at %u: %s\n", i0, err); goto out; }
+        rl_qwen4_metal_get_stats(m, &s1);
+        const uint32_t want = sw[0] == '1' && chunks[c] > 1u && (i0 + chunks[c]) / rl_qwen4_get_info(m)->kpool > n_top ? N_ATT : 0u;
+        if (s1.idx_mm - s0.idx_mm != want) {
+            fprintf(stderr, "qwen4 metal test failed: block scores (RL_QWEN4_IDX_MM=%s), chunk at %u: %llu dispatches of q4_idx_score_mm, expected %u\n", sw, i0,
+                    (unsigned long long)(s1.idx_mm - s0.idx_mm), want);
+            goto out;
+        }
+        const uint32_t want1 = m1_on && chunks[c] == 1u && (i0 + chunks[c]) / rl_qwen4_get_info(m)->kpool > n_top ? N_ATT : 0u;
+        if (s1.idx_m1 - s0.idx_m1 != want1) {
+            fprintf(stderr, "qwen4 metal test failed: block scores, chunk at %u: %llu dispatches of q4_idx_score_m1, expected %u\n", i0,
+                    (unsigned long long)(s1.idx_m1 - s0.idx_m1), want1);
+            goto out;
+        }
     }
+    rc = 0;
+out:
+    rl_qwen4_metal_close(m);
+    rl_qwen4_close(m);
+    return rc;
+}
+
+static int idx_check(const char *path, const rl_qwen4_fixture *fx) {
+    static idx_run a, b;
+    const uint32_t n_top = fx->idx_top_k / fx->kpool;
+    double lay = 0.0, lg = 0.0;
+    CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
+    memset(&a, 0, sizeof(a)); memset(&b, 0, sizeof(b));
+    const int bad = idx_once(path, "0", n_top, &a) || idx_once(path, "1", n_top, &b);
+    unsetenv("RL_QWEN4_IDX_MM");
+    if (bad) return 1;
+    for (uint32_t i = 0; i < IDX_T; ++i) {
+        int d;
+        CHECK(!(d = ids_differ(b.ids[i], a.ids[i])), "block scores, token %u, layer %d: router ids differ from the scalar kernel's", i, d - 1);
+        CHECK(!(d = sel_differ(b.sel[i], a.sel[i], n_top)), "block scores, token %u, attention %d: kept blocks differ from the scalar kernel's", i, d - 1);
+        for (uint32_t l = 0; l < LAYERS; ++l) {
+            const double r = rel_diff(b.lay[i] + (size_t)l * W, a.lay[i] + (size_t)l * W, W, NULL);
+            if (!(r <= lay)) lay = r;
+        }
+    }
+    for (uint32_t c = 0; c < 4u; ++c) { const double r = rel_diff(b.log[c], a.log[c], VOCAB, NULL); if (!(r <= lg)) lg = r; }
+    CHECK(lay <= TOL && lg <= TOL, "block scores: streams differ by %.3e, logits by %.3e from the scalar kernel's, bound %.0e", lay, lg, TOL);
+    const char *m1 = getenv("RL_QWEN4_IDX_M1");
+    printf("redlite-qwen4 Metal block score test (blocks of %u, head size %u): OK (chunks of 3, 70 and 57 tokens on q4_idx_score_mm, the one-token chunk on %s:\n"
+           "  router ids and kept blocks equal to q4_idx_score's, streams %.2e, logits %.2e, bound %.0e)\n", fx->kpool, fx->head_dim,
+           !m1 || atoi(m1) != 0 ? "q4_idx_score_m1" : "q4_idx_score", lay, lg, TOL);
+    return 0;
+}
+
+/* dev87: the fused expert kernels compiled per weight type (RL_QWEN4_EX_SPEC, the default) against the general ones (0), over
+ * every type pair of the fixture: the calls of r4_once, every logits row within R4_TOL (fast math may order the sums otherwise) */
+static int spec_check(const char *path, const rl_qwen4_fixture *fx) {
+    static r4_run a, b;
+    const char *was = getenv("RL_QWEN4_EX_SPEC");
+    char keep[8] = "";
+    if (was) snprintf(keep, sizeof(keep), "%s", was);
+    CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
+    setenv("RL_QWEN4_EX_SPEC", "0", 1);
+    int bad = r4_once(path, "2", &a);
+    setenv("RL_QWEN4_EX_SPEC", "1", 1);
+    bad = bad || r4_once(path, "2", &b);
+    unsetenv("RL_QWEN4_STATE_SG");
+    if (was) setenv("RL_QWEN4_EX_SPEC", keep, 1); else unsetenv("RL_QWEN4_EX_SPEC");
+    if (bad) return 1;
+    CHECK(a.ex_spec == 0u && b.ex_spec == LAYERS + 1u, "compiled expert kernels on %u layers when off, %u of %d when on", a.ex_spec, b.ex_spec, LAYERS + 1);
+    double rel = 0.0, abs_ = 0.0;
+    for (uint32_t i = 0; i < STEPS + 10u; ++i) {
+        const double r = i < STEPS ? rel_diff(b.log[i], a.log[i], VOCAB, &abs_) : rel_diff(b.vlog[i - STEPS], a.vlog[i - STEPS], VOCAB, &abs_);
+        if (!(r <= rel)) rel = r;
+    }
+    CHECK(rel <= R4_TOL, "compiled expert kernels: logits differ by %.3e of the largest value (max abs %.3e)", rel, abs_);
+    printf("redlite-qwen4 Metal compiled expert kernels test: OK (%u layers, every type pair of the fixture; %d decode steps and verify passes of 3 and 2\n"
+           "  rows against the general kernels: %s, worst %.3e of the largest value, max abs %.3e)\n", b.ex_spec, STEPS,
+           memcmp(a.log, b.log, sizeof(a.log)) == 0 && memcmp(a.vlog, b.vlog, sizeof(a.vlog)) == 0 ? "bit-identical" : "not bit-identical", rel, abs_);
+    return 0;
+}
+
+/*
+ * dev87: positions the reference cannot reach by itself in a test. The Metal prefill takes the first P ids, the reference
+ * takes over its state (rl_qwen4_metal_to_cpu), and both go on over the same LONG_N ids: Metal by single steps, then (from a
+ * mark at P) as one chunk. The indexer has the real files' size (512 kept blocks of 4 tokens), so the block choice, the cell
+ * rows and the grouping of the chunk's attention dispatches are those of a real context. The reference follows Metal's
+ * experts and blocks on a near-tie (the bounds of metal-parity) and counts it; any other difference of a set fails, as do
+ * streams or logits past TOL. The copy itself is checked at a short position first, against a reference that stepped
+ * every id: each piece of state, then the logits after it.
+ */
+enum { L_LAYERS = 4, LONG_N = 80, SHORT_P = 41, L_TOP = 512 };
+
+/* ids [from, from + n) on Metal, chunks of 2048 */
+static int long_prefill(rl_qwen4 *m, uint32_t from, uint32_t n, char *err, size_t cap) {
+    uint32_t ids[2048];
+    while (n) {
+        const uint32_t c = n < 2048u ? n : 2048u;
+        for (uint32_t i = 0; i < c; ++i) ids[i] = test_token(from + i);
+        if (!rl_qwen4_metal_prefill(m, ids, c, NULL, NULL, err, cap)) return 0;
+        from += c; n -= c;
+    }
+    return 1;
+}
+
+static int long_check(const char *path, const rl_qwen4_fixture *base, uint32_t P) {
+    static float lay_m[LONG_N][L_LAYERS * W], lay_c[LONG_N][L_LAYERS * W], log_m[LONG_N][VOCAB], log_c[LONG_N][VOCAB], ref[8][VOCAB], lg[VOCAB];
+    static uint32_t ids_m[LONG_N][L_LAYERS * TOPK];
+    static int32_t sel_m[LONG_N][L_TOP];
+    char err[512] = "";
+    rl_qwen4 *m = NULL;
+    float *want[7] = {NULL};
+    int rc = 1;
+    rl_qwen4_fixture fx = *base;
+    fx.n_layer = L_LAYERS; fx.idx_top_k = 4u * L_TOP; fx.kpool = 4u; fx.head_dim = 256u;
+    CHECK(rl_qwen4_fixture_write(path, "qwen4exp", &fx, 0u), "cannot write %s", path);
+#define LFAIL(...) do { fprintf(stderr, "qwen4 metal test failed: long context (from %u): ", P); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); goto out; } while (0)
+    /* the copy, at SHORT_P */
+    CHECK(rl_qwen4_open(path, NULL, SHORT_P + 8u, 4, &m, err, sizeof(err)), "open: %s", err);
+    if (!rl_qwen4_metal_open(m, 64u, err, sizeof(err))) LFAIL("Metal open: %s", err);
+    const rl_qwen4_info *in = rl_qwen4_get_info(m);
+    double worst_state = 0.0, worst_copy = 0.0;
+    {
+        const size_t ch = (size_t)2u * in->d_state * in->n_k_heads + (size_t)in->d_state * in->n_v_heads, kvw = (size_t)in->n_head_kv * in->head_dim;
+        float *const piece[7] = {m->conv, m->rec, m->kcache, m->vcache, m->idx_raw, m->idx_pool, m->ple_hist};   /* one attention layer */
+        const size_t len[7] = {in->n_recurrent * ch * (in->d_conv - 1u), (size_t)in->n_recurrent * in->n_v_heads * in->d_state * in->d_state, SHORT_P * kvw,
+                               SHORT_P * kvw, (size_t)SHORT_P * in->idx_dim, (size_t)(SHORT_P / 4u) * in->idx_dim, (size_t)(in->ple_conv_kernel - 1u) * in->ple_ngram * W};
+        for (uint32_t i = 0; i < SHORT_P + 8u; ++i) {
+            if (i == SHORT_P) for (int k = 0; k < 7; ++k) {
+                if (!(want[k] = (float *)malloc(len[k] * sizeof(float)))) LFAIL("out of memory");
+                memcpy(want[k], piece[k], len[k] * sizeof(float));
+            }
+            if (!rl_qwen4_cpu_step(m, test_token(i), i < SHORT_P ? NULL : ref[i - SHORT_P], NULL, err, sizeof(err))) LFAIL("CPU step %u: %s", i, err);
+        }
+        rl_qwen4_reset(m);
+        if (!long_prefill(m, 0u, SHORT_P, err, sizeof(err)) || !rl_qwen4_metal_to_cpu(m, err, sizeof(err))) LFAIL("copy at %d: %s", SHORT_P, err);
+        for (int k = 0; k < 7; ++k) {
+            const double r = rel_diff(piece[k], want[k], len[k], NULL);
+            if (!(r <= cpu_tol)) LFAIL("copy at %d: state piece %d differs from the reference's own by %.3e", SHORT_P, k, r);
+            if (r > worst_state) worst_state = r;
+        }
+        for (uint32_t i = 0; i < 8u; ++i) {
+            if (!rl_qwen4_cpu_step(m, test_token(SHORT_P + i), lg, NULL, err, sizeof(err))) LFAIL("CPU step after the copy: %s", err);
+            const double r = rel_diff(lg, ref[i], VOCAB, NULL);
+            if (!(r <= cpu_tol)) LFAIL("step %u after the copy differs from the reference's own run by %.3e", i, r);
+            if (r > worst_copy) worst_copy = r;
+        }
+    }
+    rl_qwen4_metal_close(m); rl_qwen4_close(m); m = NULL;
+
+    if (!rl_qwen4_open(path, NULL, P + LONG_N, 4, &m, err, sizeof(err)) || !rl_qwen4_metal_open(m, 64u, err, sizeof(err))) LFAIL("open: %s", err);
+    if (!long_prefill(m, 0u, P, err, sizeof(err)) || !rl_qwen4_metal_to_cpu(m, err, sizeof(err)) || !rl_qwen4_metal_mark(m, err, sizeof(err))) LFAIL("prefix: %s", err);
+    double worst_lay = 0.0, worst_log = 0.0;
+    uint32_t ties = 0, sel_ties = 0;
+    float gap = 0.0f;
+    for (int pass = 0; pass < 2; ++pass) {   /* 0: single steps; 1: the same ids as one chunk */
+        rl_qwen4_trace tr[LONG_N];
+        uint32_t ids[LONG_N];
+        memset(tr, 0, sizeof(tr));
+        for (uint32_t i = 0; i < LONG_N; ++i) { tr[i].layers = lay_m[i]; tr[i].router_ids = ids_m[i]; tr[i].sel_out = sel_m[i]; ids[i] = test_token(P + i); }
+        if (pass) {
+            if (!rl_qwen4_metal_rewind(m, err, sizeof(err)) || !rl_qwen4_metal_to_cpu(m, err, sizeof(err)) ||
+                !rl_qwen4_metal_prefill(m, ids, LONG_N, log_m[LONG_N - 1], tr, err, sizeof(err))) LFAIL("chunk: %s", err);
+        }
+        for (uint32_t i = 0; i < LONG_N; ++i) {
+            if (!pass && !rl_qwen4_metal_step(m, ids[i], log_m[i], &tr[i], err, sizeof(err))) LFAIL("Metal step %u: %s", P + i, err);
+            rl_qwen4_trace tc;
+            memset(&tc, 0, sizeof(tc));
+            tc.layers = lay_c[i]; tc.router_ref = (const int32_t *)ids_m[i]; tc.router_tie_rel = 1e-4f; tc.sel_ref = sel_m[i]; tc.sel_tie_rel = 5e-4f;
+            if (sel_m[i][0] < 0) LFAIL("position %u: no block choice", P + i);
+            if (!rl_qwen4_cpu_step(m, ids[i], log_c[i], &tc, err, sizeof(err))) LFAIL("CPU step %u: %s", P + i, err);
+            ties += tc.router_ties; sel_ties += tc.sel_ties;
+            if (tc.sel_gap > gap) gap = tc.sel_gap;
+            if (tc.router_mismatches || tc.sel_mismatches) LFAIL("%s, position %u: %u expert sets and %u block sets differ (gaps %.2e, %.2e)", pass ? "chunk" : "steps", P + i,
+                                                                 tc.router_mismatches, tc.sel_mismatches, (double)tc.router_gap, (double)tc.sel_gap);
+            if (tc.attended != tr[i].attended) LFAIL("position %u: the reference attends %u positions, Metal %u", P + i, tc.attended, tr[i].attended);
+            for (uint32_t l = 0; l < L_LAYERS; ++l) {
+                const double r = rel_diff(lay_m[i] + l * W, lay_c[i] + l * W, W, NULL);
+                if (!(r <= cpu_tol)) LFAIL("%s, position %u: streams after layer %u differ by %.3e", pass ? "chunk" : "steps", P + i, l, r);
+                if (r > worst_lay) worst_lay = r;
+            }
+            if (pass && i + 1u < LONG_N) continue;
+            const double r = rel_diff(log_m[i], log_c[i], VOCAB, NULL);
+            if (!(r <= cpu_tol)) LFAIL("%s, position %u: logits differ by %.3e", pass ? "chunk" : "steps", P + i, r);
+            if (r > worst_log) worst_log = r;
+        }
+    }
+#undef LFAIL
+    printf("redlite-qwen4 Metal long context test: OK (the state copied to the reference at %d: pieces within %.2e, the next 8 logits within %.2e of its own run;\n"
+           "  positions %u to %u, %u blocks to choose from, by steps and as one chunk: streams %.2e, logits %.2e, bound %.0e;\n"
+           "  the reference followed Metal on %u expert and %u block near-ties, largest block gap %.2e of the best score)\n",
+           SHORT_P, worst_state, worst_copy, P, P + LONG_N - 1u, (P + LONG_N) / 4u, worst_lay, worst_log, TOL, ties, sel_ties, (double)gap);
+    rc = 0;
+out:
+    for (int k = 0; k < 7; ++k) free(want[k]);
+    if (m) { rl_qwen4_metal_close(m); rl_qwen4_close(m); }
+    return rc;
+}
+
+static int suite(void) {
+    char path[256], err[512] = "";
     {
         uint32_t rows = 0;
         CHECK(rl_qwen4_metal_select_selftest(&rows, err, sizeof(err)), "GPU block choice: %s", err);
-        printf("redlite-qwen4 Metal block choice test: OK (%u token rows of 513 to 16385 blocks, spread scores, seven values and signed zeros:\n"
+        printf("redlite-qwen4 Metal block choice test: OK (%u token rows of 513 to 65536 blocks, spread scores, seven values and signed zeros:\n"
                "  the kept blocks and cell rows of q4_blk_select equal the reference's order, ties to the lower block)\n", rows);
         double worst = 0.0;
+        CHECK(rl_qwen4_metal_idx_selftest(&worst, err, sizeof(err)), "block scores: %s", err);
+        printf("redlite-qwen4 Metal block score kernel test: OK (q4_idx_score_mm against q4_idx_score, 1, 2 and 4 heads, up to 1024 blocks, whole and partial tiles,\n"
+               "  NaN past the chunk: unfinished blocks unwritten, worst difference %.2e of a token's best score, bound 1e-06)\n", worst);
         CHECK(rl_qwen4_metal_gather_selftest(&worst, err, sizeof(err)), "gathered attention: %s", err);
         printf("redlite-qwen4 Metal gathered attention test: OK (split-K over 100 to 2052 gathered positions, head size 256 grouped and 64 per head,\n"
                "  and a chunk of five cell rows of 1 to 2052 positions, two tokens per dispatch,\n"
@@ -747,12 +1073,12 @@ int main(int argc, char **argv) {
             for (uint32_t l = 0; l < LAYERS; ++l) {
                 const double r = rel_diff(lay_m + (size_t)l * W, lay_c + (size_t)l * W, W, &worst_abs);
                 if (r > worst_layer) { worst_layer = r; worst_layer_at = l; }
-                CHECK(r <= TOL, "token %u: streams after layer %u (%s) differ by %.3e of the largest value", i, l, in->recurrent[l] ? "Gated DeltaNet" : "attention", r);
+                CHECK(r <= cpu_tol, "token %u: streams after layer %u (%s) differ by %.3e of the largest value", i, l, in->recurrent[l] ? "Gated DeltaNet" : "attention", r);
             }
             const double rf = rel_diff(fin_m, fin_c, H, NULL), rl = rel_diff(log_m, log_c, VOCAB, &worst_logit_abs);
             if (rf > worst_final) worst_final = rf;
             if (rl > worst_logit) worst_logit = rl;
-            CHECK(rf <= TOL && rl <= TOL, "token %u: final read differs by %.3e, logits by %.3e", i, rf, rl);
+            CHECK(rf <= cpu_tol && rl <= cpu_tol, "token %u: final read differs by %.3e, logits by %.3e", i, rf, rl);
         }
         CHECK(!rl_qwen4_metal_step(m, 0u, log_m, NULL, err, sizeof(err)), "a Metal step past the context must be refused");
         rl_qwen4_metal_reset(m);
@@ -814,7 +1140,27 @@ int main(int argc, char **argv) {
                     state_check(path, &with_verify, 64u, 1, 21u) || state_check(path, &with_mtp, 64u, 1, 13u);
     rl_qwen4_fixture r4_64 = with_verify, r4_128 = with_verify;   /* state rows of 64 (the other checks') and of 128 (the real files') */
     r4_128.d_state = 128u;
-    const int rc3 = rc2 || r4_check(path, &r4_64) || r4_check(path, &r4_128);
+    const int rc3 = rc2 || r4_check(path, &r4_64) || r4_check(path, &r4_128) || idx_check(path, &fixture) || idx_check(path, &head256) ||
+                    spec_check(path, &verify_fused) || precision_check(path, &with_verify);
+    const char *lp = getenv("RL_QWEN4_LONG_TEST");   /* another position for the long check, e.g. 262100 (about 1.1 GiB of K/V per backend) */
+    const int rc4 = rc3 || long_check(path, &fixture, lp && atoi(lp) >= 2100 ? (uint32_t)atoi(lp) : 65500u);
     rl_qwen4_fixture_temp_remove(path);
-    return rc3;
+    return rc4;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 3 && strcmp(argv[1], "--write") == 0) {   /* keep the synthetic model, e.g. for `redlite-qwen4 metal-parity` */
+        CHECK(rl_qwen4_fixture_write(argv[2], "qwen4exp", &fixture, 0u), "cannot write %s", argv[2]);
+        printf("wrote %s (vocabulary %d)\n", argv[2], VOCAB);
+        return 0;
+    }
+    for (int half = 0; half < 2; ++half) {
+        setenv("RL_QWEN4_KV_F16", half ? "1" : "0", 1);
+        rl_kv_set_half(half);
+        half_tie_rel = half ? 1e-3f : 0.0f;   /* the model-free kernel self-tests open no backend */
+        printf("=== K and V in %s ===\n", half ? "half (RL_QWEN4_KV_F16=1)" : "float32");
+        fflush(stdout);
+        if (suite()) return 1;
+    }
+    return 0;
 }

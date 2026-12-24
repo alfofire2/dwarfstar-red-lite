@@ -1,6 +1,6 @@
 # dev87: prompt reading and the DeltaNet recurrence
 
-Three changes to how the native Qwen4 runtime reads a prompt, each measured on the Apple M4 Max 48 GiB.
+Four changes to how the native Qwen4 runtime reads a prompt, each measured on the Apple M4 Max 48 GiB.
 
 ## Four DeltaNet state rows per SIMD group (`q4_dn_state_r4`)
 
@@ -201,11 +201,88 @@ Check: `qwen4.metal_prefill_24` (new in `qwen4_metal_check.sh`): 64 tokens in ch
 A trap met on the way: timing a single short chunk in a fresh process measures the start-up, not the chunk (the same
 29 tokens took 0.37, 0.77 and 1.32 s). Short chunks are measured here by reading one long prompt in chunks of that size.
 
+## Block scores of a prefill chunk on simdgroup matrices (`q4_idx_score_mm`)
+
+### What changed
+
+Past the indexer's top-k every attention layer scores each finished block for each token of the chunk: the sum over the
+indexer's heads of the rectified product of the head's query with the block's pooled key. `q4_idx_score` does it with one
+thread per (token, block) and a scalar chain of additions. `q4_idx_score_mm` gives one SIMD group 32 query rows (8 tokens
+of 4 heads) by 32 blocks as a product of float32 8x8 matrices, then rectifies and sums the heads. Keys and queries stay
+float32. Blocks not finished at a token's position are left unwritten, as before (`q4_blk_select` and the CPU choice read
+only the finished ones). Partial tiles read up to 31 rows past the chunk and past the last block, so those two buffers
+have the room; the kernel never writes there.
+
+Only prefill chunks of two or more tokens use it. A decode step and the MTP verify rows stayed on `q4_idx_score` here;
+they have a kernel of their own since [the indexer record](REDLITE_DEV87_INDEXER.md).
+`RL_QWEN4_IDX_MM=0` puts chunks back on it too. The guard: the head count divides 32, the head size is a multiple of 8,
+SIMD groups of 32. `idx_mm` in the backend's stats counts the dispatches.
+
+In the same change the backend's per-token scratch sizes are computed in 64 bits. Most of them multiplied 32-bit values
+from the file before; the reader caps the indexer's at 2^31 - 1 each, which does not keep a product within 32 bits.
+
+### Checks
+
+Apple M4 Max 48 GiB, macOS 27.3.1, 2026-12-23:
+
+- `redlite-qwen4-metal-test`: the kernel against `q4_idx_score` on random values (1, 2 and 4 heads, up to 1024 blocks,
+  whole and partial tiles, first positions off a block boundary, NaN past the chunk): bound 1e-6 of a token's best score,
+  measured difference 0. A prefill in chunks of 3, 70, 1 and 57 tokens with each kernel: router ids and kept blocks equal,
+  streams and logits identical, and the counter shows which kernel ran. Two deliberately broken kernels (the last 8
+  values of each head dropped; unfinished blocks scored) fail the test. The second run of the suite has
+  `RL_QWEN4_IDX_MM=0`.
+- Scores were bit-identical on this GPU in every case tried. That is an observation, not a promise of the matrix unit, and
+  nothing relies on it.
+- Real model (ISTA IQ3_S), the 2,545 ids in chunks of 1000 and 6 decoded, against the CPU reference: the same result with
+  the switch on and off: 0 argmax mismatches, worst logit abs 1.421e-04, worst layer rel 3.70e-04, 6 router near-ties,
+  1 block near-tie, 0 expert set and 0 block set mismatches.
+
+### Why this kernel and not the convolution
+
+Before building anything, a throwaway build with single kernels skipped (wrong results, timing only) split a 2048-token
+chunk's GPU time under `RL_QWEN4_PROFILE=4` (M4 Max, macOS 27.3.1, ISTA IQ3_S, main `e209a32`, 2026-12-23):
+
+| Per 2048-token chunk, GPU ms | 9,744-token prompt | 19,466-token prompt |
+|---|---|---|
+| All stages | 1710 | 1909 |
+| Indexer kernels | 45.6 | 108.8 |
+| of which `q4_idx_score` | | about 94 (4.9 %) |
+| of which `q4_blk_select` | | about 19 |
+| DeltaNet kernels | about 129 | |
+| of which the convolution | 37.3 (2.2 %) | |
+| of which the recurrence | about 76 | |
+
+Skipping the scoring took the 19,466-token prompt from 846.75 to 921.98 tok/s; skipping the convolution took the
+9,744-token one from 899 to 926. The scoring grows with the position and the convolution does not, so the scores were
+rewritten and the convolution's window in registers was not built: its whole cost is the 2.2 % a perfect kernel could
+at most give back (`benchmarks/m4max-dev87-qwen4-idx-score-mm.json`).
+
+### Speed
+
+Same machine and day, 100 W charger, battery 75 to 79 %, `generate ... --chat --metal --batch 2048 --cache-mib 18432
+--max-tokens 16`; per series one discarded warm-up, then on, off, off, on, on, off, 30 s apart. Prompt tok/s:
+
+| Prompt | Off (`RL_QWEN4_IDX_MM=0`) | On | Median off | Median on | Gain |
+|---|---|---|---|---|---|
+| 19,466 tokens | 973.62, 997.32, 1001.48 | 1005.81, 1032.29, 1028.79 | 997.32 | 1028.79 | **+3.2 %** |
+| 9,744 tokens | 1066.69, 1067.22, 1065.35 | 1080.42, 1082.57, 1084.40 | 1066.69 | 1082.57 | +1.5 % |
+
+The six texts of each series are identical. The long prompt passes the 2 % bar, so the kernel is the default; the short
+one alone would not. The first two runs of the long series are the slowest of their kind, and its slowest run on is only
+0.4 % above its fastest run off.
+
+`RL_QWEN4_PROFILE=4`, the long prompt, one run each: the indexer's kernels (pooling, scores, block selection) 90.4 ms of
+GPU time per chunk off, 30.0 ms on. The GPU sum over all stages was not lower in that pair (1797.7 ms off, 1882.7 on):
+stages this change does not touch were slower in the second case, so the gain rests on the alternated runs above, not on
+the profile's total.
+
 ## Scope boundary
 
 - One machine (M4 Max 48 GiB, macOS 27.3.1), one model file (ISTA IQ3_S). No claim for other Macs or builds.
 - The four-row kernel is not bit-identical to the previous one; only the bounds and near-tie counts above are claimed.
 - No decode gain is claimed.
+- The block score kernel was measured on two prompts, 9,744 and 19,466 tokens. The scoring grows with the position, so longer
+  prompts should gain more, but none was measured, and prompts within the indexer's top-k (2,050 tokens) never score blocks.
 - Speed with the whole experts set resident (18432 MiB); not measured with a bounded expert cache.
 - Chunk sizes were measured with `generate` on one prompt of 9,744 tokens from position 0, not through the server and
   not in an agent session; prompts shorter than a chunk gain nothing. Memory is one run per size at `generate`'s

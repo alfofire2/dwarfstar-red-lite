@@ -126,21 +126,32 @@ typedef struct {
     uint32_t mtp;                          /* 1: rl_qwen4_metal_mtp_step runs (the file has the block, its experts have a
                                             * decoder and, with GPU routing, the cache holds them too) */
     uint64_t mtp_steps;
+    uint64_t mtp_kv;                       /* dev87: those of them that only wrote the block's K/V (no logits, no residual asked) */
     uint32_t verify;                       /* 1: rl_qwen4_metal_verify2 runs (stats.mtp, GPU routing, the fused decode) */
     uint64_t verify_passes, verify_rejects;
     uint32_t verify3;                      /* 1: the three-row pass of depth 2 runs too (rl_qwen4_metal_verify with n = 3) */
     uint64_t verify3_passes;
     uint64_t dn_r4;                        /* dev87: dispatches of q4_dn_state_r4 (RL_QWEN4_STATE_SG=2) */
     uint64_t attn_split;                   /* dev87: attention layers of a chunk that crossed the indexer's top-k, split in two */
+    uint64_t idx_mm;                       /* dev87: prefill chunks' block scores on q4_idx_score_mm, one per attention layer (RL_QWEN4_IDX_MM) */
+    uint64_t idx_m1;                       /* dev87: a step's, a one-token chunk's or a verify pass's block scores on q4_idx_score_m1, one per attention layer (RL_QWEN4_IDX_M1) */
     uint32_t gpu_select;                   /* 1: past the indexer's top-k the kept blocks are chosen on the GPU (stage 6) */
+    uint32_t ex_spec;                      /* dev87: layers whose fused expert kernels are compiled for their weight types */
+    uint32_t kv_f16;                       /* dev87: the K/V rows are stored in half (RL_QWEN4_KV_F16=1) */
 } rl_qwen4_metal_stats;
 
+/* dev87: RL_QWEN4_KV_F16=1 in the environment stores the K/V rows of every attention layer and of the MTP block in half
+ * (the indexer's keys stay float32): 29,568 instead of 52,096 bytes per position on Qwen4-35B-A3B, outputs can differ. */
 int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap);
 /* The checks of rl_qwen4_metal_open that need no GPU and read only the file's tensor directory (`redlite-qwen4 audit`):
  * the shape limits, every dense matrix (read in place by a row kernel, or a float32 copy, at most 4 GiB of them), the
  * routed experts (sliced per expert, a Metal decoder for each layer's types). copy_bytes (or NULL): the float32 copies
  * open would make. 0 with the error open would give. */
 int rl_qwen4_metal_check(const rl_qwen4 *m, uint64_t *copy_bytes, char *error, size_t cap);
+/* Model-free (dev87): q4_idx_score_mm against q4_idx_score on random queries and keys, whole and partial tiles; both must
+ * leave the blocks not finished at a token's position unwritten. 1 when every token's scores agree within 1e-6 of its
+ * best score; *worst is the largest difference. */
+int rl_qwen4_metal_idx_selftest(double *worst, char *error, size_t cap);
 /* Model-free (stage 6): the GPU block choice (q4_blk_select) against the reference's order (qsort with q4_scored_cmp)
  * on synthetic scores, ties and signed zeros among them, for several block counts. 1 when every kept set and cell row
  * equals the reference's; *rows (or NULL) gets the number of token rows compared. */
@@ -204,6 +215,10 @@ int rl_qwen4_metal_rewind(rl_qwen4 *m, char *error, size_t cap);
 uint64_t rl_qwen4_metal_state_size(rl_qwen4 *m, uint32_t position, int with_mtp);
 int rl_qwen4_metal_state_save(rl_qwen4 *m, int with_mtp, FILE *f, char *error, size_t cap);
 int rl_qwen4_metal_state_load(rl_qwen4 *m, int with_mtp, FILE *f, uint64_t bytes, char *error, size_t cap);
+/* dev87: the Metal trunk's state (and the MTP block's attention rows, when the file has the block) copied into the CPU
+ * reference, which then steps from the same position: a parity aid for positions the reference cannot reach by itself in
+ * reasonable time. What it shows is that the two agree from there on, not that the state copied is right. */
+int rl_qwen4_metal_to_cpu(rl_qwen4 *m, char *error, size_t cap);
 uint32_t rl_qwen4_metal_position(const rl_qwen4 *m);   /* tokens in the Metal trunk's state */
 size_t rl_qwen4_metal_mark_bytes(rl_qwen4 *m);
 

@@ -14,7 +14,8 @@ import sys
 from . import __version__
 from .hardware import GIB, _sysctl, detect, gpu_wired_limit_mib
 from .model_catalog import VARIANTS, resolve_variant
-from .planner import (QWEN4_DIR, QWEN4_MTP_FILE, native_defaults, native_mtp_max_context, native_plan_context, plan_for,
+from .planner import (NATIVE_WORKING_SET_FRACTION, QWEN4_DIR, QWEN4_MTP_FILE, native_defaults, native_mtp_max_context,
+                      native_plan_context, plan_for,
                       qwen4_context, qwen4_models, qwen4_table, resolve_qwen4_model, select_coder_model,
                       select_native_model, select_qwen4_model)
 from .runner import (QWEN4_LLAMA_ENV, QWEN4_MODEL_ID, ROOT, engine_status, qwen4_native_server_cmd, qwen4_server_cmd,
@@ -226,6 +227,11 @@ def pi_provider_qwen4(port: int, context: int, host: str = "127.0.0.1") -> dict:
     }
 
 
+def pi_key_command(path: str | Path) -> str:
+    """pi's apiKey for a key file: a command pi runs at request time (it trims the output)."""
+    return "!head -n 1 " + shlex.quote(str(path))
+
+
 def cmd_setup_pi(args) -> int:
     """Adds (or updates) the "redlite" provider in pi's models.json; other providers are kept."""
     qwen4 = getattr(args, "qwen4", False)
@@ -245,7 +251,7 @@ def cmd_setup_pi(args) -> int:
         key = Path(args.api_key_file).expanduser().resolve()
         if not key.is_file():
             _die(f"API key file not found: {key}")
-        entry["apiKey"] = "!head -n 1 " + shlex.quote(str(key))
+        entry["apiKey"] = pi_key_command(key)
         key_note = f" --api-key-file {shlex.quote(str(key))}"
     config.setdefault("providers", {})[name] = entry
     agent_dir.mkdir(parents=True, exist_ok=True)
@@ -500,7 +506,7 @@ def _gpu_tuning(model, cache_mib, args, context: int):
             if batch != 2048:
                 print(f"[redlite] prefill chunks of {batch} tokens to fit the GPU limit ({wired} MiB) at {where}")
     if wired == 0 and full and head:   # dev64: at the default limit, MTP must fit the RAM rule at this context too
-        from .planner import NATIVE_WORKING_SET_FRACTION, native_full_residency_fits
+        from .planner import native_full_residency_fits
         if not native_full_residency_fits(detect(Path(model).parent).ram_bytes, res, 0, context, mtp=True):
             print(f"[redlite] MTP off: with it, {Path(model).name} at {where} is above "
                   f"{NATIVE_WORKING_SET_FRACTION:.0%} of RAM")
@@ -617,9 +623,24 @@ def cmd_chat(args) -> int:
 
 # dev86: redlite serve --qwen4 --native. Context: the native KV cache is float32, about 51 MiB per 1K positions with the
 # MTP block (docs/REDLITE_DEV86_QWEN4_PLAN.md, native server); the cache holds every expert of ISTA IQ3_S and the MTP
-# block's at 18432 MiB, the value measured on the M4 Max 48 GiB.
-QWEN4_NATIVE_CONTEXT = 65536
+# block's at 18432 MiB, the value measured on the M4 Max 48 GiB. dev87 (docs/REDLITE_DEV87_CONTEXT.md): 131072 from 40 GiB
+# of RAM, validated on that Mac; below, 65536 as before (never measured there).
+QWEN4_NATIVE_CONTEXT = 131072
+QWEN4_NATIVE_CONTEXT_SMALL = 65536
 QWEN4_NATIVE_CACHE_MIB = 18432
+
+
+def qwen4_native_context(ram_bytes: int) -> int:
+    """The native Qwen4 server's default context on a Mac with this much memory (serve --qwen4 --native, delegate --native)."""
+    return QWEN4_NATIVE_CONTEXT if ram_bytes / GIB >= 40 else QWEN4_NATIVE_CONTEXT_SMALL
+
+
+def qwen4_native_gib(context: int, cache_mib: int, kv: str = "f32") -> float:
+    """dev87: GiB the native Qwen4 server holds with its context full: the expert cache, 4.5 GiB for the dense weights and
+    the working buffers (chunks of 2048), 3.34 GiB per 65536 positions. Fitted on the M4 Max 48 GiB at 65536 and 131072.
+    With --kv f16 the K and V of ten attention layers and of the MTP block are half: 1.375 GiB less per 65536
+    (measured footprint at 131072 to 262144 on the same Mac stays about 3 GiB under this, as in float32)."""
+    return cache_mib / 1024 + 4.5 + (3.34 - (1.375 if kv == "f16" else 0.0)) * context / 65536
 
 
 def qwen4_model_arg(name: str) -> Path:
@@ -649,6 +670,8 @@ def _serve_qwen4(args) -> int:
                  "\n  ".join(sorted({f.relative_to(NATIVE_MODELS_DIR / QWEN4_DIR).parts[0] for f in present})))
         _die(f"No Qwen4 model found in {NATIVE_MODELS_DIR / QWEN4_DIR}. Download one: redlite download qwen4 "
              "(48 GiB) or qwen4-24gb, and redlite download qwen4-mtp")
+    if args.kv and not getattr(args, "native", False):
+        _die("--kv with --qwen4 is an option of the native server: add --native")
     context = args.context or qwen4_context(model)
     ple = qwen4_table(model, NATIVE_MODELS_DIR)
     if ple is None and "-00001-of-00002" in model.name and not model.with_name(model.name.replace("-00001-of-00002", "-00002-of-00002")).is_file():
@@ -664,17 +687,24 @@ def _serve_qwen4(args) -> int:
         if args.idle_unload:
             _die("--idle-unload is a llama-server option; the native Qwen4 server keeps the model loaded")
         big = hw.ram_bytes / GIB >= 40
-        context = args.context or QWEN4_NATIVE_CONTEXT
+        context = args.context or qwen4_native_context(hw.ram_bytes)
         cache = args.cache_mib or (QWEN4_NATIVE_CACHE_MIB if big else 4096)
         mtp_on = big and not args.no_mtp
+        kv = args.kv or ("f16" if os.environ.get("RL_QWEN4_KV_F16") == "1" else "f32")   # the server inherits the variable
         print(f"[redlite] native Qwen4 server: model {model.name}, context {context}, expert cache {cache} MiB, MTP "
-              f"{'on' if mtp_on else 'off'}, thinking on (the client sets reasoning_effort: off, low, high, xhigh)")
+              f"{'on (two drafts, first-draft gate 0.7)' if mtp_on else 'off'}, K/V {kv}, thinking on (the client sets reasoning_effort: off, low, high, xhigh)")
+        need = qwen4_native_gib(context, cache, kv)
+        if big and need > NATIVE_WORKING_SET_FRACTION * hw.ram_bytes / GIB:
+            print(f"[redlite] warning: a full context of {context} takes about {need:.0f} GiB, over "
+                  f"{NATIVE_WORKING_SET_FRACTION:.0%} of this Mac's memory: the GPU may run out (lower --context"
+                  f"{', or --kv f16' if kv == 'f32' else ''}"
+                  f"{', or --no-mtp with --cache-mib 17408' if mtp_on else ''})")
         if not _loopback(args.host) and not key and "--api-key-file" not in args.extra:
             _die(f"redlite-qwen4-server on {args.host} would answer anyone who reaches it: add --api-key-file FILE (the "
                  "key is the file's first line; clients send it as Authorization: Bearer KEY), or keep --host 127.0.0.1")
         try:
             return run_qwen4_server(qwen4_native_server_cmd(str(model), args.host, args.port, context, str(ple) if ple else None,
-                                                            cache, mtp_on, args.batch, args.extra, key, state_dir), args.dry_run)
+                                                            cache, mtp_on, args.batch, args.extra, key, state_dir, args.kv), args.dry_run)
         except FileNotFoundError:
             _die("redlite-qwen4-server not found in .deps/redmetal or on PATH. In a checkout: make native (or bash "
                  "scripts/build_qwen4_server.sh)")
@@ -723,15 +753,17 @@ def cmd_setup_claude_code(args) -> int:
 DELEGATE_EPILOG = """\
 When nothing answers /health on the port, it starts
   redlite serve --qwen4 [BUILD] --port P --context N [--idle-unload S]
-(llama.cpp, never --native) detached, logs to ~/.cache/redlite/qwen4-server-P.log
-and leaves it running after the task. It sends no API key: a server started
-with --api-key-file refuses its requests.
+(llama.cpp; with --native: redlite serve --qwen4 [BUILD] ... --native
+[--state-dir DIR]) detached, logs to ~/.cache/redlite/qwen4-server-P.log
+and leaves it running after the task. A server started with --api-key-file
+needs the same --api-key-file here.
 
 exit codes:
   0    DELEGATE DONE: the run ended normally (review the diff: the model's summary is a claim)
   124  DELEGATE STOPPED: time limit reached
   125  DELEGATE STOPPED: the loop guard stopped the reasoning
   126  DELEGATE STOPPED: a tool call hung after its command was killed
+  123  DELEGATE STOPPED: the model's answer was cut at the output limit before it finished
   1    DELEGATE FAILED: no run could start (pi missing, no server), or the server refused the request
   other  pi's own exit code (DELEGATE FAILED: pi exit N)
 A stop leaves the files the model changed in place. Guide: docs/REDLITE_DEV86_SUBAGENT.md"""
@@ -752,6 +784,18 @@ def cmd_delegate(args) -> int:
               tool_timeout=args.tool_timeout, retries=args.retries, idle_unload=args.idle_unload,
               build=str(qwen4_model_arg(args.build)) if args.build and not args.no_start else None)
     cwd = Path(args.cwd).expanduser()
+    if args.native and args.idle_unload:
+        _die("--idle-unload (or REDLITE_DELEGATE_IDLE_UNLOAD) is a llama-server option: it cannot be used with --native "
+             "(or REDLITE_DELEGATE_NATIVE=1), whose server keeps the model loaded")
+    if args.state_dir and not args.native:
+        _die("--state-dir is an option of the native Qwen4 server: redlite delegate --native --state-dir DIR")
+    if args.state_dir and not args.no_start:
+        kw["state_dir"] = str(Path(args.state_dir).expanduser().resolve())
+        if not Path(kw["state_dir"]).is_dir():
+            _die(f"--state-dir {args.state_dir}: not a directory")
+    if kw["context"] is None:
+        kw["context"] = qwen4_native_context(detect(ROOT).ram_bytes) if args.native else 131072
+    kw.update(native=args.native, api_key_file=_api_key_file(args))
     report = worker.delegate_reviewed(task, cwd, rounds=args.review, **kw) if args.review else worker.delegate(task, cwd, **kw)
     print(json.dumps(report, indent=2) if args.json else worker.format_report(report))
     return 0 if report.get("ok") else int(report.get("exit") or 1)
@@ -976,7 +1020,7 @@ def build_parser() -> argparse.ArgumentParser:
                                  "--qwen4: a path, a name (ista-iq3s, qwen4-swift-q4) or a build's folder (default: the "
                                  "best build for this Mac)",
                    context_help="context positions (default: the plan's; --native 4096; --qwen4 the build's, 262144 for "
-                                "UD-Q4_K_XL; --qwen4 --native 65536)")
+                                "UD-Q4_K_XL; --qwen4 --native 131072, 65536 below 40 GiB of RAM)")
     s.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
     s.add_argument("--port", type=int, default=8080, help="TCP port (default 8080)")
     s.add_argument("--api-key-file", default=None, metavar="FILE",
@@ -987,7 +1031,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "instead of llama.cpp")
     s.add_argument("--qwen4", action="store_true",
                    help="Serve Qwen4-35B-A3B (models folder qwen4/) through llama.cpp with thinking, MTP and a long context; "
-                        "with --native through the native runtime (redlite-qwen4-server, no llama.cpp). --coder, --kv, "
+                        "with --native through the native runtime (redlite-qwen4-server, no llama.cpp). --coder, "
                         "--steer*, --parallel, --no-lookup and --exact-routing are Qwen3 options and do not apply")
     s.add_argument("--state-dir", default=None, metavar="DIR",
                    help="--qwen4 --native: store checkpoints of the session state in DIR (about 50 KiB per token; at the first "
@@ -1010,7 +1054,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with no model path: the best Qwen3-Coder-Next file in the models folder for this Mac (CG2, then CF2)")
     s.add_argument("--kv", choices=("f32", "f16"), default=None,
                    help="--native: KV cache precision: f32 (float) or f16 (half the context memory, outputs can differ "
-                        "slightly). Default: f32, or f16 where it is what lets every expert stay resident")
+                        "slightly). Default: f32, or f16 where it is what lets every expert stay resident (--qwen4 "
+                        "--native: f32)")
     s.add_argument("--steer", default=None, help="--native: activation steering vector for the generated tokens")
     s.add_argument("--steer-layers", default=None, help="--native: steered layers A-B (default 16-31)")
     s.add_argument("--steer-strength", type=float, default=None, help="--native: steering strength (default 1)")
@@ -1046,17 +1091,27 @@ def build_parser() -> argparse.ArgumentParser:
                    help="kill a command the model started that is still running after this long, so the model can "
                         "go on (a server in the foreground, a prompt waiting on input); 0 never (default 600)")
     s.add_argument("--retries", type=int, default=1, metavar="N",
-                   help="start the task again up to N times when the run was stopped by the loop guard or a hung "
-                        "tool call, within the same --timeout (default 1; 0 reports the stop at once)")
+                   help="start the task again up to N times when the run was stopped by the loop guard, a hung "
+                        "tool call or an answer cut at the output limit, within the same --timeout (default 1; 0 "
+                        "reports the stop at once)")
     s.add_argument("--session", help="a name: the same name later continues this conversation (fixes after a review)")
     s.add_argument("--review", type=int, default=0, metavar="N",
                    help="after the task, a second conversation of the model reviews the result and its defects go back "
                         "for a fix, up to N times (no stronger model needed; default 0)")
     s.add_argument("--port", type=int, default=int(os.environ.get("REDLITE_PORT", "8080")),
                    help="the server's port (default 8080, or REDLITE_PORT)")
-    s.add_argument("--context", type=int, default=131072,
-                   help="context of a server this command starts, and the window pi is told (default 131072; with a "
-                        "running server that has less, pass its value: 65536 for --qwen4 --native)")
+    s.add_argument("--context", type=int, default=None,
+                   help="context of a server this command starts, and the window pi is told (default 131072; with "
+                        "--native on a Mac under 40 GiB of RAM 65536; with a running server that has less, pass its value)")
+    s.add_argument("--native", action="store_true", default=os.environ.get("REDLITE_DELEGATE_NATIVE") == "1",
+                   help="a server this command starts is Red Lite's own (redlite serve --qwen4 --native), not llama.cpp "
+                        "(default: REDLITE_DELEGATE_NATIVE=1)")
+    s.add_argument("--state-dir", metavar="DIR",
+                   help="with --native: the server this command starts keeps state checkpoints in DIR (redlite serve "
+                        "--state-dir)")
+    s.add_argument("--api-key-file", metavar="FILE",
+                   help="the server's key file (redlite serve --api-key-file): read by pi "
+                        "(delegate never opens it) and given to a server this command starts")
     s.add_argument("--build", default=os.environ.get("REDLITE_DELEGATE_BUILD") or None, metavar="NAME",
                    help="Qwen4 build of a server this command starts: a path or a name redlite serve --qwen4 takes "
                         "(default: REDLITE_DELEGATE_BUILD, else the default build for this Mac)")

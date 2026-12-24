@@ -64,6 +64,43 @@ token once, 35 to 41 tok/s with 24.2 ms otherwise) with no thermal warning, 100 
 no other GPU job (29 days of uptime). The block's own time per step (the last column) moved the same way in all four
 cases.
 
+## Depth 2 on eight kinds of request (2026-12-23): not the default yet
+
+The two prompts above were not enough to choose a default, so depth 1 and depth 2 (`--mtp-pmin` 0.9) were compared in the
+server on eight requests: `python3 scripts/dev/qwen4_mtp_depth_bench.py MODEL --ple TABLE --out DIR`. Apple M4 Max
+48 GiB, macOS 27.3.1, 100 W, ISTA IQ3_S, `redlite-qwen4-server --cache-mib 18432 --context 32768 --mtp [--mtp-depth 2]`
+at main 23ffb92, temperature 0, 400 tokens at most. One server per run answers the eight requests and stops; a
+discarded warm-up server, then the depths alternate (1 2, 2 1, 1 2), 30 s apart. Decode tok/s from the server's log
+line; the percentage is over the medians.
+
+| Request | Prompt tokens | Generated | Depth 1 tok/s | Depth 2 tok/s | Depth 2 over 1 | Depth 1 counters | Depth 2 counters |
+|---|---|---|---|---|---|---|---|
+| code | 54 | 400 | 81.70 / 83.40 / 81.90 | 82.20 / 83.60 / 84.20 | +2.1 % | 212 two-token passes, draft kept in 188 (88.7 %), 0 single steps | 168 passes (92 of three tokens), first draft kept in 141 (83.9 %), second in 90, 0 single steps |
+| prose | 57 | 400 | 74.40 / 78.80 / 74.40 | 74.90 / 74.30 / 74.90 | +0.7 % | 234 two-token passes, draft kept in 166 (70.9 %), 0 single steps | 215 passes (42 of three tokens), first draft kept in 151 (70.2 %), second in 34, 0 single steps |
+| code, thinking | 54 | 400 | 75.10 / 76.10 / 75.90 | 74.70 / 75.40 / 76.00 | -0.7 % | 230 two-token passes, draft kept in 169 (73.5 %), 0 single steps | 206 passes (52 of three tokens), first draft kept in 148 (71.8 %), second in 45, 0 single steps |
+| italian | 53 | 400 | 65.50 / 64.90 / 65.40 | 62.60 / 62.70 / 63.00 | -4.1 % | 261 two-token passes, draft kept in 139 (53.3 %), 0 single steps | 251 passes (22 of three tokens), first draft kept in 131 (52.2 %), second in 18, 0 single steps |
+| agent turn, 2 files read, thinking | 11329 | 28 | 73.70 / 71.90 / 72.50 | 71.30 / 78.20 / 76.10 | +5.0 % | 15 two-token passes, draft kept in 14 (93.3 %), 0 single steps | 12 passes (7 of three tokens), first draft kept in 10 (83.3 %), second in 7, 0 single steps |
+| rewrite a file with type hints | 831 | 400 | 86.50 / 86.20 / 87.20 | 91.00 / 91.50 / 90.20 | +5.2 % | 200 two-token passes, draft kept in 200 (100.0 %), 0 single steps | 137 passes (129 of three tokens), first draft kept in 135 (98.5 %), second in 128, 0 single steps |
+| json extraction | 164 | 167 | 83.70 / 84.10 / 84.70 | 88.60 / 88.80 / 88.90 | +5.6 % | 84 two-token passes, draft kept in 83 (98.8 %), 0 single steps | 58 passes (52 of three tokens), first draft kept in 57 (98.3 %), second in 52, 0 single steps |
+| logic puzzle, thinking | 84 | 400 | 80.80 / 80.90 / 81.10 | 82.40 / 83.10 / 83.30 | +2.7 % | 214 two-token passes, draft kept in 185 (86.4 %), 0 single steps | 171 passes (87 of three tokens), first draft kept in 144 (84.2 %), second in 84, 0 single steps |
+
+Geometric mean of depth 2 over depth 1: +2.0 %.
+
+- Where drafts are easy (rewriting a file, JSON, code, the logic puzzle) depth 2 gains 2 to 6 %.
+- Italian prose loses 4.1 % although only 22 of 251 passes ran a third row. So a depth-2 pass costs about 0.6 ms more
+  than a depth-1 pass before the gate decides anything (the first draft's probability, read on the CPU from the draft
+  head's logits); that fixed cost, not the rejected third rows, is what loses here.
+- The agent turn generated 28 tokens (one tool call): its +5.0 % is noise-sized. A second run of that request alone
+  gave 73.7 against 71.9 tok/s (-2.4 %).
+- Answers: text, reasoning and tool calls were the same in every run. The first script also compared tool-call ids,
+  which carry the request's time, and so reported the agent turn in every run, depth 1 included; the script now ignores
+  the ids, and the second run of that request (both depths) reported 0 differing answers.
+- A Python test run of another job overlapped the last rounds; no other GPU job ran.
+
+**Decision.** Depth 1 stays the default: the mean sits at the project's 2 % bar and one kind of request loses 4 %.
+The open item is the gate's fixed cost per pass; with that removed depth 2 would be level or ahead on every request
+measured here. Record: `benchmarks/m4max-dev87-qwen4-mtp-depth2-requests.json`.
+
 ## Exactness
 
 The generated text is byte-identical between A, B and a run without `--mtp`, for both prompts at both depths (all 24 runs

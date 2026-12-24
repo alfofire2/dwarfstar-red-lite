@@ -118,7 +118,7 @@ class Qwen4Tests(unittest.TestCase):
     def test_delegate_help_lists_the_exit_codes(self):
         text = cli.build_parser()._subparsers._group_actions[0].choices["delegate"].format_help()
         for line in ("124  DELEGATE STOPPED: time limit", "125  DELEGATE STOPPED", "126  DELEGATE STOPPED",
-                     "1    DELEGATE FAILED", "never --native", "--api-key-file"):
+                     "1    DELEGATE FAILED", "with --native", "--api-key-file"):
             self.assertIn(line, text)
 
     def test_server_command(self):
@@ -158,9 +158,10 @@ class Qwen4Tests(unittest.TestCase):
             plain = runner.qwen4_native_server_cmd("m.gguf", "127.0.0.1", 8080, 4096, mtp=False)
         self.assertEqual(cmd[:2], ["/x/redlite-qwen4-server", "m.gguf"])
         text = " ".join(cmd)
-        for part in ("--host 127.0.0.1", "--port 8080", "--context 65536", "--cache-mib 18432", "--ple t.gguf", "--batch 256", "--mtp"):
+        for part in ("--host 127.0.0.1", "--port 8080", "--context 65536", "--cache-mib 18432", "--ple t.gguf", "--batch 256",
+                     "--mtp --mtp-depth 2 --mtp-pmin1 0.7"):   # dev87: two drafts behind the first-draft gate
             self.assertIn(part, text)
-        self.assertEqual(cmd[-1], "--foo")
+        self.assertEqual(cmd[-1], "--foo")   # after the defaults: the server keeps the last value of an option
         self.assertNotIn("--mtp", plain)
         self.assertNotIn("--ple", plain)
         self.assertNotIn("--batch", plain)
@@ -194,6 +195,35 @@ class Qwen4Tests(unittest.TestCase):
             dry_run("--native", "--state-dir", "@/missing")
         self.assertIn("not a directory", err.getvalue())
 
+    def test_kv_f16_reaches_the_native_server(self):
+        """dev87: --kv f16 passes through to redlite-qwen4-server; half K/V counts less memory; llama-server has no --kv."""
+        import os
+
+        def dry_run(*extra):
+            with tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(cli, "NATIVE_MODELS_DIR", Path(d)), \
+                    mock.patch.object(cli, "detect", return_value=mock.Mock(is_apple_silicon=True, ram_bytes=48 * GIB)), \
+                    mock.patch.object(runner, "_first_existing", side_effect=lambda paths: paths[0]), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                model = Path(d) / "m.gguf"
+                model.write_bytes(b"x")
+                self.assertEqual(cli.main(["serve", "--qwen4", str(model), "--dry-run", *extra]), 0)
+            return out.getvalue()
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("RL_QWEN4_KV_F16", None)
+            self.assertNotIn("--kv", dry_run("--native"))
+            self.assertIn("--kv f16", dry_run("--native", "--kv", "f16"))
+            self.assertIn("--kv f32", dry_run("--native", "--kv", "f32"))
+            big = dry_run("--native", "--context", "262144", "--kv", "f16")
+            self.assertIn("K/V f16", big)
+            self.assertNotIn("or --kv f16", big)
+            os.environ["RL_QWEN4_KV_F16"] = "1"   # inherited by the server
+            self.assertIn("K/V f16", dry_run("--native"))
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit):
+            dry_run("--kv", "f16")
+        self.assertIn("--native", err.getvalue())
+        self.assertAlmostEqual(cli.qwen4_native_gib(65536, 18432) - cli.qwen4_native_gib(65536, 18432, "f16"), 1.375)
+
     def test_native_flag_reaches_the_dry_run_command_line(self):
         def dry_run(ram_gib, *extra):
             with tempfile.TemporaryDirectory() as d, \
@@ -208,10 +238,14 @@ class Qwen4Tests(unittest.TestCase):
         text = dry_run(48)
         self.assertIn("redlite-qwen4-server", text)
         self.assertNotIn("llama-server", text)
-        self.assertIn("--context 65536", text)
+        self.assertIn("--context 131072", text)
         self.assertIn("--cache-mib 18432", text)
+        self.assertNotIn("warning", text)
+        self.assertIn("warning: a full context of 262144 takes about 36 GiB", dry_run(48, "--context", "262144"))
+        self.assertIn("or --kv f16", dry_run(48, "--context", "262144"))
         self.assertIn("--mtp", text)
         small = dry_run(24)
+        self.assertIn("--context 65536", small)
         self.assertIn("--cache-mib 4096", small)
         self.assertNotIn("--mtp", small)
         text = dry_run(48, "--context", "16384", "--cache-mib", "8192", "--no-mtp", "--port", "9000")
@@ -221,7 +255,7 @@ class Qwen4Tests(unittest.TestCase):
         with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
             dry_run(48, "--idle-unload", "30")
         # --engine-args reach redlite-qwen4-server, which refuses an option it does not know at start
-        self.assertIn("--cache-mib 18432 --mtp --queue 4", dry_run(48, "--engine-args", "--queue", "4"))
+        self.assertIn("--cache-mib 18432 --mtp --mtp-depth 2 --mtp-pmin1 0.7 --queue 4", dry_run(48, "--engine-args", "--queue", "4"))
         self.assertNotIn("--api-key-file", text)
 
     def test_native_server_beyond_loopback_needs_a_key_file(self):

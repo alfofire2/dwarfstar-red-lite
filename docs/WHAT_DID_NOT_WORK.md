@@ -40,6 +40,9 @@ them.
 | dev35 | grouped decode attention, 4 threads per position for the scores | attention 175 vs 165 ms per 64 tokens at ~8400 positions | more threads per row did not add memory parallelism that mattered |
 | dev35 | grouped decode attention with blocks of 256 / 64 / 32 positions | 164 / 146 / 180 ms vs 113 ms with 128 | 256: too few threadgroups (66); 64 and 32: more merge work and shorter loops ([DEV35](REDLITE_DEV35_LONG_DECODE.md)) |
 | dev87 | Qwen4 MTP depth 2: the second draft gated on acceptance history (window of 8 first drafts: on when all 8 were kept, off below 6 of 8 or after two passes with the second draft rejected, then 8 fresh ones), in front of or instead of `--mtp-pmin`; the rule of antirez/ds4 | ISTA IQ3_S, 400 tokens, 18432 MiB, three alternated rounds on the M4 Max in a mixed GPU state (plain decode 67.4 and 31.6 tok/s before the runs), medians over depth 1: code +4.9 % pmin alone, +4.4 % gate and pmin, +3.5 % gate alone; prose +0.1 %, +0.3 %, -2.9 % (`benchmarks/m4max-dev87-qwen4-mtp-depth2-gate.json`) | inside the spread of the runs (1 to 4 tok/s); the gate only trimmed three-row passes (4.8 % of the passes against 19.5 % on prose). The draft on a prefix of the head had already made a wasted second step cheap (block step 1.6 ms), so pmin alone no longer loses on prose. Removed |
+| dev87 | Qwen4 MTP depth 2 as the default after the decode work (the vectorized argmax took the draft argmax out of a wasted second step) | ISTA IQ3_S, 18432 MiB, native server, eight requests of `qwen4_mtp_depth_bench.py`, three alternated rounds, M4 Max, 100 W, 2026-12-23 (`benchmarks/m4max-dev87-qwen4-decode.json`): depth 2 over depth 1 code +2.6 %, prose +0.6 %, code with thinking -0.1 %, Italian -2.6 % (was -4.1 %), agent turn +2.5 %, file rewrite +7.5 %, JSON +6.5 %, puzzle +3.9 %; geometric mean +2.56 % (was +2.0 %) | still a loss on Italian prose: 89 second block steps in 251 passes, 67 thrown away by the gate, and every draft there scored the full output head. Depth 1 stayed the default then; a stricter bar on the first draft before the second step runs was not tried. Later the same day the first-draft gate (`--mtp-pmin1 0.7`) removed the loss and the launcher took depth 2 with it ([DEV87 gate](REDLITE_DEV87_GATE.md)) |
+| dev87 | The strict llama.cpp parity check (expert sets and block sets equal but for near-ties) after a long prefix that llama.cpp reads by itself in batches (`redlite-ref-llama-qwen4 MODEL logits --prefix-batch 512 --dump-from P`, then `redlite-qwen4 parity --state-from P`) | ISTA IQ3_S, M4 Max 48 GiB, llama.cpp at the Qwen4 pin on Metal, 64 compared tokens, 2026-12-23: at P = 65,500 799 of 2560 expert sets and 571 of 640 block sets differ, argmax 64 of 64, worst logit 5.70, KL mean 8.4e-6; it fails at 1024 (471 sets), 4096 and 16384 too. Control, llama.cpp against itself with prefix batches 512 and 4 at 65,500: 1237 expert sets and 601 block sets, worst logit 5.66, KL mean 1.7e-5 (`docs/REDLITE_DEV87_CONTEXT.md`) | the check does not measure the length: over a prefix nobody corrects, the first near-tie that resolves the other way changes the state and the rest follows. Red Lite differs from llama.cpp by no more than llama.cpp from itself, so only the argmax and the KL say something there; a state error smaller than that noise would not be seen. Parity past the positions the CPU reference can step is Metal against the reference on a copied state, plus the model-free test |
+| dev87 | Pings to keep Claude Code waiting through a prompt that takes more than ten minutes to read | a stub server and this server core with `ping_ms` 10000 on the echo backend, pi 1.3.0 and Claude Code with empty configuration directories, 2026-12-23: without pings pi closes the request at 300 s and Claude Code at 360 s; with pings pi answered after 947 s, Claude Code after 540 s but gave up before 947 s (610 s with the stub) | the ping is kept (pi needs it above 300 s; a 128K prompt took up to 235 s here), but Claude Code has a limit of about 600 s whatever the server sends. A request that waits in the queue behind another still hears nothing |
 | dev86 | Qwen4 Metal decode: dev38's concurrent encoders (barrier after every dispatch except the groups {qkvz, ba}, {q, k, v}, {router, shared gate, up, scalar}, {n-gram key, value}), after GPU-routed decode | ISTA IQ3_S, 17408 MiB cache, 1546-token prompt, 200 tokens, battery 80 %, 100 W: 61.19 / 61.10 / 60.94 vs 63.83 / 62.56 / 62.34 tok/s; alternated pairs 61.45 vs 58.89, 62.58 vs 62.08 | the token is one long chain: nearly every dispatch reads the one before it, and the groups hold 2 to 4 small GEMVs ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), stage 3) |
 | dev86 | Qwen4 Metal decode: the hyper-connection read fused (`q4_hc_upmix`: `hc_lo`, the Q8_0 `up` product and `hc_mix` in one dispatch, a SIMD group per hidden position for its 4 rows of `up`), on top of `q4_rows_wide` | same setup, battery 76 to 77 %, 100 W, alternated pairs: 70.75 / 71.31 / 69.81 vs 69.10 / 69.18 / 69.60 tok/s (+2.3 % on the medians), then 70.38 / 70.76 / 69.67 vs 69.27 / 69.10 / 70.63 (+1.6 %); six-pair medians 70.57 vs 69.22 (+1.9 %); profile 1 wall 13.754 vs 13.763 ms | the read's kernels went 1.11 -> 0.61 ms in profile 2, which counts a floor per command buffer; in one command buffer the saved dispatches were not on the critical path ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), stage 3) |
 | dev86 | Qwen4 Metal decode: the BF16 matrices (`attn_k`, `attn_v`, indexer projections, `ssm_beta_alpha`, n-gram key and value, `output_hc_*`) read in place by `q4_rows_wide` instead of their float32 copies, half the bytes, the same sums (bit-identical) | ISTA IQ3_S, 17408 MiB, 1546-token prompt, 200 tokens, battery 80 %, 100 W, six alternated pairs on f343f67: 70.83 / 71.00 / 72.05 / 70.89 / 70.84 / 70.90 vs 70.83 / 70.43 / 70.61 / 70.68 / 71.80 / 71.22 tok/s, medians 70.90 vs 70.76 (+0.2 %); profile 1 wall 13.48 vs 13.75 ms, GPU busy 12.91 vs 13.21 ms | profile 1 saw 0.3 ms less GPU time per token but the runs did not; below the 2 % bar ([DEV86 plan](REDLITE_DEV86_QWEN4_PLAN.md), stage 3, attempt 11) |
@@ -510,6 +513,11 @@ them.
   29-token prompt took 0.37, 0.77 and 1.32 s for the same chunk (wall 1.31 s in a profile whose GPU stages summed to
   0.25 s). Short chunks are measured by reading a long prompt with `--batch` at that size
   ([DEV87 prompt](REDLITE_DEV87_PROMPT.md)).
+- **The DeltaNet convolution with its window in registers was not built (dev87).** It was on the list after the study
+  of antirez/ds4. A throwaway build with `q4_dn_conv` skipped measured its whole cost first: 37.3 ms of the 1710 ms of
+  GPU time of a 2048-token chunk (2.2 %), 899 against 926 tok/s on a 9,744-token prompt with the kernel doing nothing.
+  A perfect rewrite could barely reach the 2 % bar, so the time went to the block scores instead (+3.2 % at
+  19,466 tokens, [DEV87 prompt](REDLITE_DEV87_PROMPT.md)).
 - **The four-row DeltaNet kernel written to keep every row's order of sums is still not bit-identical (dev87).**
   `q4_dn_state_r4` keeps the values per lane, the order of each loop over them and the order of the `simd_sum`s of
   `q4_dn_state_sg`; under Metal's fast math the logits still differ (model-free: worst 1.176e-05 of the largest value
@@ -663,3 +671,107 @@ them.
   score order. The attention's sums then run in another order, and on the 6K and 20K prompts the greedy text of
   8390d65 leaves 524434e's at generated token 62 and 117 (M4 Max, ISTA IQ3_S). Both match the CPU reference within
   the parity bounds (every set equal); compare a change past 2048 with its switch off, not with an older binary.
+- **The native Qwen4 server as the default of `redlite serve --qwen4` (dev87): not yet.** M4 Max 48 GiB, macOS
+  27.3.1, ISTA IQ3_S, 2026-12-23, both engines the same day. The xhard suite passes as often (16 of 20 tasks native,
+  15 of 20 llama.cpp), but llama.cpp decodes those runs at 95.8 and 99.6 tok/s against 77.8 and 79.7. One step and a
+  two-token pass cost the same on both engines (13.4 against 13.1 ms, about 20.5 against 19.9); a three-token pass
+  costs the native runtime about 28.5 ms and llama.cpp 24.5, and `--mtp-pmin 0.9` drafts a second token in 156 of 237
+  passes on code where llama.cpp always does. Code with two drafts: 98 against 111 tok/s. Open: the cost of the
+  verify pass's extra rows (`docs/REDLITE_DEV87_ENGINES.md`).
+- **An MTP draft on every pass (dev87): slower than no draft on Italian prose, on both engines.** Same setup,
+  greedy, 600 tokens. Native with one draft 72.6 tok/s against 74.0 without (the draft is kept in 53 % of the passes
+  and a pass costs 1.56 steps). llama.cpp with two drafts 72.8 against 76.7 without and 78.6 with one. Neither
+  engine looks at how sure the draft is before paying for the pass.
+- **The xhard record of 2026-12-19 as a speed and power baseline for llama.cpp (dev87): a trap.** It has llama.cpp
+  at 72 to 76 tok/s and 13.7 W of mean GPU power on ISTA IQ3_S; beside it the native server's first runs (78 to 80
+  tok/s, 32 to 33 W of GPU power over model time) read as "as fast, at twice the power". That record ran on a 48 W
+  charger with a draining battery. At 100 W the same day as the native runs llama.cpp decodes at 95.8 to 99.6 tok/s
+  and draws 39 W on the GPU rail over model time; the GPU energy per token is 0.41 to 0.44 J on both engines.
+  Compare engines only in runs of the same day and power.
+- **A 100 W charger for long GPU runs on the M4 Max (dev87): it does not hold the battery.** The system got about
+  85 W from it (`SystemPowerIn` in the battery's telemetry) while generation draws 99 to 105 W: the battery went from
+  75 % to 58 % in the 56 minutes of one llama.cpp xhard run, with `pmset` reporting AC power and "charging". No
+  slowdown was seen down to 58 %. The lock that serializes GPU jobs now waits below 35 % until the battery is back
+  at 55 %.
+- **Half-precision K/V for the native Qwen4 state as an exact or faster path (dev87): neither.** With `--kv f16` the
+  strict expert-set check against the float32 CPU reference fails at long prompts on ISTA IQ3_S (M4 Max): 1 mismatch
+  at 600 ids and 18 at 2545, all at router near-ties, with 0 argmax mismatches and KL worst 3.0e-07. A diagnostic
+  reference that rounds its K/V to half too still has 1 at 2545. Prompt reading 981 against 967 tok/s, decode 78.8
+  against 82.3 and 90.8 against 92.9: no gain. It stays opt-in for the memory (29,568 against 52,096 bytes per
+  position), and 262144 did not become a default context: it runs at 27.4 GiB, but no parity run goes past 2545
+  positions and only a 48 GiB Mac was measured (`docs/REDLITE_DEV87_KV16.md`).
+- **A tie limit of 0 for the model-free Qwen4 Metal test in half precision (dev87):** it fails on one expert and one
+  block near-tie (gaps 2.1e-04 and 1.5e-04). In half the test follows near-ties under 1e-3 and counts them; in float32
+  the sets must be equal.
+- **A three-vector Q5_K kernel that unpacks each weight block once, for the MTP verify's third row (dev87): not
+  bit-identical.** 0.072 to 0.074 ms against 0.093 for the pair kernel plus a single on a 12288 x 2048 matrix, but 8021
+  of 12288 rows differ from the one-vector kernel and `redlite-qwen4-metal-test` fails at depth 2 (logits 4.8e-06):
+  with fast math a sum written with several accumulators is not summed in the one-vector kernel's order. Reverted.
+  The bit-identical form (three vectors through one call site of the one-vector helper) gains 5 %, under 0.2 ms of a
+  27 ms pass, and was not put in the tree. The same sharing for the Q6_K head: 1.43 against 1.66 ms, about 200,000 of
+  248,320 rows differ (`docs/REDLITE_DEV87_VERIFY.md`).
+- **A three-token verify pass at llama.cpp's 24.5 ms (dev87): not reached, 27.4 ms.** Each extra row costs 5.5 to 5.8
+  ms of trunk (41 to 43 % of a 13.4 ms step) and 1.3 ms of MTP block steps; 2.35 ms of the third row are its own
+  eight experts per layer, about 395 MiB of weights no other row reads.
+- **`RL_QWEN4_PROFILE` on a run whose prompt is read one token at a time (dev87): a trap.** The per-step averages then
+  include the prompt's single steps. A first profile of the verify pass showed 17.7 and 22.3 ms per pass and a "floor"
+  of 25 ms for three tokens; with `--batch 512` (the prompt through the prefill) the same passes are 19.1 and 24.6 ms
+  of trunk, 20.5 and 27.4 with the block steps. The decode time over the passes not adding up gave it away.
+- **Leaving long background jobs to the Mac's idle sleep (dev87): a trap.** The M4 Max idle-slept from 15:47 to 16:14
+  on 2026-12-23 while jobs waited and ran in the background: every job paused and any timing across it is void (none
+  was reported). The lock that serializes GPU jobs now runs each job under `caffeinate -is`.
+- **Benchmarking a prompt by running it several times (dev87): a trap.** Qwen4's n-gram table gives sixteen rows per
+  token, each a random page of a 10.73 GiB mapped file. The first run of a text reads them from the SSD when the page
+  is not cached, every later run from memory, so medians over repeated runs of one prompt (the published 1030 tok/s
+  on 19,466 tokens) showed the warm case only: a text the machine had not read was read at 770 to 850 tok/s and
+  decoded 5 to 9 % slower. Reading the whole table first did not help, because opening the model read 12.64 GiB of
+  experts through the page cache and pushed the table out again (`scripts/dev/page_cache_resident.py`: 100 % to
+  47 %). Fixed at the cause ([DEV87 table](REDLITE_DEV87_TABLE.md)); a speed claimed for new text needs a text not
+  read before, one run each. `sudo purge` would empty the cache between runs but needs a password this work does
+  not have.
+- **The n-gram table kept in the page cache, as a gain in agent work (dev87): not reached.** The fix above gives
+  +20 % on the prompt and +5.6 % on decode for new text in a process just started. One xhard run through the native
+  server with it (M4 Max, 71 minutes, 131072 context, two drafts behind the gate): decode 83.3 tok/s against 82.3
+  without it the same evening, prompt tokens read at 693 against 718 tok/s, and the table 68.8 % resident at the end
+  although the server had read it whole at its start (an idle server keeps it at 100 %). The table is ordinary page
+  cache beside a state that grows with the context: one 71,000-token prompt takes the server from 18 to 26 GB and
+  the table from 100 % to 47.5 % resident; with `--kv f16` (24 GB) it stays at 100 %. Process, table and the rest
+  of the Mac do not fit in 48 GiB at long contexts with a float32 state. The same suite with `--kv f16` (one run,
+  64 minutes): decode 84.3 tok/s, prompt tokens read at 760 tok/s, 7 of 10 tasks, the table 84.6 % resident at the
+  end. Decode is inside the spread again and the prompt figure cannot be told apart from half K/V's own effect on
+  attention, so a state that grows with the used context was not built as a speed change
+  (`docs/REDLITE_DEV87_TABLE.md`).
+- **A layer error at one token that looked like a kernel defect (dev87, trap).** On 4,200 ids of a second text the
+  strict expert-set check failed (2 sets, gaps 1.09e-04 and 1.10e-04 against 1e-04), and at token 1,584 the streams
+  of Metal and the reference parted at layer 26 by 4e-04 with the SIMD DeltaNet state kernels and by 6e-07 with the
+  one-thread-per-row kernel. Three attempts at a more exact state kernel (a softplus without the `1 + e^x`
+  cancellation, the precise `exp`, safe math) moved the value between 2e-06 and 8e-04 in no order. Two runs of the
+  reference alone, differing in the order of the DeltaNet sums, part by 3e-05 after that layer: its second
+  hyper-connection read multiplies rounding by 35 at that token. The model, not a kernel; no kernel changed, and
+  the tools' router tolerance went to 2e-04 afterwards (10,000 ids pass with a largest gap of 1.48e-04;
+  `docs/REDLITE_DEV87_PARITY.md`). Also: `for v in "A=1 B=0"; do env $v cmd` passes one variable in zsh, which made
+  three of those runs test less than their label said until it was noticed.
+- **A check client that parsed every SSE block as `data:` (dev87, trap).** The native servers send `: ping` comments
+  after 10 s of silence. The state check reads a 7,168-token prompt in 9.7 s when the Mac is cool, so it passed for
+  days; after three hours of release checks (M4 Max, 2026-12-24) the read took longer, a ping arrived and
+  `stream_chat` of `scripts/dev/server_check.py` died in `json.loads`. The reader skips comment blocks now; the
+  rerun passed.
+- **An answer cut at the output limit looked like a finished task (dev87, trap).** pi ends a run when an answer
+  reaches its 32,768-token limit; `redlite delegate` saw a normal end and printed `DELEGATE DONE`. Found in an xhard
+  run (M4 Max, 2026-12-24): `interp` 0 of 79, the write call cut after 101,000 characters of reasoning. It is a stop
+  with exit code 123 now, and is started again (`docs/REDLITE_DEV86_SUBAGENT.md`).
+- **The prefill's matrix kernel for the block scores of a decode step (dev87): slower.** `q4_idx_score_mm` multiplies
+  32 query rows by 32 blocks per SIMD group; a step has one token, four rows, so seven eighths of the products are
+  thrown away. Plain decode after a 70,968-token prompt (M4 Max, ISTA IQ3_S, 200 tokens, alternated, 2026-12-24):
+  63.65, 63.75 and 63.83 tok/s with it against 65.54 and 65.28 on the scalar kernel, the same ids. A kernel with one
+  token per SIMD group (`q4_idx_score_m1`) is what went in (`docs/REDLITE_DEV87_INDEXER.md`).
+- **A confidence gate on the first MTP draft as a default at one draft (dev87): too little.** `--mtp-pmin1 P` runs one plain step
+  when the block gives its draft less than `P`. A model built from a calibration run (kept drafts by probability, times
+  of a pass and of a step) predicted +3.6 to +4.4 % as the geometric mean of eight requests and +13 to +17 % on
+  Italian; that run's GPU was slow (code at 80 tok/s against 93), which made a pass look dearer than it is. Measured
+  on the M4 Max: +0.3 % at 0.45, +0.6 % at 0.6, +0.5 % at 0.7, 0.0 % at 0.85; Italian +2.3 to +5.2 %, prose -1.1 to
+  +0.7 %, code -1.0 to -0.1 %. A pass costs about 21.5 ms for one or two tokens and a step 14.4 for one, so the gate
+  only pays under a kept chance of about 0.5, and the drafts it removes sit close to that. At one draft it stays an
+  option, off by default (`docs/REDLITE_DEV87_GATE.md`). With two drafts it pays, because a gated pass also drops the
+  second draft: `--mtp-depth 2 --mtp-pmin1 0.7` is at or above one draft on all eight requests (+5.2 % and +4.8 %),
+  and the launcher passes both.

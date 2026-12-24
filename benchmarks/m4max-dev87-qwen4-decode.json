@@ -1,0 +1,287 @@
+{
+  "id": "dev87-qwen4-decode",
+  "machine": "Apple M4 Max 48 GiB",
+  "os": "macOS 27.3.1",
+  "date": "2026-12-23",
+  "commit": "eaafc4d (on main 23ffb92)",
+  "power": "100 W charger",
+  "model": "ISTA-DASLab Qwen4-35B-A3B GSQ-RCO IQ3_S, n-gram table from UD-Q4_K_XL, cache 18432 MiB",
+  "command": "redlite-qwen4 generate MODEL --ple TABLE --chat --metal --batch 2048 --cache-mib 18432 --threads 12 --max-tokens 400 [--mtp [--mtp-depth 2]]; server rows: redlite-qwen4-server --mtp with the requests of scripts/dev/qwen4_mtp_depth_bench.py",
+  "protocol": "greedy, one discarded warm-up, order A B B A A B, 30 s apart, tok/s of decode; A = switch at 0 (or the build of 23ffb92), B = default; texts identical within a prompt",
+  "profile_before_ms": {
+    "plain_step": 13.76,
+    "mtp_two_row_pass": 20.13,
+    "mtp_depth2_pass_mean": 23.15,
+    "mtp_block_step": "0.96 to 1.02",
+    "host_argmax_plain_loop": "0.45 to 0.54",
+    "host_argmax_vectorized": 0.03
+  },
+  "mtp_kv_only_step": {
+    "switch": "RL_QWEN4_MTP_KV",
+    "bit_identical": true,
+    "code_depth1": {
+      "off": [
+        85.0,
+        85.26,
+        86.0
+      ],
+      "on": [
+        88.36,
+        87.28,
+        88.37
+      ],
+      "gain_pct": 3.64
+    },
+    "prose_depth1": {
+      "off": [
+        74.61,
+        77.93,
+        76.73
+      ],
+      "on": [
+        79.73,
+        79.47,
+        78.68
+      ],
+      "gain_pct": 3.57
+    },
+    "code_depth2": {
+      "off": [
+        86.95,
+        87.96,
+        87.4
+      ],
+      "on": [
+        89.78,
+        90.32,
+        89.76
+      ],
+      "gain_pct": 2.72
+    },
+    "prose_depth2": {
+      "off": [
+        77.21,
+        77.88,
+        77.78
+      ],
+      "on": [
+        80.86,
+        78.86,
+        79.19
+      ],
+      "gain_pct": 1.81
+    }
+  },
+  "server_argmax": {
+    "switch": "RL_QWEN4_HOST_SCAN",
+    "bit_identical": true,
+    "note": "native server, compiled expert kernels off on both sides",
+    "code_depth1": {
+      "off": [
+        83.0,
+        82.1,
+        82.5
+      ],
+      "on": [
+        87.9,
+        87.4,
+        87.2
+      ],
+      "gain_pct": 5.94
+    },
+    "italian_depth1": {
+      "off": [
+        66.1,
+        66.5,
+        66.8
+      ],
+      "on": [
+        68.8,
+        69.4,
+        69.3
+      ],
+      "gain_pct": 4.21
+    },
+    "code_depth2": {
+      "off": [
+        83.9,
+        84.6,
+        85.7
+      ],
+      "on": [
+        89.9,
+        90.0,
+        89.9
+      ],
+      "gain_pct": 6.26
+    },
+    "italian_depth2": {
+      "off": [
+        63.8,
+        63.3,
+        63.8
+      ],
+      "on": [
+        67.7,
+        67.0,
+        67.5
+      ],
+      "gain_pct": 5.8
+    }
+  },
+  "compiled_expert_kernels": {
+    "switch": "RL_QWEN4_EX_SPEC",
+    "bit_identical": false,
+    "synthetic_model_logits_rel": 1.07e-05,
+    "synthetic_model_logits_abs": 5.2e-05,
+    "code_plain": {
+      "off": [
+        66.94,
+        71.01,
+        71.33
+      ],
+      "on": [
+        74.8,
+        74.51,
+        74.68
+      ],
+      "gain_pct": 5.17
+    },
+    "prose_plain": {
+      "off": [
+        63.59,
+        71.37,
+        70.95
+      ],
+      "on": [
+        74.78,
+        74.2,
+        74.87
+      ],
+      "gain_pct": 5.4
+    },
+    "code_depth1": {
+      "off": [
+        85.65,
+        86.33,
+        87.0
+      ],
+      "on": [
+        92.05,
+        92.35,
+        91.75
+      ],
+      "gain_pct": 6.63
+    },
+    "prose_depth1": {
+      "off": [
+        77.0,
+        79.28,
+        79.0
+      ],
+      "on": [
+        83.28,
+        84.13,
+        83.3
+      ],
+      "gain_pct": 5.44
+    }
+  },
+  "total_against_23ffb92_cli": {
+    "code_plain": {
+      "before": [
+        72.12,
+        71.36,
+        72.01
+      ],
+      "after": [
+        74.62,
+        74.21,
+        74.51
+      ],
+      "gain_pct": 3.47
+    },
+    "code_depth1": {
+      "before": [
+        85.43,
+        85.01,
+        86.35
+      ],
+      "after": [
+        92.58,
+        92.9,
+        91.26
+      ],
+      "gain_pct": 8.37
+    },
+    "prose_depth1": {
+      "before": [
+        78.17,
+        78.55,
+        77.7
+      ],
+      "after": [
+        83.32,
+        83.3,
+        83.68
+      ],
+      "gain_pct": 6.59
+    },
+    "code_depth2": {
+      "before": [
+        88.3,
+        87.96,
+        88.57
+      ],
+      "after": [
+        95.41,
+        94.21,
+        94.03
+      ],
+      "gain_pct": 6.69
+    },
+    "prose_depth2": {
+      "before": [
+        77.47,
+        77.37,
+        78.15
+      ],
+      "after": [
+        83.3,
+        83.48,
+        82.83
+      ],
+      "gain_pct": 7.53
+    }
+  },
+  "depth2_over_depth1_server_pct": {
+    "code": 2.6,
+    "prose": 0.6,
+    "code_thinking": -0.1,
+    "italian": -2.6,
+    "agent_turn": 2.5,
+    "rewrite_file": 7.5,
+    "json": 6.5,
+    "logic_puzzle": 3.9,
+    "geometric_mean": 2.56,
+    "geometric_mean_before": 2.0,
+    "answers_differing": 0
+  },
+  "qwen3_next_iq2_xxs": {
+    "decode_300_tokens_before": [
+      91.49,
+      90.3,
+      92.05
+    ],
+    "after": [
+      92.67,
+      93.01,
+      92.11
+    ],
+    "text": "identical",
+    "prompt_1405_tokens_ms_before": 1365.6,
+    "after_ms": 1363.4
+  },
+  "decision": "all three kept as defaults; MTP depth 1 stays the default (depth 2 still loses on Italian prose)",
+  "scope": "one machine, one file, full residency, greedy; plain decode read as 3 to 5 %; one CPU microbenchmark of the agent ran outside the GPU lock while another job held it (not a number of this record); nothing on 24 GiB, other builds, sampled output or past position 2048"
+}

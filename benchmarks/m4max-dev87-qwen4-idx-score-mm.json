@@ -1,0 +1,62 @@
+{
+  "id": "dev87-qwen4-idx-score-mm",
+  "machine": "Apple M4 Max 48 GiB",
+  "os": "macOS 27.3.1",
+  "date": "2026-12-23",
+  "commit": "8c9e4ed (on main 23ffb92)",
+  "power": "100 W charger, battery 75 to 79 %",
+  "model": "Qwen4-35B-A3B, ISTA-DASLab GSQ-RCO IQ3_S part 1 with UD-Q4_K_XL part 2 as --ple",
+  "command": "RL_QWEN4_IDX_MM=0|1 redlite-qwen4 generate MODEL --ple TABLE --prompt TEXT --chat --metal --batch 2048 --cache-mib 18432 --threads 12 --max-tokens 16",
+  "protocol": "per series one discarded warm-up, then on, off, off, on, on, off, 30 s apart; figure: prompt tok/s; the six texts of a series identical",
+  "prompt_19466_tokens": {
+    "off": [973.62, 997.32, 1001.48],
+    "on": [1005.81, 1032.29, 1028.79],
+    "median_off": 997.32,
+    "median_on": 1028.79,
+    "gain_percent": 3.2,
+    "warmup_discarded": 736.04
+  },
+  "prompt_9744_tokens": {
+    "off": [1066.69, 1067.22, 1065.35],
+    "on": [1080.42, 1082.57, 1084.40],
+    "median_off": 1066.69,
+    "median_on": 1082.57,
+    "gain_percent": 1.5,
+    "warmup_discarded": 976.36
+  },
+  "profile_19466_tokens_one_run_each": {
+    "what": "RL_QWEN4_PROFILE=4, GPU ms per 2048-token chunk, the indexer's kernels (pooling, scores, block selection)",
+    "off": 90.4,
+    "on": 30.0,
+    "gpu_sum_all_stages_off": 1797.7,
+    "gpu_sum_all_stages_on": 1882.7,
+    "note": "the stages this change does not touch were slower in the second run; the gain rests on the alternated runs"
+  },
+  "before_the_kernel_was_built": {
+    "what": "throwaway build with single kernels skipped (results invalid, timing only), main e209a32, the same day, RL_QWEN4_PROFILE=4",
+    "prompt_19466_tokens": {
+      "indexer_kernels_ms_per_chunk": 108.8,
+      "with_q4_idx_score_skipped": 14.6,
+      "with_q4_blk_select_skipped": 89.8,
+      "gpu_sum_ms_per_chunk": 1909,
+      "routed_experts_ms": 709,
+      "deltanet_products_ms": 379,
+      "attention_kernels_ms": 179,
+      "prompt_tok_s": 846.75,
+      "prompt_tok_s_scoring_skipped": 921.98
+    },
+    "prompt_9744_tokens": {
+      "indexer_kernels_ms_per_chunk": 45.6,
+      "deltanet_kernels_ms_per_chunk": 129,
+      "of_which_convolution": 37.3,
+      "of_which_recurrence": 76,
+      "of_which_rms": 7,
+      "of_which_tail": 10,
+      "gpu_sum_ms_per_chunk": 1710,
+      "prompt_tok_s": 899,
+      "prompt_tok_s_convolution_skipped": 926
+    }
+  },
+  "decision": "q4_idx_score_mm is the default for prefill chunks of two or more tokens (RL_QWEN4_IDX_MM=0 restores q4_idx_score); the DeltaNet convolution window in registers was not built (upper bound 2.2 % of a chunk's GPU time)",
+  "scope": "one machine, one model file, two prompts; decode steps and MTP verify rows stay on q4_idx_score"
+}

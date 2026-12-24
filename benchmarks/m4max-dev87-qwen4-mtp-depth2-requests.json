@@ -1,0 +1,340 @@
+{
+ "what": "MTP depth 1 against depth 2 (--mtp-pmin 0.9) in redlite-qwen4-server on eight kinds of request",
+ "date": "2026-12-23",
+ "machine": "Apple M4 Max 48 GiB, macOS 27.3.1 (26C91), 100 W charger, battery 80 %",
+ "commit": "23ffb92 (main after PR 98)",
+ "model": "ISTA-DASLab Qwen4-35B-A3B GSQ-RCO IQ3_S, n-gram table from UD-Q4_K_XL part 2",
+ "command": "python3 scripts/dev/qwen4_mtp_depth_bench.py MODEL --ple TABLE --out DIR (redlite-qwen4-server --cache-mib 18432 --context 32768 --mtp [--mtp-depth 2]; temperature 0, max_tokens 400; a discarded warm-up server, then depths 1 2, 2 1, 1 2, 30 s apart)",
+ "unit": "decode tok/s from the server's log line",
+ "requests": [
+  "code",
+  "prose",
+  "code, thinking",
+  "italian",
+  "agent turn, 2 files read, thinking",
+  "rewrite a file with type hints",
+  "json extraction",
+  "logic puzzle, thinking"
+ ],
+ "depth1_rounds": [
+  [
+   {
+    "prompt": 54,
+    "gen": 400,
+    "tps": 81.7,
+    "mtp": "212 two-token passes, draft kept in 188 (88.7 %), 0 single steps"
+   },
+   {
+    "prompt": 57,
+    "gen": 400,
+    "tps": 74.4,
+    "mtp": "234 two-token passes, draft kept in 166 (70.9 %), 0 single steps"
+   },
+   {
+    "prompt": 54,
+    "gen": 400,
+    "tps": 75.1,
+    "mtp": "230 two-token passes, draft kept in 169 (73.5 %), 0 single steps"
+   },
+   {
+    "prompt": 53,
+    "gen": 400,
+    "tps": 65.5,
+    "mtp": "261 two-token passes, draft kept in 139 (53.3 %), 0 single steps"
+   },
+   {
+    "prompt": 11329,
+    "gen": 28,
+    "tps": 73.7,
+    "mtp": "15 two-token passes, draft kept in 14 (93.3 %), 0 single steps"
+   },
+   {
+    "prompt": 831,
+    "gen": 400,
+    "tps": 86.5,
+    "mtp": "200 two-token passes, draft kept in 200 (100.0 %), 0 single steps"
+   },
+   {
+    "prompt": 164,
+    "gen": 167,
+    "tps": 83.7,
+    "mtp": "84 two-token passes, draft kept in 83 (98.8 %), 0 single steps"
+   },
+   {
+    "prompt": 84,
+    "gen": 400,
+    "tps": 80.8,
+    "mtp": "214 two-token passes, draft kept in 185 (86.4 %), 0 single steps"
+   }
+  ],
+  [
+   {
+    "prompt": 54,
+    "gen": 400,
+    "tps": 83.4,
+    "mtp": "212 two-token passes, draft kept in 188 (88.7 %), 0 single steps"
+   },
+   {
+    "prompt": 57,
+    "gen": 400,
+    "tps": 78.8,
+    "mtp": "234 two-token passes, draft kept in 166 (70.9 %), 0 single steps"
+   },
+   {
+    "prompt": 54,
+    "gen": 400,
+    "tps": 76.1,
+    "mtp": "230 two-token passes, draft kept in 169 (73.5 %), 0 single steps"
+   },
+   {
+    "prompt": 53,
+    "gen": 400,
+    "tps": 64.9,
+    "mtp": "261 two-token passes, draft kept in 139 (53.3 %), 0 single steps"
+   },
+   {
+    "prompt": 11329,
+    "gen": 28,
+    "tps": 71.9,
+    "mtp": "15 two-token passes, draft kept in 14 (93.3 %), 0 single steps"
+   },
+   {
+    "prompt": 831,
+    "gen": 400,
+    "tps": 86.2,
+    "mtp": "200 two-token passes, draft kept in 200 (100.0 %), 0 single steps"
+   },
+   {
+    "prompt": 164,
+    "gen": 167,
+    "tps": 84.1,
+    "mtp": "84 two-token passes, draft kept in 83 (98.8 %), 0 single steps"
+   },
+   {
+    "prompt": 84,
+    "gen": 400,
+    "tps": 80.9,
+    "mtp": "214 two-token passes, draft kept in 185 (86.4 %), 0 single steps"
+   }
+  ],
+  [
+   {
+    "prompt": 54,
+    "gen": 400,
+    "tps": 81.9,
+    "mtp": "212 two-token passes, draft kept in 188 (88.7 %), 0 single steps"
+   },
+   {
+    "prompt": 57,
+    "gen": 400,
+    "tps": 74.4,
+    "mtp": "234 two-token passes, draft kept in 166 (70.9 %), 0 single steps"
+   },
+   {
+    "prompt": 54,
+    "gen": 400,
+    "tps": 75.9,
+    "mtp": "230 two-token passes, draft kept in 169 (73.5 %), 0 single steps"
+   },
+   {
+    "prompt": 53,
+    "gen": 400,
+    "tps": 65.4,
+    "mtp": "261 two-token passes, draft kept in 139 (53.3 %), 0 single steps"
+   },
+   {
+    "prompt": 11329,
+    "gen": 28,
+    "tps": 72.5,
+    "mtp": "15 two-token passes, draft kept in 14 (93.3 %), 0 single steps"
+   },
+   {
+    "prompt": 831,
+    "gen": 400,
+    "tps": 87.2,
+    "mtp": "200 two-token passes, draft kept in 200 (100.0 %), 0 single steps"
+   },
+   {
+    "prompt": 164,
+    "gen": 167,
+    "tps": 84.7,
+    "mtp": "84 two-token passes, draft kept in 83 (98.8 %), 0 single steps"
+   },
+   {
+    "prompt": 84,
+    "gen": 400,
+    "tps": 81.1,
+    "mtp": "214 two-token passes, draft kept in 185 (86.4 %), 0 single steps"
+   }
+  ]
+ ],
+ "depth2_rounds": [
+  [
+   {
+    "prompt": 54,
+    "gen": 400,
+    "tps": 82.2,
+    "mtp": "168 passes (92 of three tokens), first draft kept in 141 (83.9 %), second in 90, 0 single steps"
+   },
+   {
+    "prompt": 57,
+    "gen": 400,
+    "tps": 74.9,
+    "mtp": "215 passes (42 of three tokens), first draft kept in 151 (70.2 %), second in 34, 0 single steps"
+   },
+   {
+    "prompt": 54,
+    "gen": 400,
+    "tps": 74.7,
+    "mtp": "206 passes (52 of three tokens), first draft kept in 148 (71.8 %), second in 45, 0 single steps"
+   },
+   {
+    "prompt": 53,
+    "gen": 400,
+    "tps": 62.6,
+    "mtp": "251 passes (22 of three tokens), first draft kept in 131 (52.2 %), second in 18, 0 single steps"
+   },
+   {
+    "prompt": 11329,
+    "gen": 28,
+    "tps": 71.3,
+    "mtp": "12 passes (7 of three tokens), first draft kept in 10 (83.3 %), second in 7, 0 single steps"
+   },
+   {
+    "prompt": 831,
+    "gen": 400,
+    "tps": 91.0,
+    "mtp": "137 passes (129 of three tokens), first draft kept in 135 (98.5 %), second in 128, 0 single steps"
+   },
+   {
+    "prompt": 164,
+    "gen": 167,
+    "tps": 88.6,
+    "mtp": "58 passes (52 of three tokens), first draft kept in 57 (98.3 %), second in 52, 0 single steps"
+   },
+   {
+    "prompt": 84,
+    "gen": 400,
+    "tps": 82.4,
+    "mtp": "171 passes (87 of three tokens), first draft kept in 144 (84.2 %), second in 84, 0 single steps"
+   }
+  ],
+  [
+   {
+    "prompt": 54,
+    "gen": 400,
+    "tps": 83.6,
+    "mtp": "168 passes (92 of three tokens), first draft kept in 141 (83.9 %), second in 90, 0 single steps"
+   },
+   {
+    "prompt": 57,
+    "gen": 400,
+    "tps": 74.3,
+    "mtp": "215 passes (42 of three tokens), first draft kept in 151 (70.2 %), second in 34, 0 single steps"
+   },
+   {
+    "prompt": 54,
+    "gen": 400,
+    "tps": 75.4,
+    "mtp": "206 passes (52 of three tokens), first draft kept in 148 (71.8 %), second in 45, 0 single steps"
+   },
+   {
+    "prompt": 53,
+    "gen": 400,
+    "tps": 62.7,
+    "mtp": "251 passes (22 of three tokens), first draft kept in 131 (52.2 %), second in 18, 0 single steps"
+   },
+   {
+    "prompt": 11329,
+    "gen": 28,
+    "tps": 78.2,
+    "mtp": "12 passes (7 of three tokens), first draft kept in 10 (83.3 %), second in 7, 0 single steps"
+   },
+   {
+    "prompt": 831,
+    "gen": 400,
+    "tps": 91.5,
+    "mtp": "137 passes (129 of three tokens), first draft kept in 135 (98.5 %), second in 128, 0 single steps"
+   },
+   {
+    "prompt": 164,
+    "gen": 167,
+    "tps": 88.8,
+    "mtp": "58 passes (52 of three tokens), first draft kept in 57 (98.3 %), second in 52, 0 single steps"
+   },
+   {
+    "prompt": 84,
+    "gen": 400,
+    "tps": 83.1,
+    "mtp": "171 passes (87 of three tokens), first draft kept in 144 (84.2 %), second in 84, 0 single steps"
+   }
+  ],
+  [
+   {
+    "prompt": 54,
+    "gen": 400,
+    "tps": 84.2,
+    "mtp": "168 passes (92 of three tokens), first draft kept in 141 (83.9 %), second in 90, 0 single steps"
+   },
+   {
+    "prompt": 57,
+    "gen": 400,
+    "tps": 74.9,
+    "mtp": "215 passes (42 of three tokens), first draft kept in 151 (70.2 %), second in 34, 0 single steps"
+   },
+   {
+    "prompt": 54,
+    "gen": 400,
+    "tps": 76.0,
+    "mtp": "206 passes (52 of three tokens), first draft kept in 148 (71.8 %), second in 45, 0 single steps"
+   },
+   {
+    "prompt": 53,
+    "gen": 400,
+    "tps": 63.0,
+    "mtp": "251 passes (22 of three tokens), first draft kept in 131 (52.2 %), second in 18, 0 single steps"
+   },
+   {
+    "prompt": 11329,
+    "gen": 28,
+    "tps": 76.1,
+    "mtp": "12 passes (7 of three tokens), first draft kept in 10 (83.3 %), second in 7, 0 single steps"
+   },
+   {
+    "prompt": 831,
+    "gen": 400,
+    "tps": 90.2,
+    "mtp": "137 passes (129 of three tokens), first draft kept in 135 (98.5 %), second in 128, 0 single steps"
+   },
+   {
+    "prompt": 164,
+    "gen": 167,
+    "tps": 88.9,
+    "mtp": "58 passes (52 of three tokens), first draft kept in 57 (98.3 %), second in 52, 0 single steps"
+   },
+   {
+    "prompt": 84,
+    "gen": 400,
+    "tps": 83.3,
+    "mtp": "171 passes (87 of three tokens), first draft kept in 144 (84.2 %), second in 84, 0 single steps"
+   }
+  ]
+ ],
+ "depth2_over_depth1_median_percent": {
+  "code": 2.1,
+  "prose": 0.7,
+  "code, thinking": -0.7,
+  "italian": -4.1,
+  "agent turn, 2 files read, thinking": 5.0,
+  "rewrite a file with type hints": 5.2,
+  "json extraction": 5.6,
+  "logic puzzle, thinking": 2.7
+ },
+ "geometric_mean_percent": 2.01,
+ "notes": [
+  "The agent turn generated 28 tokens (a tool call): its ratio is noisy.",
+  "Answers: the first script compared tool-call ids too, which carry the request's time; a second run of the agent turn with ids ignored is recorded in the doc.",
+  "A Python test run (make test) of another job overlapped the last rounds; no other GPU job ran.",
+  "Decision: depth 1 stays the default (the mean is at the 2 % bar and Italian prose loses 4.1 %)."
+ ]
+}

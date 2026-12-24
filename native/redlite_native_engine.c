@@ -40,8 +40,9 @@ size_t rl_engine_kv_row_count(const rl_engine *e) { return (size_t)e->info.n_hea
 /* dev74: bytes per element of the GPU KV cache: 4 (float, the default) or 2 (half, opt-in RL_KV_F16=1). Half is faster
  * at long context and takes half the memory, but on CF2 it moved the 1200-token comparison with llama.cpp past its
  * bounds (KL 5.8e-2, one argmax), so it is not the default (docs/REDLITE_DEV74_DECODE_KERNELS.md) */
+static int half_kv = -1;
+void rl_kv_set_half(int half) { half_kv = half != 0; }   /* dev87: Qwen4's own switch (RL_QWEN4_KV_F16), before it compiles */
 size_t rl_kv_elem_bytes(void) {
-    static int half_kv = -1;
     if (half_kv < 0) { const char *v = getenv("RL_KV_F16"); half_kv = v && atoi(v) != 0; }
     return half_kv ? 2u : 4u;
 }

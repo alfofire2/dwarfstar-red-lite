@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """dev86: real-model check of redlite-qwen4-server (the native Qwen4 server), modeled on server_check.py.
 
-    python3 scripts/dev/qwen4_server_check.py MODEL [--ple TABLE] [--cache-mib 18432] [--mtp [--mtp-depth 2]] [--max-tokens 64]
+    python3 scripts/dev/qwen4_server_check.py MODEL [--ple TABLE] [--cache-mib 18432] [--mtp [--mtp-depth 2] [--mtp-pmin1 P]] [--max-tokens 64]
     python3 scripts/dev/qwen4_server_check.py MODEL --state [--state-dir DIR] ...   # dev87: only the --state-dir check, below
 
 1. greedy reference: redlite-qwen4 generate MODEL --prompt P --chat --metal --batch 512 (one user turn, thinking off)
@@ -45,9 +45,13 @@ WEATHER = {"type": "function", "function": {"name": "get_weather", "description"
                           "required": ["city"]}}}
 
 
+def mtp_tag(args) -> str:
+    return (f" (--mtp --mtp-depth {args.mtp_depth}" + (f" --mtp-pmin1 {args.mtp_pmin1:g}" if args.mtp_pmin1 else "") + ")") if args.mtp else ""
+
+
 def start(model: str, args, *extra: str):
     cmd = [str(BIN / "redlite-qwen4-server"), model, "--port", "0", "--cache-mib", str(args.cache_mib), "--context", "8192"]
-    cmd += (["--ple", args.ple] if args.ple else []) + (["--mtp", "--mtp-depth", str(args.mtp_depth)] if args.mtp else []) + list(extra)
+    cmd += (["--ple", args.ple] if args.ple else []) + (["--mtp", "--mtp-depth", str(args.mtp_depth), "--mtp-pmin1", str(args.mtp_pmin1)] if args.mtp else []) + list(extra)
     srv = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     line = srv.stdout.readline()
     import re
@@ -129,7 +133,7 @@ def state_check(args) -> bool:
     finally:
         if not args.state_dir:
             shutil.rmtree(state_dir, ignore_errors=True)
-    print(f"QWEN4 STATE CHECK: {'YES' if ok else 'NO'}{' (--mtp)' if args.mtp else ''}")
+    print(f"QWEN4 STATE CHECK: {'YES' if ok else 'NO'}{mtp_tag(args)}")
     return ok
 
 
@@ -140,6 +144,7 @@ def main() -> int:
     ap.add_argument("--cache-mib", type=int, default=18432)
     ap.add_argument("--mtp", action="store_true")
     ap.add_argument("--mtp-depth", type=int, default=1, choices=(1, 2))
+    ap.add_argument("--mtp-pmin1", type=float, default=0.0, help="dev87: the first-draft gate (0 = off, the server's default)")
     ap.add_argument("--max-tokens", type=int, default=64)
     ap.add_argument("--state", action="store_true", help="dev87: only the --state-dir check")
     ap.add_argument("--state-dir", help="--state: the checkpoint directory (emptied first, kept; default .deps/q4state-check, removed)")
@@ -234,7 +239,7 @@ def main() -> int:
     for k, v in results.items():
         print(f"{'PASS' if v else 'FAIL'}  {k}")
     ok = all(results.values())
-    print(f"QWEN4 SERVER CHECK: {'YES' if ok else 'NO'}{f' (--mtp --mtp-depth {args.mtp_depth})' if args.mtp else ''}")
+    print(f"QWEN4 SERVER CHECK: {'YES' if ok else 'NO'}{mtp_tag(args)}")
     return 0 if ok else 1
 
 

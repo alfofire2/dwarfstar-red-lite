@@ -1,0 +1,459 @@
+{
+ "id": "dev87-qwen4-engines",
+ "machine": "Apple M4 Max 48 GiB",
+ "os": "macOS 27.3.1 (26C91)",
+ "date": "2026-12-23",
+ "power": "100 W charger that gave the system about 85 W (SystemPowerIn 85.4 W at 14:03), so the battery covered the rest of the 99 to 105 W drawn while generating: 80 % at 08:47, 78 % at 11:16, 75 % at 13:01, 58 % at 14:03. No run was limited by it as far as the rates show.",
+ "model": "Qwen4-35B-A3B, ISTA-DASLab IQ3_S with unsloth's n-gram table (UD-Q4_K_XL part 2)",
+ "engines": {
+  "native": "redlite-qwen4-server (Red Lite's Metal runtime), every expert resident (18432 MiB), MTP block of the same file, one draft per pass unless noted",
+  "llama.cpp": "llama.cpp 3a4d304 on Metal behind redlite serve --qwen4, MTP head mtp-Qwen4-35B-A3B-Q8_0.gguf, two drafts per pass unless noted (the launcher's default)"
+ },
+ "source": "docs/REDLITE_DEV87_ENGINES.md",
+ "xhard": {
+  "settings": "xhard suite (10 tasks, 360 hidden tests), thinking high, driver delegate (redlite delegate through pi), 1200 s per task, context 131072, sampling at temperature 1.0",
+  "derived": "decode_tok_s = completion tokens over the server's decode seconds summed over the tasks; gpu_w_model_time = GPU joules over prompt plus decode seconds; GPU rail only (redlite-energy)",
+  "native": {
+   "r1": {
+    "passed": 8,
+    "tasks": 10,
+    "hidden_passed": 356,
+    "hidden_total": 360,
+    "wall_s": 3926.8,
+    "completion_tokens": 202228,
+    "prompt_s": 189.8,
+    "completion_s": 2598.7,
+    "decode_tok_s": 77.8,
+    "gpu_j": 88369.5,
+    "gpu_w_model_time": 31.7,
+    "gpu_j_per_token": 0.437,
+    "draft_tokens": 112668,
+    "draft_accepted": 89568,
+    "turns": 165,
+    "tool_calls": 188,
+    "tool_errors": 15,
+    "failed": {
+     "interp": "check: score 75/79 (75/79)",
+     "c_port": "timed out (36/36)"
+    }
+   },
+   "r2": {
+    "passed": 8,
+    "tasks": 10,
+    "hidden_passed": 360,
+    "hidden_total": 360,
+    "wall_s": 4871.1,
+    "completion_tokens": 284604,
+    "prompt_s": 206.9,
+    "completion_s": 3568.9,
+    "decode_tok_s": 79.7,
+    "gpu_j": 124140.6,
+    "gpu_w_model_time": 32.9,
+    "gpu_j_per_token": 0.436,
+    "draft_tokens": 156151,
+    "draft_accepted": 129725,
+    "turns": 190,
+    "tool_calls": 212,
+    "tool_errors": 21,
+    "failed": {
+     "interp": "timed out (79/79)",
+     "refactor_split": "timed out (32/32)"
+    }
+   }
+  },
+  "llama.cpp": {
+   "r1": {
+    "passed": 7,
+    "tasks": 10,
+    "hidden_passed": 352,
+    "hidden_total": 360,
+    "wall_s": 3883.6,
+    "completion_tokens": 217588,
+    "prompt_s": 137.5,
+    "completion_s": 2270.3,
+    "decode_tok_s": 95.8,
+    "gpu_j": 94439.6,
+    "gpu_w_model_time": 39.2,
+    "gpu_j_per_token": 0.434,
+    "draft_tokens": 175734,
+    "draft_accepted": 129596,
+    "turns": 207,
+    "tool_calls": 236,
+    "tool_errors": 47,
+    "failed": {
+     "interp": "check: score 78/79 (78/79)",
+     "worker_pool": "timed out (16/16)",
+     "db_migrate": "check: score 22/29 (22/29)"
+    }
+   },
+   "r2": {
+    "passed": 8,
+    "tasks": 10,
+    "hidden_passed": 357,
+    "hidden_total": 360,
+    "wall_s": 3320.8,
+    "completion_tokens": 305074,
+    "prompt_s": 167.3,
+    "completion_s": 3064.0,
+    "decode_tok_s": 99.6,
+    "gpu_j": 124424.6,
+    "gpu_w_model_time": 38.5,
+    "gpu_j_per_token": 0.408,
+    "draft_tokens": 233757,
+    "draft_accepted": 188079,
+    "turns": 186,
+    "tool_calls": 203,
+    "tool_errors": 23,
+    "failed": {
+     "interp": "check: score 78/79 (78/79)",
+     "refactor_split": "check: score 30/32 (30/32)"
+    }
+   }
+  },
+  "times": {
+   "native r1": "08:48 to 09:54",
+   "native r2": "09:54 to 11:15",
+   "llama.cpp r1": "11:51 to 12:56",
+   "llama.cpp r2": "13:07 to 14:03"
+  }
+ },
+ "power_ab": {
+  "settings": "the launcher's defaults on one port, context 32768, five greedy requests of 600 tokens (code, prose, code with thinking, Italian, rewrite a file) back to back; order native, llama.cpp, llama.cpp, native",
+  "derived": "system_w from the battery's PowerTelemetryData accumulator (AccumulatedSystemLoad over SystemLoadAccumulatorCount, 1 Hz; the registry copy updates about once a minute, so the mean is taken between two updates); gpu_w from redlite-energy; tok_s = tokens over wall seconds, prompts included",
+  "runs": [
+   {
+    "engine": "native",
+    "idle": {
+     "system_w": 8.19,
+     "gpu_w": 0.53
+    },
+    "seconds": 250.8,
+    "tokens": 20454,
+    "tok_s": 81.6,
+    "system_w": 99.06,
+    "system_w_span_s": 180,
+    "gpu_w": 34.8,
+    "system_j_per_token": 1.214,
+    "gpu_j_per_token": 0.427,
+    "requests": 35
+   },
+   {
+    "engine": "llama",
+    "idle": {
+     "system_w": 7.89,
+     "gpu_w": 0.67
+    },
+    "seconds": 260.7,
+    "tokens": 23936,
+    "tok_s": 91.8,
+    "system_w": 104.68,
+    "system_w_span_s": 180,
+    "gpu_w": 38.4,
+    "system_j_per_token": 1.14,
+    "gpu_j_per_token": 0.418,
+    "requests": 40
+   },
+   {
+    "engine": "llama",
+    "idle": {
+     "system_w": 7.97,
+     "gpu_w": 0.68
+    },
+    "seconds": 260.5,
+    "tokens": 23936,
+    "tok_s": 91.9,
+    "system_w": 104.52,
+    "system_w_span_s": 190,
+    "gpu_w": 38.4,
+    "system_j_per_token": 1.137,
+    "gpu_j_per_token": 0.418,
+    "requests": 40
+   },
+   {
+    "engine": "native",
+    "idle": {
+     "system_w": 8.57,
+     "gpu_w": 0.6
+    },
+    "seconds": 285.9,
+    "tokens": 23376,
+    "tok_s": 81.8,
+    "system_w": 99.14,
+    "system_w_span_s": 220,
+    "gpu_w": 34.9,
+    "system_j_per_token": 1.212,
+    "gpu_j_per_token": 0.427,
+    "requests": 40
+   }
+  ]
+ },
+ "speed_matrix": {
+  "settings": "one server per configuration, context 32768, a warm-up request, then the five greedy requests twice; the rows are the second round, from each server's own log",
+  "note": "the first round of the first configuration (native plain, right after an xhard run) was slower (59.5 to 71.4 tok/s); the second round is level at 73.8 to 74.5",
+  "configs": {
+   "native plain": {
+    "code": {
+     "tokens": 600,
+     "decode_ms": 8044.0,
+     "tok_s": 74.6,
+     "ms_per_step": 13.41
+    },
+    "prose": {
+     "tokens": 600,
+     "decode_ms": 8054.0,
+     "tok_s": 74.5,
+     "ms_per_step": 13.42
+    },
+    "code, thinking": {
+     "tokens": 600,
+     "decode_ms": 8042.0,
+     "tok_s": 74.6,
+     "ms_per_step": 13.4
+    },
+    "italian": {
+     "tokens": 522,
+     "decode_ms": 7055.0,
+     "tok_s": 74.0,
+     "ms_per_step": 13.52
+    },
+    "rewrite a file with type hints": {
+     "tokens": 600,
+     "decode_ms": 8038.0,
+     "tok_s": 74.6,
+     "ms_per_step": 13.4
+    }
+   },
+   "llama.cpp plain": {
+    "code": {
+     "tokens": 600,
+     "decode_ms": 7876,
+     "tok_s": 76.2,
+     "ms_per_step": 13.13
+    },
+    "prose": {
+     "tokens": 600,
+     "decode_ms": 7849,
+     "tok_s": 76.4,
+     "ms_per_step": 13.08
+    },
+    "code, thinking": {
+     "tokens": 600,
+     "decode_ms": 7901,
+     "tok_s": 75.9,
+     "ms_per_step": 13.17
+    },
+    "italian": {
+     "tokens": 600,
+     "decode_ms": 7823,
+     "tok_s": 76.7,
+     "ms_per_step": 13.04
+    },
+    "rewrite a file with type hints": {
+     "tokens": 600,
+     "decode_ms": 7967,
+     "tok_s": 75.3,
+     "ms_per_step": 13.28
+    }
+   },
+   "native depth 1": {
+    "code": {
+     "tokens": 600,
+     "decode_ms": 6435.0,
+     "tok_s": 93.2,
+     "passes": 313,
+     "drafts": 313,
+     "drafts_kept": 287,
+     "ms_per_pass": 20.56
+    },
+    "prose": {
+     "tokens": 600,
+     "decode_ms": 7310.0,
+     "tok_s": 82.1,
+     "passes": 356,
+     "drafts": 356,
+     "drafts_kept": 243,
+     "ms_per_pass": 20.53
+    },
+    "code, thinking": {
+     "tokens": 600,
+     "decode_ms": 6713.0,
+     "tok_s": 89.4,
+     "passes": 323,
+     "drafts": 323,
+     "drafts_kept": 277,
+     "ms_per_pass": 20.78
+    },
+    "italian": {
+     "tokens": 522,
+     "decode_ms": 7193.0,
+     "tok_s": 72.6,
+     "passes": 342,
+     "drafts": 342,
+     "drafts_kept": 181,
+     "ms_per_pass": 21.03
+    },
+    "rewrite a file with type hints": {
+     "tokens": 600,
+     "decode_ms": 6069.0,
+     "tok_s": 98.9,
+     "passes": 300,
+     "drafts": 300,
+     "drafts_kept": 299,
+     "ms_per_pass": 20.23
+    }
+   },
+   "llama.cpp depth 1": {
+    "code": {
+     "tokens": 600,
+     "decode_ms": 6315,
+     "tok_s": 95.0,
+     "passes": 317,
+     "drafts": 316,
+     "drafts_kept": 283,
+     "ms_per_pass": 19.92
+    },
+    "prose": {
+     "tokens": 482,
+     "decode_ms": 5561,
+     "tok_s": 86.7,
+     "passes": 281,
+     "drafts": 280,
+     "drafts_kept": 201,
+     "ms_per_pass": 19.79
+    },
+    "code, thinking": {
+     "tokens": 600,
+     "decode_ms": 6542,
+     "tok_s": 91.7,
+     "passes": 330,
+     "drafts": 328,
+     "drafts_kept": 270,
+     "ms_per_pass": 19.82
+    },
+    "italian": {
+     "tokens": 584,
+     "decode_ms": 7429,
+     "tok_s": 78.6,
+     "passes": 375,
+     "drafts": 374,
+     "drafts_kept": 209,
+     "ms_per_pass": 19.81
+    },
+    "rewrite a file with type hints": {
+     "tokens": 600,
+     "decode_ms": 6067,
+     "tok_s": 98.9,
+     "passes": 301,
+     "drafts": 299,
+     "drafts_kept": 299,
+     "ms_per_pass": 20.15
+    }
+   },
+   "native depth 2": {
+    "code": {
+     "tokens": 600,
+     "decode_ms": 6105.0,
+     "tok_s": 98.3,
+     "passes": 237,
+     "three_token_passes": 156,
+     "drafts": 393,
+     "drafts_kept": 363,
+     "ms_per_pass": 25.76
+    },
+    "prose": {
+     "tokens": 600,
+     "decode_ms": 7329.0,
+     "tok_s": 81.9,
+     "passes": 330,
+     "three_token_passes": 58,
+     "drafts": 388,
+     "drafts_kept": 270,
+     "ms_per_pass": 22.21
+    },
+    "code, thinking": {
+     "tokens": 600,
+     "decode_ms": 6451.0,
+     "tok_s": 93.0,
+     "passes": 267,
+     "three_token_passes": 117,
+     "drafts": 384,
+     "drafts_kept": 332,
+     "ms_per_pass": 24.16
+    },
+    "italian": {
+     "tokens": 522,
+     "decode_ms": 7436.0,
+     "tok_s": 70.2,
+     "passes": 330,
+     "three_token_passes": 30,
+     "drafts": 360,
+     "drafts_kept": 192,
+     "ms_per_pass": 22.53
+    },
+    "rewrite a file with type hints": {
+     "tokens": 600,
+     "decode_ms": 5750.0,
+     "tok_s": 104.3,
+     "passes": 204,
+     "three_token_passes": 194,
+     "drafts": 398,
+     "drafts_kept": 396,
+     "ms_per_pass": 28.19
+    }
+   },
+   "llama.cpp depth 2": {
+    "code": {
+     "tokens": 600,
+     "decode_ms": 5388,
+     "tok_s": 111.4,
+     "passes": 222,
+     "drafts": 442,
+     "drafts_kept": 378,
+     "ms_per_pass": 24.27
+    },
+    "prose": {
+     "tokens": 600,
+     "decode_ms": 7107,
+     "tok_s": 84.4,
+     "passes": 292,
+     "drafts": 582,
+     "drafts_kept": 308,
+     "ms_per_pass": 24.34
+    },
+    "code, thinking": {
+     "tokens": 600,
+     "decode_ms": 6159,
+     "tok_s": 97.4,
+     "passes": 252,
+     "drafts": 502,
+     "drafts_kept": 348,
+     "ms_per_pass": 24.44
+    },
+    "italian": {
+     "tokens": 592,
+     "decode_ms": 8128,
+     "tok_s": 72.8,
+     "passes": 333,
+     "drafts": 666,
+     "drafts_kept": 259,
+     "ms_per_pass": 24.41
+    },
+    "rewrite a file with type hints": {
+     "tokens": 600,
+     "decode_ms": 5017,
+     "tok_s": 119.6,
+     "passes": 203,
+     "drafts": 403,
+     "drafts_kept": 397,
+     "ms_per_pass": 24.71
+    }
+   }
+  }
+ },
+ "limits": [
+  "One machine, one file, one day. Nothing here was measured on a 24 GiB Mac.",
+  "xhard samples at temperature 1.0, two runs per engine: a difference of one task is noise. The native runs used one draft per pass, llama.cpp two.",
+  "llama.cpp's texts change with the number of drafts (482 against 600 tokens on the prose request); the native server's ids do not.",
+  "The llama.cpp xhard record of 2026-12-19 (benchmarks/m4max-dev86-qwen4-xhard.json) ran on a 48 W charger with the battery draining: its decode rates and GPU watts are not a baseline for these runs."
+ ]
+}

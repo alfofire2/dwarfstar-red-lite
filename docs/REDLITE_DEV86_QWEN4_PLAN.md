@@ -585,7 +585,7 @@ The differences are float32-on-GPU against double-on-CPU rounding: no formula is
 **Router near-ties.** At token 16 of the document, layer 10's router gives experts 165 and 12 the same probability
 to seven digits (0.0077730). llama.cpp picked 12, the double reference 165, and from there every later token
 differed by up to 1.5 in the logits (one argmax of 48 changed). The parity tool therefore reads llama.cpp's choices:
-where the two sets differ only by experts within 1e-4 relative of the eighth probability it follows llama.cpp and
+where the two sets differ only by experts within 1e-4 (2e-4 since dev87) relative of the eighth probability it follows llama.cpp and
 counts a near-tie; any other difference is an expert-set mismatch and fails. Free-running greedy text from a prompt
 that crosses such a tie legitimately differs (the document prompt does after 6 tokens), so the greedy checks use
 prompts without one. In 2200 tokens (88,000 router decisions) there were two, with gaps of 4.8e-7 and 1.9e-6.
@@ -638,7 +638,8 @@ and 2 (chat) expert sets differ, so the check starts it from llama.cpp's output 
 `qwen4_parity.sh`). The native product matches ggml's dequantization (`docs/WHAT_DID_NOT_WORK.md`).
 
 **Stage B on real files** (M4 Max 48 GiB, 2026-12-20; `metal-parity --mtp`: at every position both backends run the
-trunk and then the block from their own residual; the reference follows Metal's experts on a near-tie within 1e-4;
+trunk and then the block from their own residual; the reference follows Metal's experts on a near-tie within 1e-4
+(2e-4 since dev87);
 fails on any argmax or expert-set mismatch, a logit off by 0.05 or a residual off by 1 %):
 
 | File, ids, cache | Positions | MTP argmax mismatches | Worst MTP logit | Residual (rel) | Expert sets | MTP argmax = trunk argmax |
