@@ -741,6 +741,10 @@ them.
   end. Decode is inside the spread again and the prompt figure cannot be told apart from half K/V's own effect on
   attention, so a state that grows with the used context was not built as a speed change
   (`docs/REDLITE_DEV87_TABLE.md`).
+- **An answer cut at the output limit looked like a finished task (dev87, trap).** pi ends a run when an answer
+  reaches its 32,768-token limit; `redlite delegate` saw a normal end and printed `DELEGATE DONE`. Found in an xhard
+  run (M4 Max, 2026-12-24): `interp` 0 of 79, the write call cut after 101,000 characters of reasoning. It is a stop
+  with exit code 123 now, and is started again (`docs/REDLITE_DEV86_SUBAGENT.md`).
 - **The prefill's matrix kernel for the block scores of a decode step (dev87): slower.** `q4_idx_score_mm` multiplies
   32 query rows by 32 blocks per SIMD group; a step has one token, four rows, so seven eighths of the products are
   thrown away. Plain decode after a 70,968-token prompt (M4 Max, ISTA IQ3_S, 200 tokens, alternated, 2026-12-24):

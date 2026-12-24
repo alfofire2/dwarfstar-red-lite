@@ -95,7 +95,7 @@ running. pi runs with a provider written to a temporary directory, without exten
 | `--thinking` | `high` | reasoning effort: `off`, `low`, `high`, `xhigh` (`default` passes none) |
 | `--timeout S` | 3600 | the whole task, retries included; with `--review`, each conversation (task, review, fix) has this limit of its own |
 | `--tool-timeout S` | 600 | a tool call still running after this long has its commands killed; 0 never (section 5) |
-| `--retries N` | 1 | starts the task again after a loop stop or a hung tool call (section 5) |
+| `--retries N` | 1 | starts the task again after a loop stop, a hung tool call or an answer cut at the output limit (section 5) |
 | `--session NAME` | none | keeps the conversation; the same name later continues it |
 | `--review N` | 0 | up to N rounds of self-review in a second conversation |
 | `--port P` | 8080, or `REDLITE_PORT` | the server's port |
@@ -111,7 +111,8 @@ running. pi runs with a provider written to a temporary directory, without exten
 | `--json` / `--quiet` | | the report as JSON / no progress lines on stderr |
 
 **Exit codes.** 0: the task ended normally (`DELEGATE DONE`). 124: the time limit was reached. 125: the loop guard
-stopped the run. 126: a tool call hung and did not return after its command was killed. Any other code is pi's own
+stopped the run. 126: a tool call hung and did not return after its command was killed. 123: the model's last answer
+reached the output limit before it finished (dev87; it was `DELEGATE DONE` before). Any other code is pi's own
 exit code, or 1 when no run could start (pi missing, no server); the report then begins `DELEGATE FAILED`. A stop
 leaves the files the model changed in place.
 
@@ -355,7 +356,17 @@ the model goes on; the report counts it. If the call has not ended 30 s after th
 Known limit: the kill takes every process below pi, not only the timed-out call's. Tested with fake pi scripts
 only.
 
-**Retries.** After a loop stop or a hung tool call, `redlite delegate` starts the task again, up to `--retries`
+**An answer cut at the output limit (dev87).** pi asks the server for at most 32,768 tokens per answer (a quarter of
+the context, at most that) and ends the run when an answer reaches it, with whatever tool call was being written left
+unfinished. `redlite delegate` used to report that as `DELEGATE DONE`. It happened once in a real run: in the xhard
+suite of 2026-12-24 on the M4 Max the model reasoned for 101,000 characters, started writing the interpreter's file
+and was cut inside the call, so no file existed and the task scored 0 of 79
+([the record](REDLITE_DEV87_INDEXER.md)). Now the run is `DELEGATE STOPPED: the model's answer was cut at the output
+limit before it finished` (exit 123), and it is started again like a loop stop, with a note that tells the model to
+think less before acting and to write a long file in several smaller steps. Tested with a fake pi only; the retry
+after a cut has not acted with a real pi.
+
+**Retries.** After a loop stop, a hung tool call or a cut answer, `redlite delegate` starts the task again, up to `--retries`
 times (CLI default 1; the function's default is 0, so evaluations keep their earlier behaviour), within the same
 `--timeout` and only when at least 60 s are left. The new prompt says that a previous attempt was stopped and that
 files may be partly changed. Tested with a fake pi (`tests/test_worker.py`). The one xhard run with `--retries 1`

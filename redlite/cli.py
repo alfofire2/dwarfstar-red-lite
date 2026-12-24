@@ -763,6 +763,7 @@ exit codes:
   124  DELEGATE STOPPED: time limit reached
   125  DELEGATE STOPPED: the loop guard stopped the reasoning
   126  DELEGATE STOPPED: a tool call hung after its command was killed
+  123  DELEGATE STOPPED: the model's answer was cut at the output limit before it finished
   1    DELEGATE FAILED: no run could start (pi missing, no server), or the server refused the request
   other  pi's own exit code (DELEGATE FAILED: pi exit N)
 A stop leaves the files the model changed in place. Guide: docs/REDLITE_DEV86_SUBAGENT.md"""
@@ -1090,8 +1091,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="kill a command the model started that is still running after this long, so the model can "
                         "go on (a server in the foreground, a prompt waiting on input); 0 never (default 600)")
     s.add_argument("--retries", type=int, default=1, metavar="N",
-                   help="start the task again up to N times when the run was stopped by the loop guard or a hung "
-                        "tool call, within the same --timeout (default 1; 0 reports the stop at once)")
+                   help="start the task again up to N times when the run was stopped by the loop guard, a hung "
+                        "tool call or an answer cut at the output limit, within the same --timeout (default 1; 0 "
+                        "reports the stop at once)")
     s.add_argument("--session", help="a name: the same name later continues this conversation (fixes after a review)")
     s.add_argument("--review", type=int, default=0, metavar="N",
                    help="after the task, a second conversation of the model reviews the result and its defects go back "

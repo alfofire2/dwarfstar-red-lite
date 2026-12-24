@@ -63,7 +63,8 @@ def looping(text: str, words: int = LOOP_WORDS, copies: int = LOOP_REPEATS) -> b
 def read_pi_events(text: str) -> dict:
     """What `pi --mode json` reports of a run: the answer, turns, tool calls and errors, thinking and its loops."""
     out = {"answer": "", "turns": 0, "tool_calls": 0, "tool_errors": 0, "thinking_chars": 0, "text_chars": 0,
-           "max_repeat": 0, "pi_output_tokens": 0, "pi_input_tokens": 0, "pi_cached_tokens": 0, "model_error": ""}
+           "max_repeat": 0, "pi_output_tokens": 0, "pi_input_tokens": 0, "pi_cached_tokens": 0, "model_error": "",
+           "cut": False}
     last_text = ""
     for line in text.splitlines():
         try:
@@ -81,6 +82,8 @@ def read_pi_events(text: str) -> dict:
         # pi exits 0 when the server refused or dropped the request: the last assistant message says so
         out["model_error"] = ((e["message"].get("errorMessage") or "the request failed")
                               if e["message"].get("stopReason") == "error" else "")
+        # the last message stopped at the output limit: pi ends the run there, with a tool call left half written
+        out["cut"] = e["message"].get("stopReason") == "length"
         usage = e["message"].get("usage", {})
         out["pi_output_tokens"] += usage.get("output", 0)
         out["pi_input_tokens"] += usage.get("input", 0)
@@ -342,7 +345,10 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
     return "".join(lines), rc, reason or err[-400:], tool_timeouts
 
 
-STOP_CODES = {"timeout": 124, "loop": 125, "tool call hung": 126}
+STOP_CODES = {"timeout": 124, "loop": 125, "tool call hung": 126, "answer cut": 123}
+RETRY_WHY = {"loop": "its reasoning was looping", "tool call hung": "a command never returned",
+             "answer cut": "its answer reached the output limit before it finished: think less before acting and write "
+                           "a long file in several smaller steps"}
 
 
 def _brief(args) -> str:
@@ -370,9 +376,9 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
              progress=None, exclude_tools: str | None = None, tool_timeout: float = 600, retries: int = 0,
              log_dir: str | Path | None = None, build: str | None = None, idle_unload: int | None = None,
              native: bool = False, state_dir: str | None = None, api_key_file: str | None = None) -> dict:
-    """One task for the local model. Returns the report dict (see `format_report`). A run stopped by the loop guard
-    or by a hung tool call is started again up to `retries` times within the same `timeout`: at temperature 1.0 a
-    loop is one sampled run's bad luck, and the files it changed stay. Every run's event stream is kept (`logs`).
+    """One task for the local model. Returns the report dict (see `format_report`). A run stopped by the loop guard,
+    by a hung tool call or by an answer cut at the output limit is started again up to `retries` times within the
+    same `timeout`: at temperature 1.0 a loop is one sampled run's bad luck, and the files it changed stay. Every run's event stream is kept (`logs`).
     `build`, `idle_unload`, `native` and `state_dir` apply only to a server this call starts (`server_command`);
     `api_key_file` also reaches pi, which reads the file itself: only its path passes through here."""
     if not shutil.which("pi"):
@@ -405,11 +411,12 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
         max_repeat = max(max_repeat, report["max_repeat"])
         for k in COUNTERS:
             total[k] += report[k]
-        if (rc not in (STOP_CODES["loop"], STOP_CODES["tool call hung"]) or len(retried) >= retries
-                or timeout - (time.monotonic() - t0) < 60):
+        if rc == 0 and report["cut"]:
+            rc, reason = STOP_CODES["answer cut"], "answer cut"
+        if reason not in RETRY_WHY or len(retried) >= retries or timeout - (time.monotonic() - t0) < 60:
             break
         retried.append(reason)
-        prompt = RETRY_NOTE.format(why="its reasoning was looping" if reason == "loop" else "a command never returned") + task
+        prompt = RETRY_NOTE.format(why=RETRY_WHY[reason]) + task
         if progress:
             progress(f"{time.monotonic() - t0:6.0f} s  stopped ({reason}): starting again ({len(retried)} of {retries})")
     if rc == 0 and report["model_error"]:
@@ -418,6 +425,7 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
         rc, reason = 1, "the model request failed: " + report["model_error"][:200] + (
             hint if report["model_error"].startswith("401") else "")
     report.pop("answer")
+    report.pop("cut")
     report.update(total)
     report.update({
         "max_repeat": max_repeat, "retried": retried, "logs": logs,
@@ -485,7 +493,9 @@ def format_report(r: dict) -> str:
     head = "DELEGATE DONE" if r["ok"] else {"timeout": "DELEGATE STOPPED: time limit reached",
                                             "loop": "DELEGATE STOPPED: the model's reasoning was looping",
                                             "tool call hung": "DELEGATE STOPPED: a tool call hung and did not return "
-                                                              "after its command was killed"}.get(
+                                                              "after its command was killed",
+                                            "answer cut": "DELEGATE STOPPED: the model's answer was cut at the output "
+                                                          "limit before it finished"}.get(
                                                 r.get("stopped", ""), f"DELEGATE FAILED: {r['error']}" if r.get("model_error")
                                                 else f"DELEGATE FAILED: pi exit {r.get('exit')} {r.get('error', '')}")
     lines = [head, "", "## The local model's report", r.get("final") or "(no text answer)", "",

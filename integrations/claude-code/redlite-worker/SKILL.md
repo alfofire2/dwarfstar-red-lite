@@ -26,11 +26,11 @@ TASK
   over seven runs on four builds, writing about a sixth fewer tokens. `xhigh` is rarely
   worth it: on ten hard tasks (one run per setting) it passed no more than `high` and took about twice the time; if
   you pick it, pass a longer `--timeout`.
-- The command prints `DELEGATE DONE`, or `DELEGATE STOPPED` (time limit, or the model's reasoning was looping: its
-  partial work stays in the directory), or `DELEGATE FAILED`. A command the worker starts that never returns (a
+- The command prints `DELEGATE DONE`, or `DELEGATE STOPPED` (time limit, the model's reasoning was looping, or its
+  answer was cut at the output limit: its partial work stays in the directory), or `DELEGATE FAILED`. A command the worker starts that never returns (a
   server in the foreground, a prompt waiting on input) is killed after `--tool-timeout` seconds (default 600) so the
   worker can go on, and if its tool call still hangs the run ends with `DELEGATE STOPPED` (tool call hung). After a
-  loop or a hung tool call the command starts the task again once by itself (`--retries`, within the same
+  loop, a hung tool call or a cut answer the command starts the task again once by itself (`--retries`, within the same
   `--timeout`); a `DELEGATE STOPPED` you see is what was left after that. Then the worker's own summary, the files
   changed, and the run's numbers.
 - If no server answers on the port, the command starts one (`redlite serve --qwen4`, detached; it keeps running
@@ -49,7 +49,7 @@ TASK
   has none), run it again with `--native` (and `--build ista-iq3s` when that is the build on disk). For a server
   started with `--api-key-file FILE`, pass the same `--api-key-file FILE`; never read or print the file.
 - `redlite delegate --help` lists every option and the exit codes: 0 done, 124 time limit, 125 loop, 126 hung tool
-  call, 1 nothing could start.
+  call, 123 answer cut at the output limit, 1 nothing could start.
 
 ## The brief
 

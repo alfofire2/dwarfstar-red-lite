@@ -201,6 +201,37 @@ else:
             self.assertEqual((alone["ok"], alone["exit"], alone["stopped"], alone["retried"]), (False, 125, "loop", []))
             self.assertEqual(len(list(logs.glob("*.jsonl"))), 3)
 
+    def test_an_answer_cut_at_the_output_limit_is_a_stop_and_is_started_again(self):
+        fake = '''#!/usr/bin/env python3
+import json, os, sys
+with open("argv.txt", "a") as f:
+    f.write(" ".join(sys.argv[1:]).replace("\\n", " ") + "\\n")
+first = not os.path.exists("second")
+open("second", "w").close()
+text = "Now I write the file.<tool_call>\\n<function=write>" if first else "written in two steps"
+if not first:
+    open("result.txt", "w").write("done")
+print(json.dumps({"type": "message_end", "message": {"role": "assistant", "stopReason": "length" if first else "stop",
+                  "content": [{"type": "text", "text": text}], "usage": {"input": 7, "output": 32768 if first else 5}}}), flush=True)
+'''
+        with tempfile.TemporaryDirectory() as d:
+            bin_dir, work = Path(d) / "bin", Path(d) / "work"
+            bin_dir.mkdir(), work.mkdir()
+            (bin_dir / "pi").write_text(fake)
+            (bin_dir / "pi").chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}), \
+                    mock.patch.object(worker, "server_ok", return_value=True):
+                kw = dict(port=1, start_server=False, timeout=120, log_dir=Path(d) / "logs")
+                r = worker.delegate("write result.txt", work, retries=1, **kw)
+                (work / "second").unlink()
+                alone = worker.delegate("write result.txt", work, **kw)
+            argv = (work / "argv.txt").read_text().splitlines()
+            self.assertEqual((r["ok"], r["exit"], r["retried"], r["final"]), (True, 0, ["answer cut"], "written in two steps"))
+            self.assertIn("reached the output limit", argv[1])
+            self.assertNotIn("cut", r)
+            self.assertEqual((alone["ok"], alone["exit"], alone["stopped"]), (False, 123, "answer cut"))
+            self.assertTrue(worker.format_report(alone).startswith("DELEGATE STOPPED: the model's answer was cut"))
+
     def test_no_server_and_no_start_is_a_clear_failure(self):
         with tempfile.TemporaryDirectory() as d:
             r = worker.delegate("task", Path(d), port=1, start_server=False)

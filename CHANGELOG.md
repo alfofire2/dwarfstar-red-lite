@@ -6,6 +6,14 @@ Checked with model-free tests (`make test`, the server core's selftest, the fake
 of the reference ids, and on the Apple M4 Max 48 GiB with ISTA IQ3_S: `qwen4_server_check.py --mtp` YES, and one
 Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
 
+- **Fix: `redlite delegate` reported an answer cut at the output limit as `DELEGATE DONE`** (dev87,
+  `docs/REDLITE_DEV86_SUBAGENT.md` section 5). pi asks for at most 32,768 tokens per answer and ends the run when an
+  answer reaches it, with the tool call being written left unfinished. In an xhard run on the M4 Max (2026-12-24)
+  the model was cut inside the call that writes its file after 101,000 characters of reasoning: no file, 0 of 79, and
+  a report that said done. Now it is `DELEGATE STOPPED: the model's answer was cut at the output limit before it
+  finished`, exit code 123, and the task is started again like a loop stop (`--retries`, default 1) with a note to
+  think less before acting and to write a long file in steps. Tested with a fake pi (216 Python tests); the retry
+  after a cut has not acted with a real pi.
 - **Opt-in half-precision K/V for the native Qwen4 state: 262144 with MTP fits 48 GiB** (dev87,
   `docs/REDLITE_DEV87_KV16.md`). `--kv f16` on `redlite-qwen4-server`, `redlite-qwen4 generate` / `metal-parity` and
   `redlite serve --qwen4 NAME --native` (`RL_QWEN4_KV_F16=1`): the K and V rows of the ten attention layers and of the
