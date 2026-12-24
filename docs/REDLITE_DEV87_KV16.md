@@ -40,6 +40,10 @@ mismatches.
 | long 2545 (batch 512 and 2048) | OK | **18, FAILED** | 61 / 39 | 6.5e-08 | 2.5e-03 |
 | long 2545 (batch 1000) | OK | **18, FAILED** | 61 / 39 | 3.0e-07 | 1.5e-02 |
 
+The table was measured with the router tolerance of that day, 1e-04. With the 2e-04 of 2026-12-24
+([REDLITE_DEV87_PARITY.md](REDLITE_DEV87_PARITY.md)) the 2545-id run in chunks of 2048 still fails: 7 expert sets differ
+(gaps 2.45e-04 to 6.0e-03), 72 router and 39 block near-ties, KL worst 6.5e-08.
+
 At f32 the worst KL is 3.1e-10, with 0 set mismatches. At f16 the strict expert-set check against the float32 reference
 **fails** at long prompts. MTP verify at depth 1 and 2 (also over the 2545 ids, past the indexer's top-k) is bit-identical
 to single Metal steps, and the greedy chat text (short prompt) is the CPU's, also with `--mtp` and depth 2.

@@ -57,6 +57,8 @@ def stream_chat(port: int, body: dict) -> tuple[str, dict, float]:
         buf += chunk
         while b"\n\n" in buf:
             block, buf = buf.split(b"\n\n", 1)
+            if not block.startswith(b"data: "):   # an SSE comment: the server's ping while it reads a long prompt
+                continue
             payload = block.decode("utf-8")[len("data: "):]
             if payload == "[DONE]":
                 continue
@@ -282,7 +284,7 @@ def main() -> int:
         body = {"messages": [{"role": "user", "content": PROMPT}], "temperature": 0, "max_tokens": args.max_tokens}
 
         status, data = post(port, {**body, "stream": True})
-        blocks = [b for b in data.decode("utf-8").split("\n\n") if b.strip()]
+        blocks = [b for b in data.decode("utf-8").split("\n\n") if b.startswith("data: ")]   # not the ping comments
         done = blocks and blocks[-1] == "data: [DONE]"
         events = [json.loads(b[len("data: "):]) for b in blocks if b != "data: [DONE]"]
         streamed = "".join(e["choices"][0]["delta"].get("content", "") for e in events)

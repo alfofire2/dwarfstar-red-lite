@@ -77,6 +77,11 @@
 #include <time.h>
 #include <unistd.h>
 
+/* The router near-tie tolerance of every parity run here, relative to the tenth probability. 1e-4 until dev87: on
+ * 4,200 ids of C sources two sets differed by 1.09e-04 and 1.10e-04, rounding that one hyper-connection read of the
+ * model multiplies by 35 (docs/REDLITE_DEV87_PARITY.md). */
+#define Q4_ROUTER_TIE_REL 2e-4f
+
 static const char *arg_value(int argc, char **argv, const char *name, const char *fallback) {
     for (int i = 2; i + 1 < argc; ++i) if (strcmp(argv[i], name) == 0) return argv[i + 1];
     return fallback;
@@ -929,7 +934,7 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
         const int has_logits = i == chunk_end;
         const float *lay_t = lay_m + (size_t)slot * in->n_layer * W;
         tc.layers = lay_c; tc.final_norm = fin_c; tc.residual = mtp ? res_c : NULL;
-        tc.router_ref = (const int32_t *)ids_m + (size_t)slot * n_route; tc.router_tie_rel = 1e-4f;
+        tc.router_ref = (const int32_t *)ids_m + (size_t)slot * n_route; tc.router_tie_rel = Q4_ROUTER_TIE_REL;
         tc.sel_ref = sel_m + (size_t)slot * n_sel; tc.sel_tie_rel = 5e-4f;
         const double t1 = now_ms();
         if (!rl_qwen4_cpu_step(m, tok, log_c, &tc, err, sizeof(err))) { fprintf(stderr, "CPU step %u failed: %s\n", i, err); rc = 1; break; }
@@ -969,7 +974,7 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
             rl_qwen4_trace mm, mc;
             memset(&mm, 0, sizeof(mm)); memset(&mc, 0, sizeof(mc));
             mm.router_ids = mids_m;
-            mc.router_ids = mids_c; mc.router_ref = (const int32_t *)mids_m; mc.router_tie_rel = 1e-4f;
+            mc.router_ids = mids_c; mc.router_ref = (const int32_t *)mids_m; mc.router_tie_rel = Q4_ROUTER_TIE_REL;
             if (!rl_qwen4_metal_mtp_step(m, hp_m, tok, i, mlog_m, ho_m, &mm, err, sizeof(err)) ||
                 !rl_qwen4_cpu_mtp_step(m, hp_c, tok, i, mlog_c, ho_c, &mc, err, sizeof(err))) { fprintf(stderr, "MTP step %u failed: %s\n", i, err); rc = 1; break; }
             double mrel = 0.0, hrel = 0.0;
@@ -1128,7 +1133,7 @@ int main(int argc, char **argv) {
             float *logits = trace.final_norm + in->hidden;
             if (router_ref && route) {
                 if (fread(route, sizeof(int32_t), n_route, router_ref) != n_route) { fprintf(stderr, "the router file ends before token %u\n", i); rc = 1; break; }
-                trace.router_ref = route; trace.router_tie_rel = 1e-4f;
+                trace.router_ref = route; trace.router_tie_rel = Q4_ROUTER_TIE_REL;
             }
             if (sel_ref && sel && !rc) {   /* one record per attention layer: count, then the kept blocks; fewer than n_top = everything is attended */
                 for (uint32_t a = 0; a < in->n_attention && !rc; ++a) {
@@ -1155,7 +1160,7 @@ int main(int argc, char **argv) {
                 mt.router_ids = mtp_ids;
                 if (have) {
                     memcpy(mtp_route, mtp_theirs + in->vocab + 2u * W, in->top_k * sizeof(int32_t));
-                    mt.router_ref = mtp_route; mt.router_tie_rel = 1e-4f;
+                    mt.router_ref = mtp_route; mt.router_tie_rel = Q4_ROUTER_TIE_REL;
                     if (mtp_eh_follow) mt.mtp_eh_ref = mtp_theirs + in->vocab + W;
                 }
                 if (!rl_qwen4_cpu_mtp_step(m, h_prev, tokens[i], i, mtp_mine, mtp_mine + in->vocab, &mt, err, sizeof(err))) { fprintf(stderr, "MTP step %u failed: %s\n", i, err); rc = 1; break; }

@@ -747,9 +747,15 @@ them.
   one-thread-per-row kernel. Three attempts at a more exact state kernel (a softplus without the `1 + e^x`
   cancellation, the precise `exp`, safe math) moved the value between 2e-06 and 8e-04 in no order. Two runs of the
   reference alone, differing in the order of the DeltaNet sums, part by 3e-05 after that layer: its second
-  hyper-connection read multiplies rounding by 35 at that token. The model, not a kernel; nothing changed
-  (`docs/REDLITE_DEV87_PARITY.md`). Also: `for v in "A=1 B=0"; do env $v cmd` passes one variable in zsh, which made
+  hyper-connection read multiplies rounding by 35 at that token. The model, not a kernel; no kernel changed, and
+  the tools' router tolerance went to 2e-04 afterwards (10,000 ids pass with a largest gap of 1.48e-04;
+  `docs/REDLITE_DEV87_PARITY.md`). Also: `for v in "A=1 B=0"; do env $v cmd` passes one variable in zsh, which made
   three of those runs test less than their label said until it was noticed.
+- **A check client that parsed every SSE block as `data:` (dev87, trap).** The native servers send `: ping` comments
+  after 10 s of silence. The state check reads a 7,168-token prompt in 9.7 s when the Mac is cool, so it passed for
+  days; after three hours of release checks (M4 Max, 2026-12-24) the read took longer, a ping arrived and
+  `stream_chat` of `scripts/dev/server_check.py` died in `json.loads`. The reader skips comment blocks now; the
+  rerun passed.
 - **An answer cut at the output limit looked like a finished task (dev87, trap).** pi ends a run when an answer
   reaches its 32,768-token limit; `redlite delegate` saw a normal end and printed `DELEGATE DONE`. Found in an xhard
   run (M4 Max, 2026-12-24): `interp` 0 of 79, the write call cut after 101,000 characters of reasoning. It is a stop

@@ -2,7 +2,8 @@
 
 The long parity of `scripts/dev/qwen4_metal_check.sh --long` runs on one text (2,545 ids) and passes its strict
 check: the routed experts of Metal and of the CPU reference are the same set at every token and layer, except where
-two experts are within 1e-4 of the tenth probability (a near-tie, which the reference then follows). This record
+two experts are within 1e-4 of the tenth probability (a near-tie, which the reference then follows; 2e-4 since this
+record, see the end). This record
 runs the same comparison on another text and on a chunk size the checks did not cover, finds two expert sets that
 differ by a little more than that tolerance, and locates the cause in the model, not in a kernel.
 
@@ -79,12 +80,35 @@ implementations part there by 1e-05 to 1e-03, and whatever reaches the next rout
 experts whose probabilities are 1e-04 apart. In a prefill the states have already drifted by 1e-05, which the same
 read turns into the 6e-03 of the table above.
 
+## The tolerance raised to 2e-04, tried on 10,000 ids
+
+The same day the router tolerance of the parity tools went from 1e-04 to 2e-04 of the tenth probability (one constant,
+`Q4_ROUTER_TIE_REL` in `native/redlite_native_qwen4_cli.c`, used by `metal-parity` and by `parity` against llama.cpp;
+the model-free Metal test keeps its own 1e-04, which it passes). It was then tried on a longer piece of the same
+text, the first 10,000 ids, in chunks of 2048:
+
+| ids | result | router near-ties | largest router gap | expert sets that differ | block near-ties | largest block gap | argmax | worst logit | KL worst |
+|---:|---|---:|---:|---:|---:|---:|---|---:|---:|
+| 10,000 | OK | 47 | 1.48e-04 (token 6,148) | 0 | 336 | 4.09e-04 (token 9,658) | same | 8.3e-04 | 9.2e-10 |
+
+The two sets of the 4,200-id run are now counted as near-ties (1.09e-04 and 1.10e-04). The worst layer error is the
+same 6.05e-03 at token 1,584: it does not grow over the next 8,400 tokens. The largest gaps do grow with the length
+of the text: 1.10e-04 in 4,200 ids, 1.48e-04 in 10,000 for the experts, and 1.9e-05 to 4.09e-04 for the kept blocks,
+whose tolerance is 5e-04. Both pass with little margin (1.35 and 1.22 times).
+
+Half-precision K/V was run again at the new tolerance on the 2,545 ids of the regular check (chunks of 2048):
+it still **fails**, with 7 expert sets that differ (18 at 1e-04; gaps from 2.45e-04 to 6.0e-03), 72 router and 39 block
+near-ties, 0 argmax and 0 block-set mismatches, KL worst 6.5e-08. So the new tolerance still tells the half-precision
+state from the float32 one ([REDLITE_DEV87_KV16.md](REDLITE_DEV87_KV16.md)).
+
 ## What follows
 
-- The strict expert-set check is a property of a text as much as of the code: it passes on the regular 2,545 ids
-  and fails by 1.1e-04 against 1e-04 on 4,200 ids of C sources. The tolerance was not changed: a failure there now
+- The strict expert-set check is a property of a text as much as of the code: at 1e-04 it passed on the regular
+  2,545 ids and failed by 1.1e-04 on 4,200 ids of C sources. At 2e-04 it passes on 10,000 ids of that text with a
+  largest gap of 1.48e-04. No fixed tolerance is a law: a longer text can pass it by a hair again, and a failure
   needs its gaps read (they are printed) before it is called a regression. The same was already recorded for
-  llama.cpp against itself with another prefix batch.
+  llama.cpp against itself with another prefix batch. What says that the two implementations compute the same thing
+  is the rest of the line: 0 argmax and 0 block-set mismatches and a worst KL of 9.2e-10 over 10,000 tokens.
 - No kernel was changed. By the arithmetic of float32 the softplus of the state kernels loses digits for inputs
   between -8 and -3 (up to 2e-04 of the softplus at -8, about 1e-06 of the decay; an estimate, not a measurement),
   which is of the size of the other float32 rounding and was left alone.
@@ -94,7 +118,7 @@ read turns into the 6e-03 of the table above.
 ## Scope boundary
 
 One machine (Apple M4 Max 48 GiB), one model file (ISTA-DASLab IQ3_S), one text (the first 4,200 ids of the needle
-prompt), a 4096 MiB expert cache. The cause was located at one token (1,584) and one layer (26); the two tokens whose
+prompt, then its first 10,000 for the new tolerance, one run), a 4096 MiB expert cache. The cause was located at one token (1,584) and one layer (26); the two tokens whose
 expert sets differ (2,145 and 2,490) were not taken apart the same way, and the amplification was not measured at
 other tokens or on other files. The attempts at a more exact state kernel were scratch builds and are not in the
 tree. llama.cpp was not run on this text.

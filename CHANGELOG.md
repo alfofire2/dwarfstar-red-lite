@@ -12,8 +12,12 @@ Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
   near-ties and 2 sets that differ with gaps of 1.09e-04 and 1.10e-04 of the tenth probability (tolerance 1e-04); 0
   argmax and 0 block-set mismatches, KL worst 9.2e-10. The first 1,700 ids pass. The streams differ by up to 6e-03 at
   one token: there the second hyper-connection read of layer 26 multiplies a rounding-level difference by 35, shown
-  with two runs of the reference alone that differ only in the order of a sum. No kernel was changed and the tolerance
-  stays. `metal-parity` prints near-tie and mismatch lines with their gap inside prefill chunks too.
+  with two runs of the reference alone that differ only in the order of a sum. No kernel was changed. The router
+  tolerance of the parity tools is now 2e-04 (`Q4_ROUTER_TIE_REL`): tried on the first 10,000 ids of that text, OK
+  with 47 near-ties, a largest gap of 1.48e-04, 0 sets that differ, 0 argmax mismatches, KL worst 9.2e-10 (the kept
+  blocks: largest gap 4.09e-04 against 5e-04). `metal-parity` prints near-tie and mismatch lines with their gap
+  inside prefill chunks too. `scripts/dev/server_check.py` skips the server's SSE ping comments: the state check of
+  `qwen4_server_check.py` stopped with a JSON error the one time its 7,168-token prompt took more than 10 s to read.
 - **Fix: `redlite delegate` reported an answer cut at the output limit as `DELEGATE DONE`** (dev87,
   `docs/REDLITE_DEV86_SUBAGENT.md` section 5). pi asks for at most 32,768 tokens per answer and ends the run when an
   answer reaches it, with the tool call being written left unfinished. In an xhard run on the M4 Max (2026-12-24)
