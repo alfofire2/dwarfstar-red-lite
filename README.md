@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Qwen3-Next-80B on a 24 GiB Mac.</b><br>
-  A native Metal runtime written for this one model.<br>
+  A native Metal runtime written for the Qwen models it runs.<br>
   By <a href="https://alfonsodaniello.it/">Alfonso D’Aniello</a>.
 </p>
 
@@ -42,8 +42,8 @@ MacBook Pro.
   decoding, which never changes the answer. The llama.cpp launcher reaches 36–38 on the same Mac.
 - **Better 2-bit files:** Red Lite's own quantizations have the size of Bartowski's IQ2_XXS (19.3 GB). F2 has a
   6 % lower perplexity; CF2, for Qwen3-Coder-Next, passed 12 of 12 harder agent tasks on a 24 GiB Mac against 7.
-- **Checked against llama.cpp** on every change: logits, greedy tokens and long contexts, with llama.cpp used as an
-  oracle only, never linked.
+- **Checked against llama.cpp** before a native change is merged, on a Mac that has the model: logits, greedy tokens
+  and long contexts, with llama.cpp used as an oracle only, never linked.
 - **A local OpenAI-compatible server:** tool calling for coding agents such as pi, two requests at once, steering,
   and prompt states saved to disk. For Qwen3-Coder-Next it drafts tokens from the conversation and verifies them
   exactly (prompt lookup): agent sessions decode 15–25 % faster with the same output (7–10 % on a 24 GiB Mac with the
@@ -95,6 +95,7 @@ go to `~/.redlite/models` (`REDLITE_MODELS` changes it). `INSTALL.md` in the tar
 **From source:**
 
 ```bash
+git clone https://github.com/alfofire2/dwarfstar-red-lite && cd dwarfstar-red-lite
 make native                     # builds .deps/redmetal/ and runs the model-free self-tests
 python3 -m pip install -U huggingface_hub && ./bin/redlite download 24gb --dir models   # the Red Lite F2 mix (dev58)
 
@@ -106,7 +107,7 @@ M=models/Qwen3-Next-80B-A3B-Instruct-RedLite-F2.gguf   # or Bartowski's: redlite
 .deps/redmetal/redlite-engine info $M          # layout, and the cache that holds every expert of this file
 ```
 
-**Faster answers with MTP (48 GiB Macs).** `./bin/redlite download mtp --dir models` fetches the 2.26 GiB
+**Faster answers with MTP (every expert resident).** `./bin/redlite download mtp --dir models` fetches the 2.26 GiB
 multi-token-prediction head. When it sits in `models/` and every expert is resident, `redlite chat` and
 `redlite serve --native` decode speculatively: one extra token is drafted and checked per step, and the
 answer is **exactly** the one plain decoding gives, with any sampler. Typical gain: +8 % (creative prose) to
@@ -173,10 +174,12 @@ pi --provider redlite --model qwen3-next-80b-a3b-redlite
 ```
 
 **Qwen4-35B-A3B, a local coding sub-agent (from release 0.10.0, dev86).** Qwen's December 2026 model (35B, 3B
-active, thinking, a native 1M context) is a stronger coding agent than Qwen3-Coder-Next. Red Lite serves it behind
-the same OpenAI API and hands it coding tasks for a planner such as Claude Code: the planner plans and reviews, the
-local model writes. Everything about Qwen4 was measured on an M4 Max 48 GiB. Nothing was measured on 24 GiB, and
-nothing can be until another 24 GiB Mac is available (the M4 Pro test machine is gone since 2026-12-20).
+active, thinking, a native 1M context) passed the same 12 of 12 tasks of the hard agent suite as Red Lite CG2 in less
+than half the time (286 and 291 s a run on llama.cpp in December 2026, against 710 and 984 s for CG2 on Red Lite in
+October 2026, both on the M4 Max); no measurement shows it stronger on harder work. Red Lite serves it behind the same
+OpenAI API and hands it coding tasks for a planner such as Claude Code: the planner plans and reviews, the local model
+writes. Everything about Qwen4 was measured on an M4 Max 48 GiB. Nothing was measured on 24 GiB, and nothing can be
+until another 24 GiB Mac is available (the M4 Pro test machine is gone since 2026-12-20).
 
 - **Two engines, one API.** `redlite serve --qwen4` runs a pinned llama.cpp: the default, faster with two MTP
   drafts, with a 262,144-token context. `redlite serve --qwen4 NAME --native` runs Red Lite's own Metal runtime
@@ -353,8 +356,9 @@ Yes, this one. Qwen3-Next-80B-A3B is a sparse mixture of experts: a token uses a
 
 **How is it different from DwarfStar?**
 [DwarfStar](https://dwarfstar.sh/) ([antirez/ds4](https://github.com/antirez/ds4)) by Salvatore Sanfilippo runs
-DeepSeek V4 and GLM on large Macs. Red Lite applies the same idea to another model, Qwen3-Next, and a smaller Mac:
-- one model family;
+DeepSeek V4 and GLM on large Macs. Red Lite applies the same idea to other models, Qwen3-Next and Qwen4, and to
+smaller Macs:
+- a few Qwen models;
 - hardware-specific code;
 - dense weights treated apart from the routed experts.
 
@@ -362,17 +366,20 @@ It shares no code with DwarfStar. If you want those models on a big Mac, use Dwa
 a 24 GB Mac, try this. More in *The name, and DwarfStar*.
 
 **How does it compare with llama.cpp, Ollama, LM Studio or MLX?**
-- **llama.cpp,** the only one measured here, on the same files:
+- **llama.cpp,** at pinned commits, on the same files:
   - on an M4 Max 48 GiB, Red Lite decodes 19 % faster (86.2 vs 72.5 tok/s);
   - on an M4 Pro 24 GiB, 45–46 tok/s against 36–38.
-- **Ollama, LM Studio and MLX** were not measured.
+- **MLX** was measured on Qwen3-Coder-Next. The latest run (M4 Max 48 GiB, 8 October 2026): CF2 decoded 99.3 tok/s
+  against 87–90 for mlx-lm 0.32.0 with its 3-bit file, while MLX read the prompt faster (about 1,435 against
+  1,070 tok/s) and used about twice the memory.
+- **Ollama and LM Studio** were not measured.
 - **What Red Lite adds:** its own expert streaming for Macs where the model does not fit, MTP speculative
-  decoding, and tool calling for agents, all for this one model.
+  decoding, and tool calling for agents, all written for the Qwen models it runs.
 
 **Which Mac do I need?**
 - **Tested:** Apple Silicon with 24 GiB or more, on an M4 Pro 24 GiB and an M4 Max 48 GiB.
 - **Built for but never run:** M1, M2 and M3 (the release binaries are built for M1 and later).
-- **Never tried:** 16 GiB.
+- **Not measured by the project:** 16 GiB (one user report is under [Limits](#limits)).
 - **Disk:** 19.3 GB for the 24 GiB file, 31.7 GB for the 48 GiB one.
 
 **Does it work with coding agents and the OpenAI API?**
@@ -384,12 +391,12 @@ at 2 bits passed 70 % against 83 % for the full-precision model
 **Is the output the same as the original model?**
 - **What the files are:** 2-bit quantizations (19.3 GB instead of 160 GB), so answers differ from the
   full-precision model. Red Lite's F2 file has a 6 % lower perplexity than the usual IQ2_XXS of the same size.
-- **What matches:** the runtime gives the same tokens as llama.cpp on the same file, which is checked on every
-  change.
+- **What matches:** the runtime gives the same tokens as llama.cpp on the same file, which is checked before a
+  native change is merged, on a Mac that has the model.
 
 ## What runs
 
-- **Model:** Qwen3-Next-80B-A3B-Instruct.
+- **Model:** Qwen3-Next-80B-A3B-Instruct (Qwen4-35B-A3B has its own paragraph under [Install](#install)).
   - **24 GiB Macs:** Red Lite's F2 file (19.3 GB, `redlite download 24gb`), or the reference file it was validated
     against, Bartowski's `Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2_XXS.gguf` (17.97 GiB).
   - **48 GiB Macs:** Bartowski's `…-IQ3_XXS.gguf` (29.55 GiB, perplexity 14.29), with every expert resident, or
@@ -411,7 +418,7 @@ weights is dense. The other ~17 GiB are routed experts, of which a token touches
 
 | | **Native runtime (0.3 and later)** | **Launcher (0.2)** |
 |---|---|---|
-| What runs the model | Red Lite's own C11 / Objective-C / Metal implementation of the Qwen3-Next graph | a pinned llama.cpp (Metal), or a pinned CPU mmap runtime for oversized models |
+| What runs the model | Red Lite's own C11 / Objective-C / Metal implementation of the Qwen3-Next graph and, from 0.10.0, of the Qwen4 graph | a pinned llama.cpp (Metal), or a pinned CPU mmap runtime for oversized models |
 | Memory model | dense weights mapped in place; routed experts in a bounded LRU cache (`--cache-mib`, 4 GiB on 24 GiB machines) or all resident (`--cache-mib full`) | whole model resident, or CPU mmap with bounded expert residency |
 | Entry points | `redlite chat`, `redlite serve --native`, `redlite-generate`, `redlite-server` | `redlite plan / run / serve / bench` |
 | Correctness reference | pinned llama.cpp, used as a test oracle only and never linked | llama.cpp itself |
@@ -512,13 +519,14 @@ Records of the earlier rows: `benchmarks/m4max-48gb-native-dev19.json` (dev19–
 **M4 Pro 24 GiB, dev47 build** (commit 91481ea, 2026-10-02, AC power, IQ2_XXS, 4 GiB cache;
 `scripts/dev/small_mac_session.sh`): decode 33.00 tok/s, prefill 280.8 tok/s (1100 tokens) and 349.8 tok/s
 (8192 tokens); native outputs bit-identical to the M4 Max's. Record: `benchmarks/m4pro-24gb-2026-10-02.json`,
-`docs/REDLITE_DEV47_LONG_CONTEXT.md`. Nothing has been measured on a 16 GiB Mac.
+`docs/REDLITE_DEV47_LONG_CONTEXT.md`. The project has measured nothing on a 16 GiB Mac (one user report is under
+[Limits](#limits)).
 
 ## Correctness
 
 - **Greedy output** is token-identical to the pinned llama.cpp on the regression prompts,
-  for both GGUFs (`scripts/regress_m4.sh MODEL`: 49 checks on IQ2_XXS; on IQ3_XXS 36 checks,
-  plus 13 dense stage tools that only know the IQ2_XXS layout and are skipped).
+  for both GGUFs (`scripts/regress_m4.sh MODEL`: 60 checks, all passed on IQ2_XXS for release
+  0.11.0; on a file with another layout the 13 dense stage tools that only know the IQ2_XXS layout are skipped).
 - **Logits** match llama.cpp: short context KL ≤ 1e-5 (IQ3_XXS: 1.4e-12); after an
   1100-token prompt max-logit difference ≤ 2.0 and KL ≤ 2e-2; at 4096 and 8192 positions
   every argmax agrees over 100 steps.
@@ -538,11 +546,13 @@ Records of the earlier rows: `benchmarks/m4max-48gb-native-dev19.json` (dev19–
 
 ## Limits
 
-- **Two files.** The native runtime is validated on Bartowski's IQ2_XXS and IQ3_XXS GGUFs of
-  Qwen3-Next-80B-A3B-Instruct. Routed experts may be IQ2_XS, IQ1_M, IQ3_XXS or IQ3_S; dense
-  tensors F32, Q8_0, Q2_K, Q4_K, Q5_K, Q6_K, IQ2_XXS, IQ2_S, IQ3_XXS, IQ3_S or IQ4_XS. Other
-  files of the same model use more types and are not supported natively (the launcher
-  handles them).
+- **Which files (Qwen3-Next).** The native runtime has been checked against llama.cpp on Bartowski's IQ2_XXS and
+  IQ3_XXS of Qwen3-Next-80B-A3B-Instruct and of Qwen3-Coder-Next, and on Red Lite's own E3, F2, CF2, G2 and CG2
+  files; for G2 and CG2 a few checks differ in near-ties (`docs/REDLITE_DEV64_48GB.md`,
+  `docs/REDLITE_DEV85_CODING_M4MAX.md`). Routed experts may be IQ2_XS, IQ1_M, IQ3_XXS or IQ3_S; dense tensors
+  F32, Q8_0, Q2_K, Q4_K, Q5_K, Q6_K, IQ2_XXS, IQ2_S, IQ3_XXS, IQ3_S or IQ4_XS. Other files of the same model use
+  more types and are not supported natively (the launcher handles them). The Qwen4 builds are listed under
+  [Install](#install).
 - **One or two sequences.** By default the server runs one request at a time (others wait in a FIFO queue) and
   keeps the state of the last conversation only: a request that extends it exactly reuses it, any other request
   resets the engine. With every expert resident, `--parallel 2` serves two at once (dev56).
@@ -575,8 +585,8 @@ Open an [issue](https://github.com/alfofire2/dwarfstar-red-lite/issues) and incl
 - the command you ran and its full output;
 - the model file (`redlite models` lists the known ones).
 
-Red Lite has only run on Apple M4 chips so far. A report from an M1, M2 or M3 Mac is useful even when everything
-works: say which chip it was and paste the `--stats` line of one answer.
+The project has only tested Apple M4 chips (a user's report from an M5 is issue #80). A report from an M1, M2 or M3
+Mac is useful even when everything works: say which chip it was and paste the `--stats` line of one answer.
 
 ## Tools
 
@@ -643,7 +653,7 @@ The planner still labels these fits `CRITICAL` because the estimated headroom re
 #### 1. Install the Red Lite CLI
 
 ```bash
-cd dwarfstar-red-lite
+git clone https://github.com/alfofire2/dwarfstar-red-lite && cd dwarfstar-red-lite
 ./scripts/install.sh
 redlite doctor
 ```
@@ -671,10 +681,10 @@ Dependencies are placed in `.deps/` and are not committed to this project.
 
 ```bash
 python3 -m pip install -U huggingface_hub
-redlite download 24gb --dir models
+redlite download bartowski-24gb --dir models
 ```
 
-The `24gb` alias selects the IQ2_XXS build.
+The `bartowski-24gb` alias selects Bartowski's IQ2_XXS build, the file the launcher was field-validated with.
 
 For a higher-quality oversized model:
 
@@ -740,7 +750,7 @@ redlite doctor
 redlite pressure
 redlite models
 redlite bootstrap
-redlite download [24gb|balanced|quality]
+redlite download [NAME]      # a key or alias of redlite models (default 24gb)
 redlite plan MODEL.gguf
 redlite chat [MODEL.gguf]
 redlite run MODEL.gguf
@@ -784,7 +794,7 @@ would make DS4 compatible would be misleading.
 
 Red Lite instead adapts the **DwarfStar design approach**:
 
-- one model family, not a generic UI wrapper;
+- a few Qwen models, not a generic UI wrapper;
 - hardware-specific defaults;
 - asymmetric treatment of hot/dense tensors vs routed experts;
 - SSD-backed execution when RAM is insufficient;

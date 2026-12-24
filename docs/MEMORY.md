@@ -37,8 +37,9 @@ intentional.
 
 ## 24 GiB default
 
-For a resident model >=17 GiB, Red Lite now starts at 2048 context. Move to 4096 or
-8192 only after running `redlite sweep` and inspecting swap / Memory Pressure.
+For a resident model of 17 GiB or more on a 24 GiB Mac, the launcher starts at 4096 context on the field-validated
+M4 Pro profile and at 2048 on any other. Use a longer context only after running `redlite sweep` and inspecting swap
+and Memory Pressure.
 
 ## macOS rules
 
@@ -52,6 +53,6 @@ For a resident model >=17 GiB, Red Lite now starts at 2048 context. Move to 4096
 ## Quality warning
 
 IQ2_XXS reaches the resident target by very aggressive quantization. It is the speed /
-fit profile, not the quality recommendation. The existing Q4_K_M path uses bounded
-SSD-backed expert residency on CPU/Accelerate until native Metal expert streaming is
-implemented and validated.
+fit profile, not the quality recommendation. The Q4_K_M path is the launcher's: bounded
+SSD-backed expert residency on CPU/Accelerate. The native Metal runtime streams experts from the SSD only for the
+expert types listed under Limits in the README, which do not include that file's.

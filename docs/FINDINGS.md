@@ -177,7 +177,8 @@ every boot (recipe in `docs/REDLITE_DEV51_24GB_DECODE.md`), and `redlite doctor`
 Pro: the limit is applied, and Metal then reports 21.23 GiB.
 
 Since the dev18 build of September (27.8 tok/s decode; prompts ingested one token at a time at 16 tok/s), the
-24 GiB numbers rose to 46–53 tok/s decode and about 360 tok/s ingestion.
+24 GiB numbers rose to 53.3 tok/s decode on the same IQ2_XXS file (59.1 with Qwen3-Coder-Next CF2, which read a
+1,405-token prompt at 447 tok/s), every expert resident (release 0.9.3, M4 Pro, 8 October 2026).
 
 **The better file from the SSD** (dev61).
 - **What runs:** a 24 GiB Mac at the default GPU limit can stream the 29.6 GiB IQ3_XXS file (perplexity 14.29)
@@ -246,8 +247,8 @@ the M4 Max, and at 62K and 127K on the 24 GiB M4 Pro with experts streamed from 
 - **Model-free tests.** Every native stage has a CPU reference in double precision, and Metal is compared with
   it.
 - **Real-model checks against llama.cpp.** The pinned llama.cpp is used only as an oracle, never linked into a
-  runtime binary. Each change is checked against it on the real model: tokenizer, logits, 24 greedy tokens and a
-  1200-token long context. `scripts/regress_m4.sh` runs 51 such checks.
+  runtime binary. Each native change is checked against it on the real model: tokenizer, logits, 24 greedy tokens
+  and a 1200-token long context. `scripts/regress_m4.sh` runs 60 such checks.
 - **Router mismatches are hard failures.** If the selected experts differ between the CPU and Metal, the change
   is reverted. Small floating-point drift is compared across the whole stack, not stage by stage.
 - **Against the model maker's own API (dev48).** 235 prompts, compared word for word with Alibaba Cloud's Qwen3-Next.
@@ -257,9 +258,9 @@ the M4 Max, and at 62K and 127K on the 24 GiB M4 Pro with experts streamed from 
 
   <p align="center"><img src="img/api_agreement.svg" alt="Agreement with the Qwen API"></p>
 
-- **The 24 GiB Mac.** llama.cpp itself runs out of GPU memory there with the whole model resident. Instead, the
-  M4 Pro's own outputs were compared with the M4 Max's (which match llama.cpp), and they are bit-identical:
-  logits, the long-context dump, greedy tokens and tokenizer.
+- **The 24 GiB Mac.** The llama.cpp oracle (`redlite-ref-llama`) runs out of GPU memory there with the whole model
+  resident. Instead, the M4 Pro's own outputs were compared with the M4 Max's (which match llama.cpp), and they are
+  bit-identical: logits, the long-context dump, greedy tokens and tokenizer.
 
 ## 8. A better file at the same size
 

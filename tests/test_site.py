@@ -23,6 +23,8 @@ class SiteBuildTests(unittest.TestCase):
             subprocess.run([sys.executable, str(ROOT / "scripts" / "dev" / "build_site.py"), str(out)],
                            check=True, capture_output=True)
             broken = []
+            ids_of = {p.resolve(): set(re.findall(r'\bid="([^"]+)"', p.read_text(encoding="utf-8")))
+                      for p in out.rglob("*.html")}
             for page in out.rglob("*.html"):
                 text = page.read_text(encoding="utf-8")
                 ids = set(re.findall(r'\bid="([^"]+)"', text))
@@ -38,6 +40,8 @@ class SiteBuildTests(unittest.TestCase):
                     if target.is_dir():
                         target = target / "index.html"
                     if not target.exists():
+                        broken.append(f"{page.relative_to(out)}: {url}")
+                    elif frag and target.suffix == ".html" and unquote(frag) not in ids_of.get(target, set()):
                         broken.append(f"{page.relative_to(out)}: {url}")
             self.assertEqual(broken, [])
             index = json.loads((out / "search.json").read_text(encoding="utf-8"))
