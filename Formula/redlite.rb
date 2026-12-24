@@ -1,9 +1,9 @@
 class Redlite < Formula
   desc "Native Metal runtime for Qwen3-Next-80B-A3B and Qwen4-35B-A3B on Apple Silicon Macs"
   homepage "https://github.com/alfofire2/dwarfstar-red-lite"
-  url "https://github.com/alfofire2/dwarfstar-red-lite/releases/download/v0.10.1/redlite-0.10.1-macos-arm64.tar.gz"
-  version "0.10.1"
-  sha256 "b0a9a747a4131dd54f7e50023d37e3504f5631baed1a08732d976d453edae47e"
+  url "https://github.com/alfofire2/dwarfstar-red-lite/releases/download/v0.11.0/redlite-0.11.0-macos-arm64.tar.gz"
+  version "0.11.0"
+  sha256 "95414bc7d11a575e9e93aad3d8598d061e0433648a4da824be589fbf75f7c696"
   license "MIT"
 
   depends_on arch: :arm64
@@ -31,11 +31,10 @@ class Redlite < Formula
       Qwen4-35B-A3B on Red Lite's own runtime (measured on a 48 GiB Mac only):
         redlite download qwen4-ista-iq3s && redlite download qwen4-table
         redlite serve --qwen4 ista-iq3s --native
-      Without --native (and for a server `redlite delegate` starts), --qwen4 runs llama.cpp at its own pin, not
-      installed: build llama-server at the commit of the repository's scripts/bootstrap_qwen4.sh and set
-      REDLITE_QWEN4_LLAMA_SERVER to it, or start the --native server above first and run
-      `redlite delegate --context 65536 ...` (it uses the server on its port). `redlite doctor` lists the Qwen4
-      pieces it finds.
+      Without --native, --qwen4 runs llama.cpp at its own pin, not installed: build llama-server at the commit
+      of the repository's scripts/bootstrap_qwen4.sh and set REDLITE_QWEN4_LLAMA_SERVER to it. A server
+      `redlite delegate` starts is the native one with `redlite delegate --native --build ista-iq3s ...`
+      (or REDLITE_DELEGATE_NATIVE=1). `redlite doctor` lists the Qwen4 pieces it finds.
     EOS
   end
 
