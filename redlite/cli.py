@@ -758,6 +758,39 @@ def cmd_setup_claude_code(args) -> int:
     return 0
 
 
+def cmd_service(args) -> int:
+    """dev88: redlite serve --qwen4 as a login service (redlite/service.py)."""
+    from . import service
+    if args.action == "uninstall":
+        return service.uninstall(args.dry_run)
+    if args.action == "restart":
+        return service.restart(args.dry_run)
+    if args.action == "status":
+        return service.status()
+    if args.action == "logs":
+        return service.logs(args.lines, args.follow)
+    rest = args.serve_args[1:] if args.serve_args[:1] == ["--"] else args.serve_args   # argparse keeps it or not
+    serve = build_parser().parse_args(["serve", *rest])
+    if not serve.qwen4:
+        _die("redlite service runs redlite serve --qwen4: put its options after --, for example redlite service install "
+             "-- --qwen4 ista-iq3s --native --api-key-file FILE")
+    if serve.dry_run:
+        _die("--dry-run goes before --: redlite service install --dry-run -- --qwen4 NAME ...")
+    for value in serve.extra:
+        if not value.startswith(("-", "/")) and os.path.exists(value):
+            _die(f"--engine-args {value}: launchd starts in /, give the full path")
+    cmd = _qwen4_cmd(serve)
+    # both asked of the built command: the engine takes the last --host, also one inside --engine-args
+    host = service.address(cmd)[0]
+    if "--api-key-file" not in cmd:
+        if not args.no_api_key:
+            _die("redlite service install needs --api-key-file FILE after -- (or --no-api-key for a server only this "
+                 "Mac reaches)")
+        if not _loopback(host):
+            _die("--no-api-key is accepted only with a loopback --host")
+    return service.install(cmd, args.keep_awake, args.dry_run)
+
+
 DELEGATE_EPILOG = """\
 When nothing answers /health on the port, it starts
   redlite serve --qwen4 [BUILD] --port P --context N [--idle-unload S]
@@ -1080,6 +1113,24 @@ def build_parser() -> argparse.ArgumentParser:
                         "redlite-qwen4-server (--qwen4 --native: only its own options, redlite-qwen4-server --help); "
                         "not accepted with --native for Qwen3")
     s.set_defaults(func=cmd_serve)
+
+    s = sub.add_parser("service", help="Run redlite serve --qwen4 as a login service (launchd, macOS)")
+    s.set_defaults(func=cmd_service)
+    actions = s.add_subparsers(dest="action", required=True)
+    a = actions.add_parser("install", help="write the LaunchAgent and start it: the server starts at every login",
+                           usage="redlite service install [--keep-awake] [--no-api-key] [--dry-run] -- SERVE ARGS")
+    a.add_argument("--keep-awake", action="store_true", help="no idle sleep while the server runs, on power (caffeinate -s)")
+    a.add_argument("--no-api-key", action="store_true", help="install without --api-key-file (loopback --host only)")
+    a.add_argument("--dry-run", action="store_true", help="print the plist and the launchctl commands, change nothing")
+    a.add_argument("serve_args", nargs=argparse.REMAINDER, metavar="-- SERVE ARGS",
+                   help="what one would type after redlite serve, --qwen4 included")
+    for name, text in (("uninstall", "stop the server and remove the LaunchAgent"), ("restart", "start it again")):
+        actions.add_parser(name, help=text).add_argument("--dry-run", action="store_true",
+                                                         help="print the commands, change nothing")
+    actions.add_parser("status", help="installed, loaded, and what /health answers")
+    a = actions.add_parser("logs", help="the server's log")
+    a.add_argument("-n", dest="lines", type=int, default=50, help="lines from the end (default 50)")
+    a.add_argument("-f", dest="follow", action="store_true", help="follow the log")
 
     s = sub.add_parser("setup-claude-code", help="Install the Claude Code skill that delegates code writing to redlite delegate")
     s.add_argument("--project", help="install into this project's .claude/ instead of ~/.claude/")
