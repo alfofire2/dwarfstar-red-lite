@@ -10,6 +10,9 @@ Machines: an **Apple M4 Max with 48 GiB** (the development machine) and an **App
 target class, used until 2026-12-20, when it stopped being available: its numbers stay as dated measurements, and
 nothing newer is measured on 24 GiB). No result is carried over from one to the other.
 
+† Measured on an M4 Pro 24 GiB before 2026-12-20. That machine is no longer available, so these are dated
+observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.
+
 ## 1. The idea: an 80B model that touches 3 % of itself per token
 
 Qwen3-Next-80B-A3B has 48 layers. Each layer ends in a mixture of 512 experts, of which a token uses 10.

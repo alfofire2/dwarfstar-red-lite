@@ -37,6 +37,9 @@ intentional.
 
 ## 24 GiB default
 
+† Measured on an M4 Pro 24 GiB before 2026-12-20. That machine is no longer available, so these are dated
+observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.
+
 For a resident model of 17 GiB or more on a 24 GiB Mac, the launcher starts at 4096 context on the field-validated
 M4 Pro profile and at 2048 on any other. Use a longer context only after running `redlite sweep` and inspecting swap
 and Memory Pressure.

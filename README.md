@@ -38,10 +38,13 @@ MacBook Pro.
   antirez's [DwarfStar](https://dwarfstar.sh/). It keeps the dense weights resident and treats the experts as a
   cache, streamed from the SSD. With a raised GPU limit it keeps all of them on the GPU.
 
-- **An 80B model on a 24 GiB MacBook Pro:** about 45 tok/s decode on an M4 Pro, 49–58 with MTP speculative
-  decoding, which never changes the answer. The llama.cpp launcher reaches 36–38 on the same Mac.
+- **An 80B model on a 24 GiB MacBook Pro** (file F2, M4 Pro, 4 October 2026†): about 34 tok/s decode with the
+  default settings; about 45, and 49–58 with MTP speculative decoding (which never changes the answer), after raising
+  macOS's GPU memory limit with `sudo` (`redlite gpu-limit`). On Bartowski's IQ2_XXS, the file the llama.cpp launcher
+  was measured with (llama.cpp 7798007a2: 36–38 tok/s, 2 September 2026), Red Lite 0.5.0 gave 32.5 at the default
+  limit and 46.0 with it raised (3 October 2026).
 - **Better 2-bit files:** Red Lite's own quantizations have the size of Bartowski's IQ2_XXS (19.3 GB). F2 has a
-  6 % lower perplexity; CF2, for Qwen3-Coder-Next, passed 12 of 12 harder agent tasks on a 24 GiB Mac against 7.
+  6 % lower perplexity; CF2, for Qwen3-Coder-Next, passed 12 of 12 harder agent tasks on a 24 GiB Mac against 7.†
 - **Checked against llama.cpp** before a native change is merged, on a Mac that has the model: logits, greedy tokens
   and long contexts, with llama.cpp used as an oracle only, never linked.
 - **A local OpenAI-compatible server:** tool calling for coding agents such as pi, two requests at once, steering,
@@ -52,10 +55,13 @@ MacBook Pro.
   --qwen4`, and `redlite delegate` with a Claude Code skill, so that a planner plans and reviews while the local model
   writes. See *Qwen4-35B-A3B* under [Install](#install).
 - **The model's full 262K context:** a 256K-token prompt of real code is read and searched correctly on a 48 GiB
-  Mac (24 minutes, 30 GiB); 128K works on a 24 GiB Mac too.
+  Mac (24 minutes, 30 GiB); 128K works on a 24 GiB Mac too (M4 Pro, CF2: 127,390 tokens read in 22 minutes).†
+
+† Measured on an M4 Pro 24 GiB before 2026-12-20. That machine is no longer available, so these are dated
+observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.
 
 <p align="center">
-  <img src="docs/img/decode_m4pro.svg" alt="Decode speed on the M4 Pro 24 GiB: 27.8 tok/s in September, 32.5 with the 4 GiB cache, 46.0 with every expert resident, 52.7 with MTP; llama.cpp launcher 36.4">
+  <img src="docs/img/decode_m4pro.svg" alt="Decode speed on the M4 Pro 24 GiB†: 27.8 tok/s in September, 32.5 with the 4 GiB cache, 46.0 with every expert resident, 52.7 with MTP; llama.cpp launcher 36.4">
 </p>
 
 ## Install
@@ -118,7 +124,7 @@ what every expert needs. `./bin/redlite gpu-limit` (dev79) raises it to the valu
 `sudo`; `--boot` keeps it at every restart (a LaunchDaemon) and `--off` restores the macOS default. The limit is a
 ceiling, not a reservation. `redlite chat` and `redlite serve --native` then keep every expert resident and use MTP
 when its head is in `models/`; with the bounded cache they suggest the command:
-- on an M4 Pro 24 GiB with Red Lite 0.9.3: CF2 35.7 → 59.1 tok/s, Bartowski's IQ2_XXS 37.6 → 53.3 tok/s; MTP adds
+- on an M4 Pro 24 GiB† with Red Lite 0.9.3: CF2 35.7 → 59.1 tok/s, Bartowski's IQ2_XXS 37.6 → 53.3 tok/s; MTP adds
   about 15 % on the Instruct files (dev55);
 - footprint about 18–20 GiB, so close other heavy apps;
 - **long contexts** (dev55): the prefill chunk and MTP are sized to the limit, so a 32K context runs (without MTP).
@@ -136,7 +142,7 @@ Details: `docs/REDLITE_DEV51_24GB_DECODE.md`, `docs/REDLITE_DEV55_LONG_CONTEXT_2
 **Use with a coding agent** (dev59, dev60). The server speaks OpenAI tool calling, so agents such as
 [pi](https://github.com/earendil-works/pi) work against it with a configuration file only.
 - **Measured:** five scripted coding tasks, three runs each:
-  - Qwen3-Coder-Next IQ2_XXS passed 15 of 15 on the M4 Max and 14 of 15 on the M4 Pro 24 GiB;
+  - Qwen3-Coder-Next IQ2_XXS passed 15 of 15 on the M4 Max and 14 of 15 on the M4 Pro 24 GiB†;
   - Red Lite F2 passed 15 of 15 on the M4 Pro 24 GiB, at 6–29 s per task.
 - **State reuse:** each turn reuses the engine state, so the agent's long system prompt is read once per task.
 - **Harder tasks on this repository** (dev62): Qwen3-Coder-Next passed 70 % and F2 50 %, against 83 % for the
@@ -244,7 +250,7 @@ model's own summary, the files it changed and the run's numbers.
   no server); `redlite delegate --help` lists every option.
 
 **Measured on the M4 Max 48 GiB:**
-- **llama.cpp, Unsloth's UD-Q4_K_XL with the MTP head:** 106 tok/s decode, 880 to 915 tok/s prompt ingestion, a
+- **llama.cpp at 3a4d304, Unsloth's UD-Q4_K_XL with the MTP head:** 106 tok/s decode, 880 to 915 tok/s prompt ingestion, a
   262,144-token context (three passphrases found in a 251K-token prompt, decode still 88 tok/s there). The hard agent
   suite: 12 of 12 in about 290 s per run, where CG2 takes 710 to 984 s.
 - **Red Lite's own runtime, ISTA-DASLab's IQ3_S, every expert resident:** it matches its CPU reference on two Qwen4
@@ -305,7 +311,7 @@ python3 scripts/dev/steer_extract.py $M --pos POS.txt --neg NEG.txt --layer 24 -
 - `redlite download 24gb` fetches F2 (`e3` the previous file), and `redlite chat` prefers it.
 - Details: `docs/REDLITE_DEV54_QUANT_MIX.md`, `docs/REDLITE_DEV58_DENSE_PRECISION.md`.
 - **Higher quality on 24 GiB** (dev61): the 48 GiB file (`redlite download 48gb`, IQ3_XXS, perplexity 14.29)
-  streams from the SSD with the 4 GiB cache at 29 tok/s on an M4 Pro (F2: 34). Pass its path:
+  streams from the SSD with the 4 GiB cache at 29 tok/s on an M4 Pro† (F2: 34). Pass its path:
   `redlite chat …/Qwen_Qwen3-Next-80B-A3B-Instruct-IQ3_XXS.gguf`.
 
 **Long prompts that come back.** `--state-dir DIR` (generate and server) saves the engine state of a prompt's
@@ -350,7 +356,7 @@ an 1185-token conversation); any other request resets. `stop` sequences are supp
 **Can I run an 80B model on a 24 GB Mac?**
 Yes, this one. Qwen3-Next-80B-A3B is a sparse mixture of experts: a token uses about 3B of its 80B parameters.
 - **Default:** Red Lite keeps about 1.4 GiB of dense weights and a 4 GiB expert cache in memory and reads the rest
-  from the SSD. That gives 34 tok/s on an M4 Pro 24 GiB with F2, with nothing to configure.
+  from the SSD. That gives 34 tok/s on an M4 Pro 24 GiB with F2 (4 October 2026)†, with nothing to configure.
 - **Raised GPU limit:** with `sudo` (see *24 GiB Macs* above) every expert stays on the GPU: 45 tok/s, 49–58 with
   MTP.
 
@@ -366,9 +372,11 @@ It shares no code with DwarfStar. If you want those models on a big Mac, use Dwa
 a 24 GB Mac, try this. More in *The name, and DwarfStar*.
 
 **How does it compare with llama.cpp, Ollama, LM Studio or MLX?**
-- **llama.cpp,** at pinned commits, on the same files:
-  - on an M4 Max 48 GiB, Red Lite decodes 19 % faster (86.2 vs 72.5 tok/s);
-  - on an M4 Pro 24 GiB, 45–46 tok/s against 36–38.
+- **llama.cpp,** at pinned commits, on the same files (Bartowski's IQ2_XXS, llama.cpp 7798007a2 of 2 September 2026):
+  - on an M4 Max 48 GiB, Red Lite 0.5.0 decoded 86.2 tok/s (3 October 2026) against 72.5 (30 September): 19 % faster;
+  - on an M4 Pro 24 GiB, 46.0 with every expert resident and 32.5 at the default limit, against 36–38.†
+  - llama.cpp has since gained its own MoE expert cache (`--moe-cache-mib`, off by default). None of the llama.cpp
+    numbers here uses it.
 - **MLX** was measured on Qwen3-Coder-Next. The latest run (M4 Max 48 GiB, 8 October 2026): CF2 decoded 99.3 tok/s
   against 87–90 for mlx-lm 0.32.0 with its 3-bit file, while MLX read the prompt faster (about 1,435 against
   1,070 tok/s) and used about twice the memory.
@@ -432,17 +440,18 @@ weights is dense. The other ~17 GiB are routed experts, of which a token touches
 </p>
 
 In short:
-- **48 GiB, every expert resident:** decode is 31 % faster than the pinned llama.cpp measured the same day (90.9 vs
-  69.3 tok/s, 0.9.2; 86.2 vs 72.5 in 0.5.0), 97 tok/s with MTP (median of six prompts, +20 % over plain decoding). Prompt ingestion went from 4×
+- **48 GiB, every expert resident** (M4 Max; Bartowski's IQ2_XXS unless named): decode is 31 % faster than llama.cpp
+  7798007a2 measured the same day (90.9 vs 69.3 tok/s, release 0.9.2, 8 October 2026; in 0.5.0: 86.2 against 72.5),
+  97 tok/s with MTP (0.5.0, median of six prompts, +20 % over plain decoding). Prompt ingestion went from 4×
   slower than llama.cpp (0.3.0) to on par. Qwen3-Coder-Next CF2: 99 tok/s decode and about 1,070 tok/s prompt
   ingestion (0.9.3), against 87–90 and 1,435 for MLX's 3-bit file (32.5 GB), measured the same day (dev76).
-- **24 GiB, Qwen3-Coder-Next CF2 (M4 Pro, 0.9.3):** 35.7 tok/s with the 4 GiB cache, which uses about 5 GiB.
+- **24 GiB, Qwen3-Coder-Next CF2 (M4 Pro, 0.9.3):** 35.7 tok/s with the 4 GiB cache, which uses about 5 GiB.†
   - **Every expert resident:** 59.1 tok/s after `redlite gpu-limit` (0.9.5) raises macOS's GPU limit. Prompts are
     ingested at 377 / 447 tok/s.
   - **Coding-agent sessions at 64K** (dev80, with `--kv f16`): 35–51 tok/s decode, against 17–25 with the 4 GiB cache.
-- **24 GiB, Bartowski's IQ2_XXS (Instruct, 0.9.3):** 37.6 tok/s with the 4 GiB cache, 53.3 with every expert
+- **24 GiB, Bartowski's IQ2_XXS (Instruct, M4 Pro, 0.9.3):** 37.6 tok/s with the 4 GiB cache, 53.3 with every expert
   resident. MTP added about 15 % on top of that (dev55: 46 → 52.7, identical output). The llama.cpp launcher gives
-  36–38.
+  36–38.†
 - **Long prompts** (M4 Max, Red Lite CF2): ingestion / decode 513 / 48 tok/s at 62K tokens, 318 / 33 at 127K,
   174 / 22 at 256K (dev66). On the 24 GiB M4 Pro with the 4 GiB cache: 168 / 15 at 62K, 96 / 10.5 at 127K (0.8.0).
 - **Qwen4-35B-A3B as a sub-agent** (dev86, M4 Max, llama.cpp behind `redlite serve --qwen4`, not Red Lite's Metal
@@ -509,14 +518,14 @@ tok/s decode and 307.3 / 212.6 tok/s prefill on the IQ2_XXS file under the same 
 |---|---|---|---:|---:|---:|---:|
 | M4 Max 48 GiB | native 0.3.0 | 22 GiB (all resident) | 69.8–72.7 tok/s | 63.8–65.5 tok/s | 56.3–57.4 tok/s | 1100 tokens: 314.3 tok/s (4 GiB cache) |
 | M4 Max 48 GiB | native 0.3.0 | 4 GiB | 46.5–50.1 tok/s | 42.3–43.6 tok/s | 38.8–39.2 tok/s | 4096 tokens: ~266 tok/s, 8192 tokens: ~203 tok/s |
-| M4 Pro 24 GiB | native dev18 (`280f788`) | 4 GiB | 27.8 tok/s | not measured | not measured | 16.3 tok/s (token by token; there was no batched prefill yet) |
+| M4 Pro 24 GiB† | native dev18 (`280f788`) | 4 GiB | 27.8 tok/s | not measured | not measured | 16.3 tok/s (token by token; there was no batched prefill yet) |
 | M4 Pro 24 GiB | launcher 0.2 (llama.cpp Metal, resident) | n/a | 36.4–38.0 tok/s | — | — | 236.7–258.8 tok/s (256-token prompts) |
 
 Records of the earlier rows: `benchmarks/m4max-48gb-native-dev19.json` (dev19–dev26),
 `benchmarks/m4pro-24gb-native-dev18.json`, `benchmarks/m4pro-24gb-sweep-2026-09-02.json`
 (the launcher's 4K/8K rows there are context sizes, not decode positions).
 
-**M4 Pro 24 GiB, dev47 build** (commit 91481ea, 2026-10-02, AC power, IQ2_XXS, 4 GiB cache;
+**M4 Pro 24 GiB†, dev47 build** (commit 91481ea, 2026-10-02, AC power, IQ2_XXS, 4 GiB cache;
 `scripts/dev/small_mac_session.sh`): decode 33.00 tok/s, prefill 280.8 tok/s (1100 tokens) and 349.8 tok/s
 (8192 tokens); native outputs bit-identical to the M4 Max's. Record: `benchmarks/m4pro-24gb-2026-10-02.json`,
 `docs/REDLITE_DEV47_LONG_CONTEXT.md`. The project has measured nothing on a 16 GiB Mac (one user report is under
@@ -556,7 +565,7 @@ Records of the earlier rows: `benchmarks/m4max-48gb-native-dev19.json` (dev19–
 - **One or two sequences.** By default the server runs one request at a time (others wait in a FIFO queue) and
   keeps the state of the last conversation only: a request that extends it exactly reuses it, any other request
   resets the engine. With every expert resident, `--parallel 2` serves two at once (dev56).
-- **Tested only on Apple M4 chips** (M4 Max 48 GiB, and M4 Pro 24 GiB until 2026-12-20, when that test machine
+- **Tested only on Apple M4 chips** (M4 Max 48 GiB, and M4 Pro 24 GiB† until 2026-12-20, when that test machine
   stopped being available; no new 24 GiB numbers since). The release binaries are built for M1 and
   later, and the Metal kernels compile on any Apple GPU, but M1, M2 and M3 have never run them.
 - **macOS 27.0.1 GPU driver.** On macOS 27.0.1 (26A434) the Mac kernel-panicked in Apple's GPU driver
@@ -638,7 +647,7 @@ For the 17.97 GiB Bartowski IQ2_XXS model on Apple M4 Pro 24 GiB:
 - **4K:** default
 - **8K:** experimental
 
-A controlled sweep completed all three depths with zero observed swap growth:
+A controlled sweep completed all three depths with zero observed swap growth†:
 
 | Context | Prompt tok/s | Generation tok/s | Swap delta |
 |---:|---:|---:|---:|
@@ -814,7 +823,7 @@ This section covers the launcher. For the native runtime, see *Measured performa
 
 Red Lite has completed real field validation on an **Apple M4 Pro with 24 GiB unified memory** using the 17.97 GiB Bartowski IQ2_XXS build of Qwen3-Next-80B-A3B-Instruct.
 
-Interactive Metal inference succeeded at 2K with observed generation throughput of roughly **30.7–40.7 tok/s**. A later controlled sweep completed **2K, 4K and 8K with zero observed swap growth**, measuring approximately **38.0, 36.4 and 36.9 generation tok/s** respectively.
+Interactive Metal inference succeeded at 2K with observed generation throughput of roughly **30.7–40.7 tok/s**†. A later controlled sweep completed **2K, 4K and 8K with zero observed swap growth**, measuring approximately **38.0, 36.4 and 36.9 generation tok/s** respectively.
 
 The Python control plane and memory-policy tests are also validated. The oversized Q4 path is based on a separately validated 48.41 GB Qwen3-Next run on a 16 GB M1. Field numbers are observations, not guarantees: macOS memory pressure depends on other processes, context size, build revision and GGUF layout.
 

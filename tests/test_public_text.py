@@ -25,7 +25,18 @@ STALE = (
     "only run on Apple M4 chips so far", "All share one engine state", "blob/main/CLAUDE.md",
     "30 GB of memory", "51 such checks", "rose to 46–53", "llama.cpp itself runs out of GPU memory",
     "now starts at 2048 context", "until native Metal expert streaming is", "Each change is checked",
+    "reaches 36–38 on the same Mac", "45 to 46 against", "45–46 vs", "45–46 tok/s", "~360<",
 )
+NOTE = "† Measured on an M4 Pro 24 GiB before 2026-12-20."
+MEM24 = re.compile(r"M4 Pro|M4 PRO")    # every 24 GiB speed in these pages was measured on it
+SPEED = re.compile(r"tok/s|T/S|tokens per second")
+DATED = re.compile(r"†|no longer available")
+HEADLINES = (("README.md", "An 80B model on a 24 GiB MacBook Pro"), ("README.md", "llama.cpp,** at pinned"),
+             ("README.md", "48 GiB, every expert resident"), ("site/index.html", "Red Lite 0.5.0 decoded"),
+             ("site/index.html", "Against llama.cpp 7798007a2"), ("site/index.html", "Prefill at 1,100"),
+             ("site/index.html", "about 105 tok"))
+# 24 GiB speeds whose block does not name the machine: found by these words, in whichever public page holds them
+DATED_PLACES = ("controlled sweep completed all three depths", "Interactive Metal inference succeeded")
 _spec = importlib.util.spec_from_file_location("build_site", ROOT / "scripts" / "dev" / "build_site.py")
 build_site = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(build_site)      # markdown-it is imported inside its main() only
@@ -41,6 +52,14 @@ def flat(name):
 
 def public_pages():
     return [p for p in PUBLIC if (ROOT / p).is_file()]
+
+
+def blocks(name):
+    text = read(name)
+    if name.endswith(".md"):
+        return re.split(r"\n\s*\n", text)
+    parts = [m.group(0) for m in re.finditer(r"<(tr|p|li|details)\b[^>]*>.*?</\1>", text, re.S)]
+    return parts + [l for l in text.split("\n") if '"text":' in l or re.match(r'\s+"\d\d": \{', l)]
 
 
 def documented_commands():
@@ -60,6 +79,33 @@ def documented_commands():
 class PublicTextTests(unittest.TestCase):
     def test_stale_claims_are_gone(self):
         self.assertEqual([f"{p}: {s}" for p in public_pages() for s in STALE if s in flat(p)], [])
+
+    def test_24gib_speeds_are_dated(self):
+        for page in public_pages():
+            # the site's benchmark table has its unit in the header only: a row with numbers counts too
+            hits = [b for b in blocks(page) if MEM24.search(b) and (SPEED.search(b) or 'class="num"' in b)]
+            if not hits:
+                continue
+            if page in ("README.md", "site/index.html"):
+                self.assertEqual([b[:80] for b in hits if not DATED.search(b)], [], page)
+                self.assertIn(NOTE, flat(page), page)
+            else:
+                self.assertIn(NOTE, read(page), page)
+                self.assertLess(read(page).index(NOTE), read(page).index(hits[0]) + len(hits[0]), page)
+        for marker in DATED_PLACES:
+            found = [(page, b) for page in public_pages() for b in blocks(page) if marker in b]
+            self.assertTrue(found, marker)
+            for page, block in found:
+                self.assertIn("†", block, marker)
+                self.assertIn(NOTE, flat(page), marker)
+
+    def test_llama_cpp_headlines_name_the_commit_and_date(self):
+        for page, marker in HEADLINES:
+            found = [b for b in blocks(page) if marker in b]
+            self.assertTrue(found, f"{page}: {marker}")
+            for block in found:
+                self.assertRegex(block, r"7798007a2|3a4d304", marker)
+                self.assertRegex(block, r"2026|0\.\d+\.\d+", marker)
 
     def test_structured_data_parses(self):
         blocks = re.findall(r'<script type="application/ld\+json">(.*?)</script>', read("site/index.html"), re.S)

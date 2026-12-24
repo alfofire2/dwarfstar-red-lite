@@ -39,11 +39,11 @@
   "@type": "FAQPage",
   "mainEntity": [
     {"@type": "Question", "name": "Can I run an 80B model on a 24 GB Mac?",
-     "acceptedAnswer": {"@type": "Answer", "text": "Yes, Qwen3-Next-80B-A3B. It is a sparse mixture of experts: a token uses about 3B of its 80B parameters. By default Red Lite keeps about 1.4 GiB of dense weights and a 4 GiB expert cache in memory and reads the rest from the SSD: 34 tokens per second on an M4 Pro 24 GiB with nothing to configure. With a raised GPU limit every expert stays on the GPU: 45 tokens per second, 49 to 58 with MTP speculative decoding."}},
+     "acceptedAnswer": {"@type": "Answer", "text": "Yes, Qwen3-Next-80B-A3B. It is a sparse mixture of experts: a token uses about 3B of its 80B parameters. By default Red Lite keeps about 1.4 GiB of dense weights and a 4 GiB expert cache in memory and reads the rest from the SSD: 34 tokens per second on an M4 Pro 24 GiB with nothing to configure (file F2, 4 October 2026; that Mac is no longer available). With a GPU limit raised with sudo every expert stays on the GPU: 45 tokens per second, 49 to 58 with MTP speculative decoding."}},
     {"@type": "Question", "name": "How is DwarfStar Red Lite different from DwarfStar?",
      "acceptedAnswer": {"@type": "Answer", "text": "DwarfStar (antirez/ds4) by Salvatore Sanfilippo is the original project. Red Lite applies its idea to Qwen3-Next and Qwen4 and to smaller Macs: a few Qwen models, hardware-specific code, dense weights treated apart from the routed experts. It shares no code with DwarfStar and is not affiliated with it."}},
     {"@type": "Question", "name": "How does it compare with llama.cpp?",
-     "acceptedAnswer": {"@type": "Answer", "text": "On the same files, Red Lite decodes 19% faster than the pinned llama.cpp on an M4 Max 48 GiB (86.2 vs 72.5 tokens per second), and 45 to 46 against 36 to 38 tokens per second on an M4 Pro 24 GiB. MLX was measured on Qwen3-Coder-Next; in the latest run (M4 Max 48 GiB, 8 October 2026) Red Lite CF2 decoded 99.3 tok/s and mlx-lm 0.32.0 with its 3-bit file 87 to 90, while MLX read the prompt faster. Ollama and LM Studio were not measured."}},
+     "acceptedAnswer": {"@type": "Answer", "text": "On Bartowski's IQ2_XXS, Red Lite 0.5.0 decoded 86.2 tokens per second on an M4 Max 48 GiB against 72.5 for llama.cpp at commit 7798007a2 (3 October and 30 September 2026). On an M4 Pro 24 GiB, a Mac no longer available, it gave 46.0 with every expert resident and 32.5 at the default GPU limit, against 36 to 38 for the same llama.cpp. llama.cpp's own expert cache, added since, is not used in these numbers. MLX was measured on Qwen3-Coder-Next; in the latest run (M4 Max 48 GiB, 8 October 2026) Red Lite CF2 decoded 99.3 tok/s and mlx-lm 0.32.0 with its 3-bit file 87 to 90, while MLX read the prompt faster. Ollama and LM Studio were not measured."}},
     {"@type": "Question", "name": "Does it work with coding agents?",
      "acceptedAnswer": {"@type": "Answer", "text": "Yes. The server speaks the OpenAI chat API with tool calling, and redlite setup-pi configures the pi coding agent. From release 0.11.0 Red Lite's own servers (--native) also answer the Anthropic Messages API, without images or token counting. On harder tasks on a real repository, Red Lite CF2 (Qwen3-Coder-Next at 2 bits) passed 12 of 12 on a 24 GB M4 Pro, against 7 for the usual 2-bit file."}},
     {"@type": "Question", "name": "How long a context can it use?",
@@ -51,7 +51,7 @@
     {"@type": "Question", "name": "Which Mac do I need?",
      "acceptedAnswer": {"@type": "Answer", "text": "An Apple Silicon Mac with 24 GB of memory or more. It was tested on an M4 Pro 24 GiB and an M4 Max 48 GiB. The binaries are built for M1 and later, but M1, M2 and M3 have not been tested yet."}},
     {"@type": "Question", "name": "Does it run Qwen4?",
-     "acceptedAnswer": {"@type": "Answer", "text": "Yes, from release 0.10.0. redlite serve --qwen4 serves Qwen4-35B-A3B through a pinned llama.cpp (about 105 tokens per second on code on an M4 Max 48 GB, with its default file, Unsloth's UD-Q4_K_XL), and redlite delegate hands it coding tasks as a sub-agent. Red Lite's own Qwen4 server (--native) is the one Homebrew and the release tarball carry, since Qwen4's llama.cpp is not packaged. From release 0.11.0 it has a 131K context by default on a Mac with 40 GiB or more, optional session state on disk and an Anthropic endpoint. With both engines on ISTA-DASLab's IQ3_S it decodes code about 2 % behind llama.cpp with no MTP draft or one, and slower with two (98 against 111 tokens per second). Nothing for Qwen4 has been measured on a 24 GB Mac."}}
+     "acceptedAnswer": {"@type": "Answer", "text": "Yes, from release 0.10.0. redlite serve --qwen4 serves Qwen4-35B-A3B through a pinned llama.cpp (llama.cpp 3a4d304, December 2026: about 105 tokens per second on code on an M4 Max 48 GB, with its default file, Unsloth's UD-Q4_K_XL), and redlite delegate hands it coding tasks as a sub-agent. Red Lite's own Qwen4 server (--native) is the one Homebrew and the release tarball carry, since Qwen4's llama.cpp is not packaged. From release 0.11.0 it has a 131K context by default on a Mac with 40 GiB or more, optional session state on disk and an Anthropic endpoint. With both engines on ISTA-DASLab's IQ3_S it decodes code about 2 % behind llama.cpp with no MTP draft or one, and slower with two (98 against 111 tokens per second). Nothing for Qwen4 has been measured on a 24 GB Mac."}}
   ]
 }
 </script>
@@ -540,16 +540,19 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
       <table>
         <thead><tr><th>MACHINE</th><th>FILE</th><th>MODE</th><th>PREFILL T/S</th><th>GENERATION T/S</th></tr></thead>
         <tbody>
-          <tr><td>M4 Pro, 24 GB</td><td>F2</td><td>4 GiB cache, SSD</td><td class="num">350 · 367</td><td class="num">34</td></tr>
-          <tr><td>M4 Pro, 24 GB</td><td>F2</td><td>every expert resident</td><td class="num">~360</td><td class="num">45 · 49–58 MTP</td></tr>
-          <tr><td>M4 Pro, 24 GB</td><td>IQ3_XXS</td><td>4 GiB cache, SSD</td><td class="num">208 · 334</td><td class="num">29</td></tr>
-          <tr><td>M4 Max, 48 GB</td><td>IQ3_XXS</td><td>every expert resident</td><td class="num">902–912</td><td class="num">80</td></tr>
-          <tr><td>M4 Max, 48 GB</td><td>IQ2_XXS</td><td>every expert resident</td><td class="num">917–927</td><td class="num">86 · 97 MTP</td></tr>
+          <tr><td>M4 Pro, 24 GB†</td><td>F2</td><td>4 GiB cache, SSD · 4 Oct 2026</td><td class="num">350 · 367</td><td class="num">34</td></tr>
+          <tr><td>M4 Pro, 24 GB†</td><td>F2</td><td>every expert resident · 4 Oct 2026</td><td class="num">not recorded</td><td class="num">45 · 49–58 MTP</td></tr>
+          <tr><td>M4 Pro, 24 GB†</td><td>IQ3_XXS</td><td>4 GiB cache, SSD · 4 Oct 2026</td><td class="num">208 · 334</td><td class="num">29</td></tr>
+          <tr><td>M4 Max, 48 GB</td><td>IQ3_XXS</td><td>every expert resident · 0.5.0</td><td class="num">902–912</td><td class="num">80</td></tr>
+          <tr><td>M4 Max, 48 GB</td><td>IQ2_XXS</td><td>every expert resident · 0.5.0</td><td class="num">917–927</td><td class="num">86 · 97 MTP</td></tr>
         </tbody>
       </table>
       </div>
-      <p class="note">Prefill at 1,100 · 8,192 tokens where two numbers are given, else at 8,192. Against the pinned
-        llama.cpp on the same file, generation is 19% faster on the M4 Max (86.2 vs 72.5 tok/s).
+      <p class="note">Prefill at 1,100 · 8,192 tokens where two numbers are given, else at 8,192. Against llama.cpp 7798007a2
+        (pinned, 2 September 2026) on Bartowski's IQ2_XXS, generation on the M4 Max was 19% faster (86.2 in release
+        0.5.0, 3 October 2026, against 72.5 on 30 September).<br>
+        † Measured on an M4 Pro 24 GiB before 2026-12-20. That machine is no longer available, so these are dated
+        observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.
         <a href="docs/FINDINGS.html">All benchmarks →</a></p>
     </div>
   </section>
@@ -588,7 +591,8 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
       <div class="agents">
         <div>
           <p><code>redlite serve --qwen4</code> serves Qwen4-35B-A3B through llama.cpp at a pinned commit: thinking on,
-            the MTP draft, a 262K context, about 105 tok/s on code with its default file, Unsloth's UD-Q4_K_XL.
+            the MTP draft, a 262K context; llama.cpp 3a4d304, December 2026: about 105 tok/s on code on an M4 Max 48 GB
+            with its default file, Unsloth's UD-Q4_K_XL.
             <code>redlite delegate</code> hands one task to the local model through the pi coding agent, with a loop
             guard, a tool-call timeout, retries and a report.
             <code>redlite setup-claude-code</code> installs a skill: Claude Code plans and reviews, Qwen4 writes.</p>
@@ -635,15 +639,16 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
       <details><summary>Can I run an 80B model on a 24 GB Mac?</summary>
         <p>Yes, Qwen3-Next-80B-A3B: a token uses about 3B of its 80B parameters. By default Red Lite keeps about
           1.4 GiB of dense weights and a 4 GiB expert cache in memory and reads the rest from the SSD: 34 tok/s on an
-          M4 Pro 24 GiB. With a raised GPU limit every expert stays on the GPU: 45 tok/s, 49–58 with MTP.</p></details>
+          M4 Pro 24 GiB†. With a raised GPU limit every expert stays on the GPU: 45 tok/s, 49–58 with MTP.</p></details>
       <details><summary>How is it different from DwarfStar?</summary>
         <p><a href="https://dwarfstar.sh/">DwarfStar</a> (<a href="https://github.com/antirez/ds4">antirez/ds4</a>) by
           Salvatore Sanfilippo is the original project. Red Lite applies its idea to Qwen3-Next and Qwen4 and to
           smaller Macs. It shares no code with DwarfStar and is not affiliated with it; the name is a tribute: red dwarfs
           are the smallest true stars.</p></details>
       <details><summary>How does it compare with llama.cpp, Ollama, LM Studio or MLX?</summary>
-        <p>Against llama.cpp on the same files: 86.2 vs 72.5 tok/s on an M4 Max 48 GiB, 45–46 vs 36–38 on an M4 Pro
-          24 GiB. MLX was measured on Qwen3-Coder-Next; in the latest run (M4 Max 48 GiB, 8 October 2026) Red Lite CF2
+        <p>Against llama.cpp 7798007a2 (pinned, 2 September 2026) on Bartowski's IQ2_XXS: 86.2 vs 72.5 tok/s on an
+          M4 Max 48 GiB (release 0.5.0, 3 October 2026), and 46.0 (every expert resident) or 32.5 (default limit) vs
+          36–38 on an M4 Pro 24 GiB.† llama.cpp's own expert cache, added since, is not used in these numbers. MLX was measured on Qwen3-Coder-Next; in the latest run (M4 Max 48 GiB, 8 October 2026) Red Lite CF2
           decoded 99.3 tok/s and mlx-lm 0.32.0 with its 3-bit file 87 to 90, while MLX read the prompt faster. Ollama and
           LM Studio were not measured.</p></details>
       <details><summary>Which Mac do I need?</summary>
@@ -659,7 +664,7 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
           on a Mac that has the model.</p></details>
       <details><summary>Does it run Qwen4?</summary>
         <p>Yes, from release 0.10.0. <code>redlite serve --qwen4</code> serves Qwen4-35B-A3B through
-          a pinned llama.cpp (about 105 tok/s on code on an M4 Max 48 GB, with its default file, Unsloth's
+          a pinned llama.cpp (llama.cpp 3a4d304, December 2026: about 105 tok/s on code on an M4 Max 48 GB, with its default file, Unsloth's
           UD-Q4_K_XL), and <code>redlite delegate</code> hands it coding tasks as a sub-agent. Red Lite's own Qwen4
           server (<code>--native</code>) is the one Homebrew and the release tarball carry, since Qwen4's llama.cpp is
           not packaged. From release 0.11.0 it has a 131K context by default on a Mac with 40 GiB or more, optional
@@ -906,8 +911,8 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
   const state = { chip: "m4", mem: "24" };
   const fits = {
     "16": { s: "unk", t: "Not tested", d: "The project has not measured a 16 GB Mac. One user measured 22 tok/s in short answers and 15 to 17 in agent sessions with a 2 GiB cache (--cache-mib 2048) on release 0.9.4. Nothing is validated there.", c: "redlite download 24gb && redlite chat", r: "NO MEASUREMENT BY THE PROJECT" },
-    "24": { s: "good", t: "✓ Runs well", d: "F2 streams its experts from the SSD by default, with nothing to configure. Raise the GPU limit (redlite doctor prints how) and every expert stays on the GPU, with MTP.", c: "redlite download 24gb && redlite download mtp && redlite chat", r: "REF · M4 PRO 24 GB: 34 T/S FROM THE SSD · 45 T/S RESIDENT · 49–58 T/S WITH MTP" },
-    "32": { s: "ok", t: "Should run well (not measured)", d: "F2 streams from the SSD by default; with a raised GPU limit every expert can stay resident, with room for longer contexts than on 24 GB.", c: "redlite download 24gb && redlite download mtp && redlite chat", r: "NOT MEASURED · CLOSEST REFERENCE: M4 PRO 24 GB" },
+    "24": { s: "good", t: "✓ Runs well", d: "F2 streams its experts from the SSD by default, with nothing to configure. Raise the GPU limit (redlite doctor prints how) and every expert stays on the GPU, with MTP.", c: "redlite download 24gb && redlite download mtp && redlite chat", r: "REF · M4 PRO 24 GB†: 34 T/S FROM THE SSD · 45 T/S RESIDENT · 49–58 T/S WITH MTP" },
+    "32": { s: "ok", t: "Should run well (not measured)", d: "F2 streams from the SSD by default; with a raised GPU limit every expert can stay resident, with room for longer contexts than on 24 GB.", c: "redlite download 24gb && redlite download mtp && redlite chat", r: "NOT MEASURED · CLOSEST REFERENCE: M4 PRO 24 GB†" },
     "48": { s: "good", t: "✓ Runs great", d: "The higher-quality IQ3_XXS file (perplexity 14.29 against 15.38 for F2) with every expert resident, inside the default GPU limit, with MTP. Red Lite G2 (redlite download 48gb-g2) is better still at the same speed, but very long prompts make the Mac swap.", c: "redlite download 48gb && redlite download mtp && redlite chat", r: "REF · M4 MAX 48 GB: 80 T/S IQ3_XXS · 97 T/S IQ2_XXS WITH MTP · ~900 T/S PREFILL" },
     "64": { s: "ok", t: "Runs great (not measured)", d: "The same IQ3_XXS setup as 48 GB, with more room for long contexts and other applications.", c: "redlite download 48gb && redlite download mtp && redlite chat", r: "NOT MEASURED · CLOSEST REFERENCE: M4 MAX 48 GB" },
   };
