@@ -130,7 +130,7 @@ scripts/dev/small_mac_ab.sh MODEL [default uniform bias05 nocache noprefetch]   
 scripts/dev/long_positions.sh MODEL [--no-bench | --bench-only]   # parity vs llama.cpp and throughput at 4096/8192 positions
 scripts/dev/sanitize_chat.sh MODEL   # ASan+UBSan redlite-generate on a real chat turn (regress check generate.sanitize)
 .deps/redmetal/redlite-generate MODEL --prompt "..." --json   # machine-readable stats on stderr; Ctrl-C stops the answer (exit 130)
-.deps/redmetal/redlite-server MODEL --port 8080 --cache-mib 4096   # OpenAI /v1/chat/completions (SSE); `redlite serve --native MODEL` launches it
+.deps/redmetal/redlite-server MODEL --port 8080 --cache-mib 4096   # OpenAI /v1/chat/completions (SSE) and Anthropic /v1/messages; `redlite serve --native MODEL` launches it
 python3 scripts/dev/server_check.py MODEL   # server greedy stream == redlite-generate greedy text, clean SIGINT
 bash scripts/dev/build_ref_sampler.sh && python3 scripts/dev/compare_sampler.py   # sampler distribution vs the pinned llama.cpp chain (needs only libllama, no model; macOS or Linux)
 .deps/redmetal/redlite-decoder-stack parity models/Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2_XXS.gguf --position 7 --top-k 10 --cache-mib 256
@@ -219,15 +219,18 @@ router near-tie at position 1035 is documented in `docs/REDLITE_DEV18_ENGINE.md`
    the real-model check is `server.stream_greedy` in `regress_m4.sh`. dev29: FIFO queue with one
    worker thread (the accepting thread answers `/health` at once), `stop` sequences
    (`rl_stop_scan`), and state reuse across requests only when the new prompt ids extend the
-   held ids exactly (`rl_prefix_reuse`; `server.reuse_greedy` checks warm == cold greedy).
+   held ids exactly (`rl_prefix_reuse`; `server.reuse_greedy` checks warm == cold greedy). dev87: the same core also
+   serves `POST /v1/messages` (Anthropic) on both native servers (`docs/REDLITE_DEV87_SERVER.md`).
 
 6. **Qwen4 (dev86).** `redlite/worker.py` is the sub-agent layer behind `redlite delegate`: it runs the pi coding
-   agent against `redlite serve --qwen4` (llama.cpp), watches pi's event stream (loop guard, tool-call timeout,
-   retries), keeps the event logs and writes the report a planner reads; it never talks to the model itself. Its
+   agent against `redlite serve --qwen4` (llama.cpp; 0.11.0: `--native` starts the native server), watches
+   pi's event stream (loop guard, tool-call timeout, retries), keeps the event logs and writes the report a planner
+   reads; it never talks to the model itself. Its
    tests use fake pi scripts (`tests/test_worker.py`). The native files are `redlite_native_qwen4.[ch]` (CPU
    reference of the whole graph, the oracle), `redmetal_qwen4.m` (Metal decode and prefill behind `rl_qwen4`,
    its own queue: it must attach the expert pool's slab residency set, as `redmetal_engine.m` does; real-model parity
-   on two files, short prompts), `redlite_native_qwen4_private.h`, `redlite_native_qwen4_cli.c` (`redlite-qwen4`),
+   on two files over short prompts; on ISTA IQ3_S also past 2048 positions, on the first 10,000 ids of a second text
+   and from positions 65,500 and 131,000), `redlite_native_qwen4_private.h`, `redlite_native_qwen4_cli.c` (`redlite-qwen4`),
    `redlite_native_qwen4_fixture.[ch]` (the synthetic `qwen4exp` GGUF shared by `redlite_native_qwen4_offline_test.c`
    and `redlite_native_qwen4_metal_test.c`); `scripts/qwen4_metal_sources.sh` lists the Metal sources.
    `redlite_native_qwen4_server_cli.c` (`redlite-qwen4-server`) binds the shared server core to it; the core renders

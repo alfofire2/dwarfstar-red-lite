@@ -440,8 +440,9 @@ and energy. One weekend on the M4 Max 48 GiB compared:
 - **four reasoning efforts** (off, low, high, xhigh) on UD-Q4_K_XL;
 - **eight speculation settings** of the MTP head on UD-Q4_K_XL.
 
-Every number here is llama.cpp 3a4d304 on Metal behind `redlite serve --qwen4`, not Red Lite's own Metal code, and
-nothing was run on a 24 GiB Mac (none is available since 2026-12-20). Each setting ran once, the xhard suite twice per file, plus seven runs at `low` on four of the files. Decode is the median of three 400-token greedy runs; energy is
+The comparisons of builds, reasoning efforts and speculation settings here are llama.cpp 3a4d304 on Metal behind
+`redlite serve --qwen4` (numbers of Red Lite's own Metal runtime are marked as such where they appear), and nothing
+was run on a 24 GiB Mac (none is available since 2026-12-20). Each setting ran once, the xhard suite twice per file, plus seven runs at `low` on four of the files. Decode is the median of three 400-token greedy runs; energy is
 the GPU counter alone, because the CPU counters do not move without root on macOS 27.
 
 <p align="center"><img src="img/qwen4_files_decode.svg" alt="Decode speed on code and prose of the Qwen4 builds on the M4 Max"></p>
