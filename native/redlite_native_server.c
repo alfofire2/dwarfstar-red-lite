@@ -1699,7 +1699,7 @@ typedef struct {
     int blk_kind;
     uint32_t blk_index;
     char stop_hit[RL_SERVER_MAX_STOP_BYTES + 1u];   /* the stop sequence that ended the completion */
-    uint32_t ping_ms;                               /* dev87: rl_server_config.ping_ms, and when the client last heard something */
+    uint32_t ping_ms;                               /* dev87: rl_server_config.ping_ms, and the time of the last byte written */
     double last_ms;
 } sink_state;
 
@@ -1709,9 +1709,16 @@ static const char RL_TOOL_CLOSE[] = "</tool_call>";
 
 static int is_space(char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; }
 
+static double mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
 static int sse_send(sink_state *s, sb *event) {
     if (event->oom) return 0;
     if (!send_all(s->fd, event->data, event->len)) { s->client_gone = 1; return 0; }
+    s->last_ms = mono_ms();
     return 1;
 }
 
@@ -1832,12 +1839,6 @@ static int think_emit(sink_state *s, const char *bytes, size_t len) {
     return ok;
 }
 
-static double mono_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
-}
-
 /* dev87: no text yet; an SSE comment (Anthropic: its ping event) once the client has heard nothing for ping_ms */
 static int sse_ping(sink_state *s) {
     if (!s->stream || mono_ms() - s->last_ms < (double)s->ping_ms) return 1;
@@ -1846,7 +1847,6 @@ static int sse_ping(sink_state *s) {
     sb_puts(&b, s->anthropic ? "event: ping\ndata: {\"type\":\"ping\"}\n\n" : ": ping\n\n");
     const int ok = sse_send(s, &b);
     sb_free(&b);
-    s->last_ms = mono_ms();
     return ok;
 }
 
@@ -1880,7 +1880,10 @@ static int sink_emit(void *user, const char *bytes, size_t len) {
         if (!len) return 1;
         s->skip_ws = 0;
     }
-    if (s->capturing) { sb_put(&s->calls, bytes, len); return !s->calls.oom; }
+    if (s->capturing) {   /* nothing goes out until the call is whole (dev88: but the ping, or the client gives up) */
+        sb_put(&s->calls, bytes, len);
+        return s->calls.oom ? 0 : s->ping_ms ? sse_ping(s) : 1;
+    }
     sb_put(&s->pending, bytes, len);
     if (s->pending.oom) return 0;
     size_t k = s->pending.len;

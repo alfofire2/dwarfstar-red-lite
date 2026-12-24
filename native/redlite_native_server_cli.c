@@ -460,6 +460,7 @@ int main(int argc, char **argv) {
     const char *model = argv[1];
     rl_server_config scfg;
     rl_server_config_default(&scfg);
+    scfg.ping_ms = 10000u;   /* dev88: as the Qwen4 server */
     rl_engine_config cfg;
     rl_engine_config_default(&cfg);
     int reuse = 1;
