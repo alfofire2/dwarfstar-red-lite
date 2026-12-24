@@ -29,5 +29,19 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertIn("scripts/package_release.sh", self.text)
 
 
+class BottleWorkflowTests(unittest.TestCase):
+    def test_only_a_dispatch_starts_it_and_the_default_is_a_dry_run(self):
+        text = (WORKFLOWS / "bottle.yml").read_text()
+        head = text.split("\njobs:")[0]
+        self.assertIn("on:\n  workflow_dispatch:\n", head)
+        for trigger in ("push:", "pull_request:", "schedule:", "release:"):
+            self.assertNotIn(trigger, head)
+        self.assertRegex(head, r"dry_run:(\n        .*)*?\n        default: true\n")
+        self.assertIn("if: ${{ inputs.dry_run == false }}", text)
+        self.assertNotIn("github.event.inputs", text)
+        self.assertIn("--latest=false", text)
+        self.assertEqual(text.count("contents: write"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

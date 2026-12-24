@@ -5,7 +5,8 @@ Track F of the [dev88 plan](REDLITE_DEV88_PLAN.md).
 ## Scope boundary
 
 - Implemented: `scripts/release.sh check|build|publish` (F1); the new triggers, concurrency, test packages, runner
-  input and packaging step of `.github/workflows/ci.yml` (F2).
+  input and packaging step of `.github/workflows/ci.yml` (F2); `.github/workflows/bottle.yml`, the bottle block
+  kept by `scripts/dev/brew_formula.py`, the macOS 14 minimum of the formula (F3).
 - Tested without a model, on 2026-12-25 on the Apple M4 Max (macOS 27.3.1, `/bin/bash` 3.2.57): the script against a
   temporary repository with a bare origin, a fake `gh`, a fake `package_release.sh` and a fake `vtool`
   (`tests/test_release_script.py`, 18 tests). The line that reads `vtool -show-build` was also run once with the real
@@ -16,6 +17,12 @@ Track F of the [dev88 plan](REDLITE_DEV88_PLAN.md).
   Linux and the packaging step on a hosted runner are unverified. `actionlint` is not installed here and was not run.
 - Not checked: no release was made with the script. It has not run against the real `gh` or the real origin, has not
   built a real tarball, and has not been run on Linux.
+- F3, on the same Mac and day: `tests/test_brew_formula.py` (2 tests, the script run on throwaway tarballs, the
+  bottle block written by hand), one more test in `tests/test_workflows.py` (the workflow read as text), `ruby -c` on
+  the formula, a YAML load with PyYAML 6.0.1 and `bash -n` on every `run` step of `bottle.yml`. Run once by hand: the
+  template with no bottle block gives the committed `Formula/redlite.rb` byte for byte.
+- Not checked: `bottle.yml` has never run (no dry run, no run number), so no bottle has been built, poured or
+  published. `brew style`, `brew install` and `brew bottle` were not run.
 - Measured: nothing.
 
 ## F1: `scripts/release.sh check / build / publish`
@@ -56,6 +63,23 @@ Trap: `tests/test_site.py` renders every `docs/*.md`, so a broken link in a plan
 Three were broken in the plan pages as drafted: two `#limits` anchors quoted from README wording (G page) and a link to
 track A's result page, which does not exist yet (A page). The quotes are now code spans.
 
+## Homebrew bottle
+
+- `.github/workflows/bottle.yml` starts only by hand. It builds the bottle on `macos-15` and pours it from a `file://`
+  root on `macos-15`, `macos-26` and `xcode-27` with the developer tools removed. With `dry_run` (the default) it stops
+  there; with `dry_run=false`, from `main` only, it publishes the release `bottles-X.Y.Z` and pushes a branch with the
+  bottle block.
+- `scripts/dev/brew_formula.py` keeps a bottle block only while `url` and `sha256` are those of the formula it
+  replaces, and says so when it drops one.
+- The formula and its template say `depends_on macos: :sonoma` in place of `depends_on :macos`.
+- No bottle is published until the workflow has run with `dry_run=false`: `brew install` is still a source build.
+- Not yet done, after the merge to `main`: the dry run (`gh workflow run bottle.yml -f version=0.11.0 -f
+  dry_run=true`). The workflow can be dispatched only once it is on the default branch.
+- After the first published bottle, the README paragraph and the sentence in `scripts/package_release.sh` that say
+  there is no bottle change (the texts are in the track page, "After the first published bottle").
+- The runner label `xcode-27` was looked up on 2026-12-25 (GitHub's changelog announces it, arm64 only); no run has
+  used it.
+
 ## Entries for shared files
 
 From F1:
@@ -82,5 +106,13 @@ From F2:
 - README line 825 (search `runs the same on every push`): "runs the same on every pull request and push to main".
 - CLAUDE.md, the paragraph starting "Hosted CI is": add "pushes only on main; a macOS job dropped with 'not acquired
   by Runner' is rerun, not fixed".
+- ROADMAP: none.
+- WHAT_DID_NOT_WORK: none.
+
+From F3:
+
+- CHANGELOG (Unreleased): "A `bottle` workflow (manual) builds and pour-tests a Homebrew bottle; `brew_formula.py`
+  keeps a bottle block for the same tarball; the formula asks for macOS 14 or later."
+- CLAUDE.md (Commands): `gh workflow run bottle.yml -f version=X.Y.Z   # dry run; -f dry_run=false publishes (owner, every release)`
 - ROADMAP: none.
 - WHAT_DID_NOT_WORK: none.
