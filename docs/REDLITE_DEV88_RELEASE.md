@@ -4,11 +4,16 @@ Track F of the [dev88 plan](REDLITE_DEV88_PLAN.md).
 
 ## Scope boundary
 
-- Implemented: `scripts/release.sh check|build|publish` (F1).
+- Implemented: `scripts/release.sh check|build|publish` (F1); the new triggers, concurrency, test packages, runner
+  input and packaging step of `.github/workflows/ci.yml` (F2).
 - Tested without a model, on 2026-12-25 on the Apple M4 Max (macOS 27.3.1, `/bin/bash` 3.2.57): the script against a
   temporary repository with a bare origin, a fake `gh`, a fake `package_release.sh` and a fake `vtool`
   (`tests/test_release_script.py`, 18 tests). The line that reads `vtool -show-build` was also run once with the real
   `vtool` on throwaway binaries built for macOS 14.0 and 15.0, and on a missing file.
+- F2, on the same Mac and day: `tests/test_workflows.py` (4 tests, the workflow read as text), a YAML load with
+  PyYAML 6.0.1 and `make test` with jinja2 3.1.6 and markdown-it-py 4.2.0 installed (CI installs 3.0.0).
+- Not checked: the new `ci.yml` has not run on GitHub, so its expressions, the Linux job's skip guard, the tests on
+  Linux and the packaging step on a hosted runner are unverified. `actionlint` is not installed here and was not run.
 - Not checked: no release was made with the script. It has not run against the real `gh` or the real origin, has not
   built a real tarball, and has not been run on Linux.
 - Measured: nothing.
@@ -33,7 +38,27 @@ Limits and traps:
 - The main checkout's untracked `AGENTS.md` makes the script refuse there ("the tree is not clean"). It can go in
   `.git/info/exclude`.
 
+## Hosted CI
+
+What changed in `.github/workflows/ci.yml`, checked by reading and a YAML load only until the first run:
+
+- Pushes start it only on `main`; pull requests and manual runs as before. A branch without a pull request gets no CI.
+- On `main` there is one concurrency group per commit and nothing is cancelled; elsewhere a newer push replaces the
+  older run.
+- Both jobs install `markdown-it-py==3.0.0` and `jinja2`, so the three tests that were skipped run. The Linux job fails
+  if a test reports one of the two as missing.
+- A manual run takes the macOS runner label (`macos_runner`, default `macos-latest`).
+- On `main` and on a manual run the macOS job also runs `scripts/package_release.sh`; its limit is 60 minutes (45
+  before). The time packaging adds on a hosted runner has not been measured.
+- A macOS job cancelled with "The job was not acquired by Runner" never ran: rerun it, change nothing.
+
+Trap: `tests/test_site.py` renders every `docs/*.md`, so a broken link in a plan or result page turns the run red.
+Three were broken in the plan pages as drafted: two `#limits` anchors quoted from README wording (G page) and a link to
+track A's result page, which does not exist yet (A page). The quotes are now code spans.
+
 ## Entries for shared files
+
+From F1:
 
 - CHANGELOG (Unreleased): "`scripts/release.sh check|build|publish`: a release is refused from a branch other than
   main, a dirty or stale checkout, disagreeing versions, a missing changelog heading, a misplaced tag, an existing
@@ -49,3 +74,13 @@ Limits and traps:
 - WHAT_DID_NOT_WORK: "dev88 F1: on the development Mac a stray `tests` package in the user site-packages hides the
   repository's `tests/`, so `python3 -m unittest tests.NAME` cannot import any test module; `PYTHONNOUSERSITE=1`
   does."
+
+From F2:
+
+- CHANGELOG (Unreleased): "Hosted CI: pushes run only on main (pull requests as before), main runs are not cancelled,
+  the three tests that were skipped run, the macOS job packages the release on main."
+- README line 825 (search `runs the same on every push`): "runs the same on every pull request and push to main".
+- CLAUDE.md, the paragraph starting "Hosted CI is": add "pushes only on main; a macOS job dropped with 'not acquired
+  by Runner' is rerun, not fixed".
+- ROADMAP: none.
+- WHAT_DID_NOT_WORK: none.
