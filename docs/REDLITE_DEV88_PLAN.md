@@ -62,7 +62,7 @@ Each outcome has one check that says it is done. "Measured" always means on the 
 | O4 | The sub-agent is measured against its alternatives | E4's table exists: tasks passed, planner tokens, wall time and energy for the three arms, with the claim written before the runs |
 | O5 | Installing and releasing cannot go wrong silently | `scripts/release.sh check` refuses each bad state under test, and a bottle pours on a runner without developer tools |
 | O6 | The README and the site say nothing false or stale | Every item of G1's list is closed, each with the source that settles it |
-| O7 | The third-token gap is explained, and whatever gain keeps the output identical is taken | D0's table exists, D1 gives a verdict, D2 is kept or recorded in `docs/WHAT_DID_NOT_WORK.md` with its numbers |
+| O7 | The third-token gap is explained, and whatever gain keeps the output identical is taken | D0's table exists, D1 gives a verdict, and D2 ends as kept, not kept alone or not kept, each with its numbers (the last two also in `docs/WHAT_DID_NOT_WORK.md`) |
 
 Not in dev88, with the reason: a port of another model (the smallest Qwen3.8-Flash-Next GGUF found is 66 GB and
 would not stay resident in 48 GiB; Mistral 5 Nano is a different graph); the OpenAI Responses API; anything that
@@ -82,9 +82,9 @@ wants a stronger model or a second reader. Status is kept by the integrator.
 | A4 | Usage fidelity on both APIs | CPU | M | A3 | same | planned |
 | A5 | Backend info: `/v1/models` fields, `GET /v1/models/{id}`, richer `/health` | CPU | M | A4 | same | planned |
 | A6 | `POST /v1/messages/count_tokens` | CPU | M | A5 | same | planned |
-| A7 | Send timeout and disconnect detection | CPU | M | A6 | same | planned |
+| A7 | Send timeout and disconnect detection | CPU | H | A6 | same | planned |
 | A8 | SDK conformance suite, Claude Code recipe | CPU | M | A7 | same | planned |
-| B1 | Idle unload in `redlite-qwen4-server` | GPU | H | A8 | `dev88/idle-unload` | planned |
+| B1 | Idle unload in `redlite-qwen4-server` | GPU | H | A8, B3, C2 | `dev88/idle-unload` | planned |
 | B2 | Launcher: idle unload for `--native`, port check, native default build, process handling | CPU | M | B1, B3, E1 | `dev88/launcher` | planned |
 | B3 | `redlite service` (a login service) | CPU | M | | `dev88/service` | planned |
 | B4 | `setup-pi --base-url`, the Tailscale Serve recipe | CPU | M | B3 | same | planned |
@@ -95,7 +95,7 @@ wants a stronger model or a second reader. Status is kept by the integrator.
 | D0 | Attribute llama.cpp's cheap third token (no code) | GPU | M | | none | planned |
 | D1 | Kill test: the rows' expert dispatches side by side | GPU | H | D0 | `dev88/verify-conc` | planned |
 | D2 | Verify pass on a concurrent encoder | GPU | H | D1, C2 | same | planned |
-| D3 | Attention rows and the Q5_K split in the same encoder | GPU | H | D2 | same | planned |
+| D3 | Attention rows and the Q5_K split in the same encoder | GPU | H | D2's verdict | same | planned |
 | D4 | Second-draft experiment (no runtime change) | GPU | M | D0 | none | planned |
 | E0 | Agent-suite runner scripts in the repository | CPU | M | | `dev88/eval` | planned |
 | E1 | Delegate report and skill fixes | CPU | M | E0 | same | planned |
@@ -104,7 +104,7 @@ wants a stronger model or a second reader. Status is kept by the integrator.
 | E4 | The three-arm measurement | GPU | M | E3, owner | none | planned |
 | E5 | More suite runs per engine | GPU | M | E0 | none | planned |
 | F1 | `scripts/release.sh check / build / publish` | CPU | M | | `dev88/release-tools` | planned |
-| F2 | Hosted CI: one macOS job per change, no skipped tests, packaging exercised | CPU | M | F1 | same | planned |
+| F2 | Hosted CI: one macOS job per change, the three skipped tests run, packaging exercised | CPU | M | F1 | same | planned |
 | F3 | Homebrew bottle workflow | CPU | M | F2 | same | planned |
 | F4 | Start-time checks: Python and macOS versions | CPU | M | F3 | same | planned |
 | G1 | Correct false and stale statements | CPU | M | | `dev88/public-text` | planned |
@@ -117,11 +117,15 @@ wants a stronger model or a second reader. Status is kept by the integrator.
 Order. First wave, in parallel, one implementer per branch: A1 to A8; B3 and B4; C0 to C2; E0 to E3; F1 to F4; G1
 and G2; D0 and D4 when the machine is quiet. Second wave, after the first is merged: B1, then B2; C3; D1 to D3 only
 if D0 and D1 say so; E4 when the owner has answered section 6; E5 whenever the GPU is free; G3 to G6 as pull
-requests the owner reads before they merge.
+requests the owner reads before they merge. No release is cut between B3 and B1 (until B1 the server takes its port
+only after loading, so a login service on a busy port would load the model at every retry) or between C2 and C3
+(until C3 a failed allocation during a restore still deletes that checkpoint).
 
 Files shared between tracks, and who goes first: `native/redlite_native_server.c` and the two server CLIs (A, then
-B1, then C3); `native/redmetal_qwen4.m` (C1 and C2, then D2); `redlite/cli.py` (B3, then B2, then C3);
-`redlite/worker.py` (E1, then B2); `README.md` and `site/index.html` (G1 and G2, then G3, then G5).
+B1, then C3); `native/redmetal_qwen4.m` (C1 and C2, then B1, then D2); `redlite/cli.py` (B3, then B2, then C3);
+`redlite/worker.py` (E1, then B2); `scripts/dev/qwen4_server_check.py` (A7, C2, B1 and C3 each add an option: the
+later one merges `main` in first); `scripts/dev/agent_eval.py` (E0 to E3); `docs/REDLITE_DEV86_SUBAGENT.md` (B3 and
+B4, then B2); `README.md` and `site/index.html` (G1 and G2, then G3, then G5).
 
 ## 4. Rules for implementers
 
@@ -131,8 +135,9 @@ These are part of every work package.
 written anywhere names it, the date, the model file and the command. Nothing may be claimed for 24 GiB. A record
 that does not come from this plan's protocol is a field observation, not a benchmark.
 
-**Environment.** The track pages use these variables; set them before you start (on the development Mac a private
-file under `.deps/dev88/` sets them):
+**Environment.** The track pages use these variables; set them before you start (on the development Mac the
+file `.deps/dev88/env.sh` of the main checkout sets them; it is not in git: `. "$(git rev-parse --git-common-dir)/../.deps/dev88/env.sh"`
+finds it from any worktree):
 
 | Variable | Meaning |
 | --- | --- |
@@ -145,7 +150,8 @@ file under `.deps/dev88/` sets them):
 | `REDLITE_GPU_LOCK` | the lock directory every job on the machine shares |
 | `DEV88_OUT` | where logs and reports go: `$DEV88_OUT/<WP>/` (outside git) |
 
-**Branch and worktree.** One branch per track as in section 3, cut from `main`, in its own git worktree. Commit after
+**Branch and worktree.** One branch per track as in section 3, cut from `main` once this plan is merged there (a
+later package of a track starts from the tip the earlier one left), in its own git worktree. Commit after
 every green step with a message that starts `dev88:` and carries no tool attribution trailer. Never push, never
 merge, never tag, never bump the version (it stays 0.11.0), never publish a release: the integrator does the first
 two and the owner decides the rest. Never stage `AGENTS.md`, `.claude/` or anything under `.deps/` or `models/`.
@@ -164,8 +170,14 @@ for more than twice its expected time, or the machine shows a panic report, stop
 | Python only | `ruff check redlite tests --select E9,F63,F7,F82` and `make test` |
 | Server core or a server CLI | the above, and the track page's fake-backend tests |
 | Anything under `native/` | the above, and `$GPU scripts/dev/local_ci.sh` printing `LOCAL CI: PASS` |
-| Qwen4 Metal code | the above, and the three real-model checks named in track C's page |
+| Qwen4 Metal code that changes a kernel, an encoder or the state layout | the above, and the three real-model checks named in track C's page |
+| Qwen4 Metal code that only opens or closes things (B1) | the above, and the short checks its own page names |
 | Code shared with Qwen3-Next (`redmetal_topk.m`, the engine) | the above, and `$GPU scripts/regress_m4.sh MODEL --quick` on the Qwen3-Next file |
+
+One test file is run as `PYTHONPATH=. python3 -m unittest discover -s tests -p 'test_NAME.py' -v` (add `-k WORD` for one
+test). Where a track page writes the dotted form, `python3 -m unittest tests.test_NAME`, use the form above instead when it
+answers `No module named 'tests.test_NAME'`: a package named `tests` installed in the Python of the machine shadows the
+directory (it does on the development Mac).
 
 `local_ci.sh` fails on any compiler warning. The flags are `-std=c11 -Wall -Wextra -Wpedantic`. A new C source must
 be added to every `scripts/build_*.sh` whose tool links it. A new test file for the server core must match
@@ -241,6 +253,10 @@ The plan does not take these. Each one names what it blocks.
 | Publishing a bottle release (`bottles-X.Y.Z`) | F3 beyond its dry run | The workflow is merged and run with `dry_run` only |
 | A release 0.12.0 | Users getting any of this | Everything lands on `main` under "Unreleased" |
 | A default context above 131072 for `--native` | C3's last step | The default stays 131072; growth only lowers the footprint |
+| What a float32 context of 262144 should do on 48 GiB, where the state stops growing at the 70 % memory budget (about 33.6 GiB) before the context is full | Nothing | C3 answers 400 or ends the answer with `length` there; `--kv f16` fits |
+| `--idle-unload` as a permanent setting: several load and unload cycles a day on the GPU are not measured | The default of B3's service | The service keeps the model loaded unless the option is given |
+| The answer length of the Qwen4 server for a client that sends no `max_tokens` (4096 today, thinking included) | Nothing | Unchanged; A5 publishes both the default and the real limit |
+| How many rounds E4 runs: with three runs per arm "not worse by two tasks" passes a truly worse arm about half the time | E4's claim | Three rounds, with that weakness written into the claim |
 | MTP verify rows that are not bit-identical, as an opt-in mode (estimated ceiling on code about 106 tok/s from 98) | Nothing in this plan | Not built |
 | The native server as the default engine of `redlite serve --qwen4` | Nothing in this plan | llama.cpp stays the default. What would decide it: idle unload (B1), a context at least as large (C3), agent runs not worse by two tasks over at least five runs per engine (E5), and the speed gap with two drafts |
 | The first screen, the README split and the community files | Merging G3, G5, G6 | Opened as pull requests, not merged |

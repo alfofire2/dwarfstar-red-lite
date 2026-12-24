@@ -1,8 +1,9 @@
 # dev88 track D: the third token of an MTP pass, experiments with kill rules
 
 > **For the implementer:** read sections 4 and 5 of [REDLITE_DEV88_PLAN.md](REDLITE_DEV88_PLAN.md) first (machine,
-> variables, the lock, commits, reports), then this page up to "WP D0", then only your work package. Line numbers are
-> those of commit `ee851cb`; earlier packages and track C move them, so search for the quoted string.
+> variables, the lock, commits, reports), then this page up to "WP D0", then your work package and the earlier ones it
+> builds on: D2 needs D1, D3 needs D1 and D2, D4 needs D0. Line numbers are those of commit `ee851cb`; earlier packages
+> and track C move them, so search for the quoted string.
 
 **Goal:** find out why llama.cpp's third token of a speculative pass costs about 4.5 ms and ours 6.9, and take whatever
 part of the difference can be had with every output bit unchanged.
@@ -11,7 +12,7 @@ part of the difference can be had with every output bit unchanged.
 command buffer with one serial compute encoder. Rows are independent of each other inside a layer's expert stage and
 inside its attention, yet they are encoded one after the other. The track lets those dispatches overlap on a concurrent
 encoder, with the same pipeline objects and the same kernels, only other buffer offsets; no Metal kernel is written or
-changed. D0 and D4 are measurements by the orchestrator, D1 is a kill test, D2 and D3 happen only if D1 passes.
+changed. D0 and D4 are measurements by the integrator, D1 is a kill test, D2 and D3 happen only if D1 passes.
 
 Short names: **QM** = `native/redmetal_qwen4.m`, **TK** = `native/redmetal_topk.m`, **MT** =
 `native/redlite_native_qwen4_metal_test.c`. A *step* is one plain token, a *pass* is a verify pass of two or three rows.
@@ -39,21 +40,23 @@ shared expert 0.32, indexer 0.15.
 | `native/redmetal_topk.m`, `.h` | D1 | one new function: the experts of several rows in one concurrent encoder |
 | `native/redlite_native_qwen4.h` | D1, D3 | two counters at the end of `rl_qwen4_metal_stats` |
 | `native/redlite_native_qwen4_metal_test.c` | D1, D3 | `conc_check`: concurrent passes against serial ones, bit for bit |
-| `native/redlite_native_qwen4_cli.c` | D1 | `metal-parity --verify` prints the counter |
+| `native/redlite_native_qwen4_cli.c` | D1, D3 | `metal-parity --verify` and `generate` print the counters |
 | `scripts/build_qwen4_metal.sh` | D1, D2 | the suite's second run uses the non-default setting |
-| `scripts/dev/qwen4_mtp_depth_bench.py` | D2 | `--ab VAR` |
+| `scripts/dev/qwen4_mtp_depth_bench.py` | D2 | `--ab VAR[=V0,V1]` |
 | `tests/test_qwen4_depth_bench.py` | D2 | create: the two configurations `--ab` compares |
-| `docs/REDLITE_DEV88_VERIFY.md` | all | create in D0: the track's result page |
+| `docs/REDLITE_DEV88_VERIFY.md` | all | the track's result page: drafted by D0 in `$DEV88_OUT/D0/`, first commit of D1 |
 
 **Track constraints**
 
 - Every kept row stays byte-equal to a single step. A difference in one bit is a failure of the package, not a tolerance.
 - The one-token step, the prefill and the MTP block's own steps stay on the serial encoder, whatever the switches say.
 - No Metal kernel source changes, no new pipeline objects: fast math makes any rewritten kernel lose bit-identity.
-- `RL_QWEN4_VERIFY_CONC`: `1` on, `0` off; default 0 in D1, 1 from D2 on. `RL_QWEN4_VERIFY_GROUPS`: a bit mask for
+- `RL_QWEN4_VERIFY_CONC`: `1` on, `0` off; default 0, and 1 once D2 is kept. `RL_QWEN4_VERIFY_GROUPS`: a bit mask for
   measuring (1 experts, 2 attention, 4 Q5_K, 8 q/k/v, 16 DeltaNet inputs), removed at the end of the track.
 - No function signature in `redmetal_topk.h` changes: Qwen3-Next and the Python bridge link it. One is added.
 - Expert cache 18432 MiB, `--batch 512`, greedy, on `$MODEL` with `--ple "$PLE"`, in every measurement.
+- Every command that compares passes sets `RL_QWEN4_VERIFY_CONC` itself, never by its default: with it at 0 the groups do
+  nothing and two serial passes are compared.
 - A verdict is a number with its rule written before the run. "Almost" is "not kept".
 
 **Commands of this track**
@@ -77,15 +80,16 @@ $GPU bash scripts/build_qwen4.sh              # redlite-qwen4 (its selftest runs
 **Review focus** (what a naive version misses, and the test that pins it; all are calls of `conc_check` in MT's `suite()`)
 
 1. A missing barrier shows only in some runs. `conc_check(path, &verify_fused, 12u, 1)` repeats thirteen passes ten
-   times, and D1 step 6 removes a barrier on purpose to see it fail.
+   times, and D1 step 6 removes two barriers on purpose, one at a time, to see it fail.
 2. A file whose experts do not fit the fused kernel takes the old per-row path inside the concurrent encoder and must
    stay correct there. `conc_check(path, &with_verify, 12u, 0)` (experts of width 256).
 3. A pass after a take-back, past the indexer's top-k, where the kept blocks are chosen on the GPU in the same command
    buffer. Both calls above: every third pass is taken back by one row and the last four lie past the top-k.
 4. Above 256 positions two rows' attention would share one buffer of partial results. `conc_check(path, &conc_dense,
-   250u, 1)` and `conc_check(path, &conc_kept, 250u, 1)` (D3), which cross position 256 inside a pass.
-5. A context so small that the buffer cannot hold one region per row. D3's check on `verify_fused` with its context of
-   60 positions (two blocks): three rows must fall back to one after the other.
+   250u, 1, "3", 520u)` and `conc_check(path, &conc_kept, 250u, 1, "3", 520u)` (D3), which cross position 256 inside a pass.
+5. A context so small that the buffer cannot hold one region per row. `conc_check(path, &verify_fused, 12u, 1, "3", 240u)`
+   (D3): its context of 60 positions has room for two rows, so the two-row passes attend side by side and the three-row
+   passes must not; the exact count 240 pins it.
 
 **Do not retry.** Each of these has been measured here and lost:
 
@@ -107,7 +111,8 @@ Rows that are not bit-identical are the owner's decision (section 6 of the maste
 **Outcome.** A table that says how many of the 2.4 ms between our third token and llama.cpp's come from its concurrent
 encoder and how many from its fused operations.
 
-**Files.** Create `$DEV88_OUT/D0/engine_passes.py` (outside git) and `docs/REDLITE_DEV88_VERIFY.md`. No source changes.
+**Files.** Create `$DEV88_OUT/D0/engine_passes.py` and `$DEV88_OUT/D0/REDLITE_DEV88_VERIFY.md`, both outside git. Nothing
+in the repository changes.
 
 **Interfaces.** Consumes `REQS` and `post` of `scripts/dev/qwen4_mtp_depth_bench.py`, `llama-server` at the pin
 (`$REDLITE_MAIN/.deps/llama.cpp-qwen4`) and `redlite-qwen4-server` built in `$REDLITE_MAIN`. Produces the script, which D4
@@ -129,6 +134,10 @@ uses, and the result page, which every package extends.
 - Second token = pass(1 draft) - step; third token = pass(2 drafts) - pass(1 draft).
 - Requests: `code` and `rewrite a file with type hints` (numbers 0 and 5 of `REQS`). Each configuration is measured
   twice, the second time in reverse order.
+- llama.cpp's third token contains its second draft, which runs on the same kind of encoder and which D1 and D3 do not
+  touch. Its time is read apart (step 5): at trace level the server prints after each request a line `statistics ...
+  #calls(b,g,a) = B G A, ... dur(b,g,a) = b, g, a ms` (`common/speculative.cpp:3778`), totals since the server started; `g`
+  over `G` is the drafting time per pass. The draft context's pass over the verified rows (`process`) has no timer.
 - The table does not decide D1. With either setting llama.cpp puts the experts of **all** rows into one dispatch
   (`ne123 = ne20*ne21`, `ggml-metal-ops.cpp:3245`), so the overlap that D1 tries is still there when its encoder is
   serial. It decides how much to expect from D3, whose groups are the encoder's kind of overlap.
@@ -266,7 +275,17 @@ R=(); for ((i = ${#C[@]} - 1; i >= 0; --i)); do R+=("${C[$i]}"); done
 exec python3 "$DEV88_OUT/D0/engine_passes.py" "$DEV88_OUT/D0/run" "${C[@]}" "${R[@]}"
 ```
 
-- [ ] 5. Fill the table from the `==` lines (the mean of a configuration's two values) and write the result page.
+- [ ] 5. The drafting time, four more server starts:
+
+```bash
+$GPU python3 "$DEV88_OUT/D0/engine_passes.py" "$DEV88_OUT/D0/draft" --verbose --rounds 1 --reqs 0 \
+  llama:1 llama:2 llama:1:GGML_METAL_CONCURRENCY_DISABLE=1 llama:2:GGML_METAL_CONCURRENCY_DISABLE=1
+grep -H "statistics.*draft-mtp" "$DEV88_OUT"/D0/draft/*.log     # two lines per log: the warm-up, then warm-up plus request
+```
+
+  Per log: (g of line 2 - g of line 1) / (G of line 2 - G of line 1) = ms of drafting per pass. The second draft costs the
+  value of `llama:2` minus that of `llama:1`: S with the encoder as it is, S' with the serial one.
+- [ ] 6. Fill the table from the `==` lines (the mean of a configuration's two values) and write the result page.
 
 | llama.cpp | step | two tokens | three tokens | second token | third token | tokens per pass |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -276,17 +295,21 @@ exec python3 "$DEV88_OUT/D0/engine_passes.py" "$DEV88_OUT/D0/run" "${C[@]}" "${R
 | serial encoder, no fusion | | | | | | |
 
   Under it, two sentences with numbers: "Its concurrent encoder makes the third token X ms cheaper, X / 2.4 of the
-  difference to the native runtime's 6.9 ms", and the same for fusion.
+  difference to the native runtime's 6.9 ms; S' - S of the X ms are in its second draft and not in the verify pass", and
+  the first half of it for fusion.
 
 **Acceptance.** `run.txt` has 24 lines starting `==`; the first row reproduces dev87 (13.1, 19.9 and 24.4 ms) within 0.5
-ms; the two runs of each configuration agree within 0.5 ms.
+ms; the two runs of each configuration agree within 0.5 ms; step 5 gave S and S'.
 
-**Measurement: how to read it.** T = the third token with the serial encoder and fusion on.
+**Measurement: how to read it.** T = the third token with the serial encoder and fusion on, less S' - S (the part of the
+change that is drafting). Compute it once from the forward half of `run.txt` and once from the reversed half: T is a
+difference of two measured times and can be off by half a millisecond. If the two values fall in different rows of the
+table, the row with the larger T counts, and the page says so.
 
 | T | Meaning | Consequence |
 | --- | --- | --- |
-| 6.0 ms or more | the encoder explains most of the gap | D1 and D3 have their basis |
-| 5.0 to 6.0 ms | it explains part of it | D1 goes on; D3 is expected to give little |
+| 6.0 ms or more | the encoder explains most of the gap | D1 goes on; D3 may start after D2's verdict |
+| 5.0 to 6.0 ms | it explains part of it | the same; D3 is expected to give little |
 | under 5.0 ms | it explains nothing; what is left is the overlap inside the one expert dispatch | D1 goes on, since it tests that directly; D3 is cancelled |
 
 **Stop rule.** If the first row does not reproduce dev87 within 0.5 ms after one more try on another occasion, stop: the
@@ -296,15 +319,15 @@ machine or the build is not the same, and no attribution can be made. Write the 
 
 - Text and draft counts differ between llama.cpp's settings (fusion changes its arithmetic). That is why the unit is ms
   per pass and never tok/s.
-- `-lv 4` is for step 3 only: it prints much more per request.
+- `-lv 4` is for steps 3 and 5 only: it prints much more per request, so no ms per pass is taken from those runs.
 - A `llama-server` left over from an agent run spoils everything; the script refuses to start when it sees one.
 
-**Result page.** Create `docs/REDLITE_DEV88_VERIFY.md`: title `# dev88: the third token of an MTP pass`, a section
+**Result page.** Write `$DEV88_OUT/D0/REDLITE_DEV88_VERIFY.md`: title `# dev88: the third token of an MTP pass`, a section
 "llama.cpp's third token" with date, machine, model file, command, the table and the two sentences, a "Scope boundary"
 section, and at the end "Entries for shared files" with one CHANGELOG line ("dev88: where llama.cpp's cheaper third
 draft token comes from, measured with its concurrent encoder and its fusion switched off, `docs/REDLITE_DEV88_VERIFY.md`").
-D0 has no branch: hand the page over as `$DEV88_OUT/D0/REDLITE_DEV88_VERIFY.md`; D1 commits it as its first commit, or
-the integrator does if D1 never starts.
+D0 has no branch, so do not put the file into a checkout: D1 commits it as `docs/REDLITE_DEV88_VERIFY.md` before its first
+code commit, or the integrator does if D1 never starts.
 
 ---
 ## WP D1: Kill test, the rows' expert dispatches side by side
@@ -321,7 +344,8 @@ cheaper with the same bits, or it does not and the code is gone.
 - Modify `native/redmetal_topk.m` after `redmetal_topk_pool_encode_device_hc` (2068 to 2103) and `.h` after its
   declaration (173 to 177).
 - Modify `native/redlite_native_qwen4.h`: `rl_qwen4_metal_stats`, after `uint32_t kv_f16;` (140).
-- Modify `native/redlite_native_qwen4_cli.c`: the last `printf` of `metal_verify` (`"MTP verify, depth %u, vs single`).
+- Modify `native/redlite_native_qwen4_cli.c`: the last `printf` of `metal_verify` (`"MTP verify, depth %u, vs single`), and
+  one line in `generate` after its `"expert cache (%u MiB): ...` line (425).
 - Modify `scripts/build_qwen4_metal.sh`: its second run.
 - Test: `native/redlite_native_qwen4_metal_test.c`, new `conc_check` after `spec_check` (873 to 897), called in `suite()`.
 - Create `$DEV88_OUT/D1/passes_ab.py` (outside git).
@@ -333,8 +357,10 @@ cheaper with the same bits, or it does not and the code is gone.
 - Every encoder of the runtime's decode comes from `q4m_encoder` (2047): `[cb computeCommandEncoder]`, serial, with the
   miss flag bound at index 30. `q4m_open` (2054) is its caller for a pass; `q4m_split` (2076) opens another one per stage
   under `RL_QWEN4_PROFILE=2`.
-- Below `q4m_encoder` there are 30 raw `dispatchThread...` lines, each followed by its own `g->n_disp` update, plus the
-  two calls into TK (2737, 2744). The nine such lines above it belong to self-tests with their own encoders: leave them.
+- Below `q4m_encoder` there are 30 raw `dispatchThread...` lines and the two calls into TK (2737, 2744). 27 of the 30 are
+  counted by 22 `g->n_disp` updates (`++`, or one `+= 2u` after a pair); the other three are the two in `q4m_gemm`, which
+  has one `+= 2u` at its end, and `rl_route`'s, which has none. The nine such lines above `q4m_encoder` belong to self-tests
+  with their own encoders: leave them.
 - On a concurrent encoder TK puts a barrier after **every** dispatch (1998, 2013, 2022, 2059, 2100). QM puts none anywhere.
   So changing only the encoder type gives wrong results in QM and no overlap at all in TK.
 - The expert stage of a pass in one layer, in order: `sh_down` for all rows in one dispatch (in `q4m_ffn_pre`, 2682), then
@@ -425,18 +451,23 @@ Produces, in `rl_qwen4_metal_stats`, as its last field: `uint64_t verify_conc;` 
   and as one in `stats.verify_conc`.
 - `RL_QWEN4_VERIFY_CONC=1 RL_QWEN4_VERIFY_GROUPS=0` is the control: a concurrent encoder with a barrier after every
   dispatch. It separates what the encoder type costs from what the overlap gains.
+- `generate` prints the counter too, because `passes_ab.py` reads it to refuse a run whose rows did not overlap:
+  `if (text && st.verify_passes) fprintf(stderr, "MTP verify: expert rows side by side on %llu layers\n", (unsigned long long)st.verify_conc);`
 - The TK function has two loops of its own. It must not call `encode_device_into_impl`, which puts a barrier after gate/up
   (1998). It calls `ensureScratchHidden:ffn:` and `redmetal_topk_pool_use_all_slabs` once, before the first dispatch.
 - The activation buffer needs no change: it holds `REDMETAL_TOPK_MAX` (512) experts and three rows need 24 (1056).
 
 **Steps**
 
-- [ ] 1. Refactor, no behaviour change. Add the four fields, the enum and the helpers (with `g->vconc` never set). Replace
-  all 30 raw dispatches after `q4m_encoder` by the two wrappers and delete the `g->n_disp` updates that belonged to them.
-  Keep `g->n_disp += 2u` after the two TK calls (2742, 2749) and in `q4m_gemm` (2261): only "more than zero" matters
-  to its one reader, `q4m_split`.
+- [ ] 1. Commit D0's page as `docs/REDLITE_DEV88_VERIFY.md` (`dev88: where llama.cpp's third token comes from`). Then a
+  refactor with no behaviour change: add the four fields, the new `q4m_encoder`, `q4m_after` and the two wrappers, with
+  `g->vconc` never set. The enum and `q4m_group_open` / `q4m_group_close` come in step 4: a static function nobody calls
+  is a warning. Replace all 30 raw dispatches after `q4m_encoder` by the two wrappers and delete the 22 `g->n_disp` updates
+  that counted them. The three `g->n_disp += 2u` in `q4m_gemm` (2261) and after the TK calls (2742, 2749) stay: only "more
+  than zero" matters to the one reader, `q4m_split`.
   Check: `awk '/^static id<MTLComputeCommandEncoder> q4m_encoder/ {on = 1} on && /dispatchThread/ {n++} END {print n}'
-  native/redmetal_qwen4.m` prints `2` (30 before). Then `$GPU bash scripts/build_qwen4_metal.sh` ends with `Built ...`.
+  native/redmetal_qwen4.m` prints `2` (30 before), and `grep -c n_disp native/redmetal_qwen4.m` prints `8` (29 before).
+  Then `$GPU bash scripts/build_qwen4_metal.sh` ends with `Built ...`.
   Commit `dev88: one place for every dispatch of the Qwen4 encoders`.
 - [ ] 2. Add the field `verify_conc` and this test, and call it in `suite()` by adding
   `|| conc_check(path, &verify_fused, 12u, 1) || conc_check(path, &with_verify, 12u, 0)` to `rc3` (1143).
@@ -517,14 +548,16 @@ static int conc_check(const char *path, const rl_qwen4_fixture *fx, uint32_t sta
 
 - [ ] 3. Run `$GPU bash scripts/build_qwen4_metal.sh`. It must fail with
   `expert rows side by side on 0 layers (serial 0, control 0), expected 2080`.
-- [ ] 4. Read the two switches (Decisions). Split `q4m_route_experts` and write the row loop:
+- [ ] 4. Group 1. Add the enum and the two group helpers and read the two switches (Decisions). Open the group: in
+  `q4m_ffn_pre`'s verify branch, between the `q4_sh_gu2` dispatch and `q4m_mm(g, &t->sh_down, ...)`, add
+  `q4m_group_open(g, Q4G_EXPERTS);`. Split `q4m_route_experts` and write the row loop, which closes it:
 
 ```objc
 int routed = -1;
 if (g->enc_conc) {
     for (uint32_t r = 0; r < n; ++r) q4m_route_row(g, in, l, r);
     q4m_group_close(g, Q4G_EXPERTS);
-    routed = q4m_experts_rows(g, in, l, n, error, cap);
+    /* step 5: routed = q4m_experts_rows(g, in, l, n, error, cap); */
     if (routed < 0) for (uint32_t r = 0; routed != 0 && r < n; ++r) routed = q4m_experts_row(g, in, l, r, error, cap);
 } else for (uint32_t r = 0; routed != 0 && r < n; ++r) {
     q4m_route_row(g, in, l, r);
@@ -533,27 +566,30 @@ if (g->enc_conc) {
 if (!routed) goto out;
 ```
 
-  With `q4m_experts_rows` returning -1 for now, the test must fail with the same line as in step 3: the control run
-  (`GROUPS=0`) is then already bit-identical to the serial encoder.
-- [ ] 5. Write `redmetal_topk_pool_encode_device_hc_rows` and call it from `q4m_experts_rows`. Bindings: gate/up exactly as
-  `encode_device_into_impl` binds it (1983 to 1997) with pipeline `spec ? spec[0] : p->_gateupGPipeline`, down exactly as
+  The test must fail with the same line as in step 3: all three runs are then already bit-identical to the serial
+  encoder, and only the counter is missing.
+- [ ] 5. Groups 2 and 3. Write `redmetal_topk_pool_encode_device_hc_rows` and `q4m_experts_rows`, which calls it, and put the
+  call into the row loop. Bindings: gate/up exactly as `encode_device_into_impl` binds it (1983 to 1997) with pipeline `spec ? spec[0] : p->_gateupGPipeline`, down exactly as
   `redmetal_topk_pool_encode_device_hc` (2081 to 2098) with `spec ? spec[1] : p->_downHcPipeline`; the refusals are
   that function's own, plus those in the comment above. Offsets that depend on the row are the ones of the table; buffer
   5 is `_actBuffer` at `r * top_k * ffn_size * 4`. The test passes. Commit
   `dev88: experts of a verify pass's rows side by side (RL_QWEN4_VERIFY_CONC, off)`.
 - [ ] 6. Prove that the test sees a missing barrier: delete the barrier between the two loops of the TK function, run
   `$GPU bash scripts/build_qwen4_metal.sh`, expect `the pass of ... rows at position ... differs from the serial one`,
-  put it back. The same with the `q4m_group_close` after the routes. If a mutation passes, raise `CONC_ROUNDS` to 100
-  and try again; if it still passes, write in the report that the test does not see that barrier.
+  put it back. Then the barrier between the routes and gate/up: replace `q4m_group_close(g, Q4G_EXPERTS);` in the row loop by
+  `g->grp_open = 0;` (the group ends, its barrier is not encoded; deleting the line instead would leave the group open and
+  remove every later barrier of the pass), expect the same failure, put it back. If this second one passes, first look for
+  the `q4m_group_open` of step 4: without it every route keeps a barrier of its own. If a mutation still passes, raise
+  `CONC_ROUNDS` to 100 and try again; if it passes then too, write in the report that the test does not see that barrier.
 - [ ] 7. In `scripts/build_qwen4_metal.sh` add `RL_QWEN4_VERIFY_CONC=1` to the variables of the second run, so that every
   existing check (`verify_check` at depth 1 and 2, `r4_check`, `mark_check`, ...) also runs on the concurrent pass. In
   `metal_verify` read the stats after the passes and print, as the end of its last line,
-  `; expert rows side by side on %llu layers`. Both suite runs pass. Commit
+  `; expert rows side by side on %llu layers`; in `generate` add the line of the Decisions. Both suite runs pass. Commit
   `dev88: the Qwen4 Metal suite also runs with concurrent verify passes`.
 - [ ] 8. Real model, bit for bit, three places (build with `$GPU bash scripts/build_qwen4.sh` first):
 
 ```bash
-IDS=tests/fixtures/qwen4_long_ids.txt; O="$DEV88_OUT/D1"
+IDS=tests/fixtures/qwen4_long_ids.txt; O="$DEV88_OUT/D1"; mkdir -p "$O"
 V() { $GPU env RL_QWEN4_VERIFY_CONC=1 .deps/redmetal/redlite-qwen4 metal-parity "$MODEL" --ple "$PLE" --verify --mtp-depth "$1" --cache-mib 18432 --tokens "$2" "${@:3}"; }
 V 2 @tests/fixtures/qwen4_parity_chat_ids.txt                          | tee "$O/verify_short.txt"
 V 1 @tests/fixtures/qwen4_parity_chat_ids.txt                          | tee "$O/verify_short_d1.txt"
@@ -562,10 +598,13 @@ V 2 @$IDS --state-from 2345                                            | tee "$O
 ```
 
   Each prints `MTP verify, depth ...: OK:` and `0 not bit-identical`, and a count of layers that is 40 times its
-  number of passes. A count of 0 means the real file took the fallback and the measurement would measure nothing.
+  number of passes (the first: 29 passes, 1160 layers). A count of 0 means the real file took the fallback and the
+  measurement would measure nothing.
 - [ ] 9. Measure (below), then write the verdict in the result page and commit it.
 - [ ] 10. Only if D1 passes: `$GPU scripts/dev/local_ci.sh` prints `LOCAL CI: PASS` (it also builds every native tool), then,
-  because TK was touched, the Qwen3-Next regression ends with `fail=0` in its line `regression summary:`:
+  because TK was touched, the Qwen3-Next regression ends with `fail=0` in its line `regression summary:`. The three
+  real-model checks that section 4 of the master asks for Qwen4 Metal code are not run here but in D2, on the same branch:
+  D1 is never handed over for a merge by itself, and its switch is off.
 
 ```bash
 $GPU env REDLITE_LLAMA_DIR="$REDLITE_MAIN/.deps/llama.cpp" scripts/regress_m4.sh \
@@ -581,7 +620,8 @@ from the worktree's root:
 #!/usr/bin/env python3
 """passes_ab.py OUT_DIR [--chars N] [--reps 5] LABEL=VAR=VALUE[,VAR=VALUE] ...   (dev88 D1 to D3; run through $GPU)
 RL_QWEN4_PROFILE=1 of a greedy run in which every pass has three rows, the variants alternated (A B C, C B A, ...). The
-first variant is the baseline. --chars N: the first N characters of a repository document go before the request."""
+first variant is the baseline; every variant sets RL_QWEN4_VERIFY_CONC, and a run whose side-by-side counters do not fit
+its switches stops the script. --chars N: the first N characters of a repository document go before the request."""
 import argparse, os, re, statistics, subprocess, sys  # noqa: E401
 from pathlib import Path
 
@@ -597,9 +637,9 @@ a.out.mkdir(parents=True, exist_ok=True)
 prompt = Path("docs/REDLITE_DEV20_BATCHED_PREFILL.md").read_text()[:a.chars] + "\n\n" * bool(a.chars) + CODE
 
 
-def run(name, env, mtp=("--mtp", "--mtp-depth", "2", "--mtp-pmin", "0")):
+def run(name, env, mtp=("--mtp", "--mtp-depth", "2", "--mtp-pmin", "0"), text=prompt):
     err = a.out / f"{name}.err"
-    cmd = [".deps/redmetal/redlite-qwen4", "generate", os.environ["MODEL"], "--ple", os.environ["PLE"], "--prompt", prompt, "--chat",
+    cmd = [".deps/redmetal/redlite-qwen4", "generate", os.environ["MODEL"], "--ple", os.environ["PLE"], "--prompt", text, "--chat",
            "--metal", "--cache-mib", "18432", "--max-tokens", "300", "--batch", "512", *mtp]
     with open(err, "w") as f:
         subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=f, check=True, env={**os.environ, "RL_QWEN4_PROFILE": "1", **env})
@@ -612,21 +652,33 @@ def parse(t):
         return float(m[1]) if m else 0.0
     return {"wall": num(r"wall ([\d.]+) ms"), "gpu": num(r"GPU busy ([\d.]+) ms"), "tps": num(r"steps in [\d.]+ s \(([\d.]+) tokens/s\)"),
             "passes": num(r"MTP speculation, depth 2: (\d+) passes"), "three": num(r"passes \((\d+) of three tokens\)"),
+            "experts": num(r"expert rows side by side on (\d+) layers"), "attention": num(r"attention rows on (\d+)"),
             "ids": re.search(r"^generated ids: .*$", t, re.M)[0]}
+
+
+def overlapped(env, r):
+    """The counters agree with the switches (without RL_QWEN4_VERIFY_GROUPS only the experts are looked at)."""
+    on, groups = env["RL_QWEN4_VERIFY_CONC"] == "1", env.get("RL_QWEN4_VERIFY_GROUPS")
+    mask = int(groups or "1", 0)
+    return (r["experts"] > 0) == (on and bool(mask & 1)) and (groups is None or (r["attention"] > 0) == (on and bool(mask & 2)))
 
 
 def main():
     var = [(v.split("=", 1)[0], dict(x.split("=", 1) for x in v.split("=", 1)[1].split(","))) for v in a.variants]
-    run("warm", {}, ())   # discarded
-    plain = run("plain", {}, ())
-    print(f"plain decode {plain['tps']:.1f} tok/s")
-    if plain["tps"] < 70:
+    if any("RL_QWEN4_VERIFY_CONC" not in env for _, env in var):
+        sys.exit("every variant must set RL_QWEN4_VERIFY_CONC")
+    run("warm", {}, (), CODE)   # discarded
+    state = run("state", {}, (), CODE)   # the machine's state is judged on the short prompt: past 2048 positions 62 to 67 tok/s is normal
+    print(f"plain decode, short prompt: {state['tps']:.1f} tok/s")
+    if state["tps"] < 70:
         sys.exit("the machine is not in its normal state (master, section 4): wait and start again")
+    plain = run("plain", {}, ()) if a.chars else state   # the ids every pass must give
     res = {n: [] for n, _ in var}
     for i in range(a.reps):
         for n, env in var if i % 2 == 0 else var[::-1]:
             r = run(f"{i}_{n}", env)
             assert r["three"] and r["passes"] - r["three"] <= 1 and r["ids"] == plain["ids"], (i, n, "other ids, or passes of two rows")
+            assert overlapped(env, r), (i, n, r["experts"], r["attention"], "the rows did not overlap as the switches say")
             res[n].append(r)
     base = statistics.median(r["wall"] for r in res[var[0][0]]), statistics.median(r["gpu"] for r in res[var[0][0]])
     for n, _ in var:
@@ -644,28 +696,35 @@ $GPU python3 "$DEV88_OUT/D1/passes_ab.py" "$DEV88_OUT/D1/ab" \
   A=RL_QWEN4_VERIFY_CONC=0 B=RL_QWEN4_VERIFY_CONC=1,RL_QWEN4_VERIFY_GROUPS=1 C=RL_QWEN4_VERIFY_CONC=1,RL_QWEN4_VERIFY_GROUPS=0
 ```
 
-Five runs of each, alternated, 300 tokens; the baseline A must read 24.6 ms within 0.5. The script fails if any run writes
-other ids.
+Five runs of each, alternated, 300 tokens. The script fails if any run writes other ids or its rows did not overlap as its
+switches say. A between 24.1 and 26.5 ms is normal (24.60 and 25.96 were both recorded on 2026-12-23). Outside that range
+run the series once more on another occasion; if A stays there, report it and judge as usual, because the verdict uses only
+the difference between A and B of the same series.
 
 | Result | Verdict |
 | --- | --- |
 | B's median wall is at least 0.40 ms under A's, its GPU busy at least 0.20 ms under, step 8 clean | D1 passes: go to D2 |
 | anything else | D1 is killed |
 
+If the difference is 0.40 ms or more but smaller than A's spread, run the series once more and judge by the medians of all
+ten runs of each.
+
 C is not part of the verdict; it goes in the write-up. C slower than A means the encoder type itself costs, and B - C is
 what the overlap gains. Estimate, not a promise: ten dependent dispatches per layer become three, 280 fewer in 40 layers,
 and a dependent dispatch costs about 1.7 µs (`docs/WHAT_DID_NOT_WORK.md`, line 79), so about 0.5 ms, plus whatever the
-memory system gives to overlapping reads and minus what C shows.
+memory system gives to overlapping reads and minus what C shows. A saving under 0.60 ms passes D1 but cannot reach D2's bar
+by itself; D2's "Measurement" has the arithmetic and says what happens then.
 
 **Stop rule.** A bit difference in step 8 that is not found in two honest attempts: killed. Killed for whatever reason:
-`git revert --no-edit` the package's three code commits, newest first (the wrappers of step 1 too: nothing else needs
-them), run `$GPU bash scripts/build_qwen4_metal.sh` once more, keep only the result page. D2 and D3 do not start.
+`git revert --no-edit` the package's three code commits (steps 1, 5 and 7), newest first (the wrappers of step 1 too:
+nothing else needs them), run `$GPU bash scripts/build_qwen4_metal.sh` once more, keep only the result page. D2 and D3 do not start.
 
 **Traps**
 
 - Do not judge by `RL_QWEN4_PROFILE=2`: it ends the command buffer at every stage, so group 1 is cut in two and the
-  stages cannot overlap. Use it once, to see that it still works: `RL_QWEN4_PROFILE=2 RL_QWEN4_VERIFY_CONC=1` on the
-  script's command must write the same ids.
+  stages cannot overlap. Use it once, to see that it still writes the same ids (the times it prints are 0 or meaningless):
+  `$GPU python3 "$DEV88_OUT/D1/passes_ab.py" "$DEV88_OUT/D1/p2" --reps 1 A=RL_QWEN4_PROFILE=2,RL_QWEN4_VERIFY_CONC=1`. The
+  variable must stand inside the variant: the script sets profile 1 over an exported one.
 - Without `--batch` the prompt's single steps enter the averages and the "pass" looks about 2 ms cheaper than it is
   (`docs/WHAT_DID_NOT_WORK.md`, line 716).
 - An `enc` variable taken before a call that may split (profile 2) is stale after it. The wrappers use `g->enc`; bind on
@@ -684,30 +743,34 @@ A, B and C medians> | <what C says about the encoder's own cost> |`.
 ## WP D2: Verify pass on a concurrent encoder
 
 **Outcome.** Generation with two drafts is more than 2 % faster in the native server with the same answers, or the switch
-and its code are gone.
+stays off.
 
 **Files**
 
 - Modify `native/redmetal_qwen4.m`: the line that reads `RL_QWEN4_VERIFY_CONC` (D1).
 - Modify `scripts/build_qwen4_metal.sh`: its second run.
-- Modify `scripts/dev/qwen4_mtp_depth_bench.py`: `run_server` (90) and `main` (137).
+- Modify `scripts/dev/qwen4_mtp_depth_bench.py`: `run_server` (90) and `main` (127).
 - Create `tests/test_qwen4_depth_bench.py`.
 
-**Interfaces.** Consumes D1's switch, `conc_check`, `passes_ab.py` and `stats.verify_conc`; C1 and C2 merged in `main`.
-Produces `variants(ab)` and `--ab VAR` of the bench (D3 uses it), and `RL_QWEN4_VERIFY_CONC` on by default.
+**Interfaces.** Consumes D1's switch, `conc_check`, `passes_ab.py` and `stats.verify_conc`; C1 and C2, which the integrator
+merges into the branch. Produces `variants(ab)` and `--ab VAR[=V0,V1]` of the bench (D3 uses it), and a verdict: "kept"
+(`RL_QWEN4_VERIFY_CONC` on by default), "not kept alone" (off, D3 may still add to it) or "not kept".
 
 **Decisions**
 
-- `g->vconc = !vc || atoi(vc) != 0;`. `RL_QWEN4_VERIFY_CONC=0` restores the serial pass.
-- The suite's second run then sets `RL_QWEN4_VERIFY_CONC=0`, so the serial pass stays tested.
+- The code is measured before the default changes: every command sets the switch. Only a "kept" flips it.
+- The flip: `g->vconc = !vc || atoi(vc) != 0;`. `RL_QWEN4_VERIFY_CONC=0` restores the serial pass, and the suite's second
+  run then sets it to `0`, so the serial pass stays tested.
 - The bench can today compare only depth 1 with depth 2, without the launcher's gate. `--ab VAR` compares `VAR=0` with
-  `VAR=1` on servers started as the launcher starts them. In the module, above `run_server`:
+  `VAR=1`, and `--ab VAR=V0,V1` two other values, on servers started as the launcher starts them. In the module, above
+  `run_server`:
 
 ```python
 def variants(ab):
     """The two configurations that alternate: (label, server arguments after --mtp, environment)."""
-    if ab:   # one switch, at the setting of `redlite serve --qwen4 --native` (redlite/runner.py)
-        return [(f"{ab}={v}", ["--mtp-depth", "2", "--mtp-pmin1", "0.7"], {ab: v}) for v in "01"]
+    if ab:   # one variable, at the setting of `redlite serve --qwen4 --native` (redlite/runner.py)
+        var, _, values = ab.partition("=")
+        return [(f"{var}={v}", ["--mtp-depth", "2", "--mtp-pmin1", "0.7"], {var: v}) for v in (values or "0,1").split(",")]
     return [("Depth 1", [], {}), ("Depth 2", ["--mtp-depth", "2"], {})]
 ```
 
@@ -715,16 +778,19 @@ def variants(ab):
   environment goes to `Popen(env={**os.environ, **variant[2]})`. The first variant runs the discarded warm-up; the order
   stays 1 2, 2 1, 1 2. The labels replace "Depth 1" and "Depth 2" in the table head, the progress lines and the last line.
   Log files are `r{round}_v{1,2}.log`. `result.json` keeps `depth1` and `depth2` without `--ab`; with it these two keys
-  are `off` and `on`, and `"ab": VAR` is added.
+  are `first` and `second`, and `"ab"` holds the option's text.
 - The number that decides is the bench's last line, the geometric mean over the eight requests of the ratio of medians.
 
 **Steps**
 
-- [ ] 1. Merge `main` (with C1 and C2) into the branch. Repeat D1's `awk` check: it must still print `2`; a dispatch or
-  an encoder that track C added below `q4m_encoder` goes through the wrappers too. Then
+- [ ] 1. Precondition: the integrator has merged `main` with C1 and C2 into the branch. `grep -c RL_QWEN4_GROW
+  native/redmetal_qwen4.m` prints a number above 0; if it prints 0, stop and ask for the merge, do not merge yourself.
+  Repeat D1's `awk` check: it must still print `2`; a dispatch or an encoder that track C added below `q4m_encoder` goes
+  through the wrappers too (commit `dev88: track C's dispatches go through the wrappers`, if there are any). Then
   `$GPU bash scripts/build_qwen4_metal.sh` passes.
-- [ ] 2. Write `tests/test_qwen4_depth_bench.py`, loading the bench as `tests/test_polyglot_eval.py` loads its script; run
-  it and see it fail (`has no attribute 'variants'`):
+- [ ] 2. Write `tests/test_qwen4_depth_bench.py`, loading the bench as `tests/test_polyglot_eval.py` loads its script, with
+  `from unittest import mock`, `from pathlib import Path` and `from redlite import runner`; run it and see it fail (`has no
+  attribute 'variants'`):
 
 ```python
 class DepthBenchTests(unittest.TestCase):
@@ -737,25 +803,40 @@ class DepthBenchTests(unittest.TestCase):
         for v in (off, on):
             self.assertEqual(v[1], cmd[cmd.index("--mtp") + 1:])
 
+    def test_ab_takes_two_values(self):
+        self.assertEqual([v[2] for v in bench.variants("RL_QWEN4_VERIFY_GROUPS=1,3")],
+                         [{"RL_QWEN4_VERIFY_GROUPS": "1"}, {"RL_QWEN4_VERIFY_GROUPS": "3"}])
+
     def test_without_ab_depth_1_and_2_are_compared(self):
         self.assertEqual(bench.variants(None), [("Depth 1", [], {}), ("Depth 2", ["--mtp-depth", "2"], {})])
 ```
 
-- [ ] 3. Implement `variants`, `run_server` and `--ab` (default `None`, help: `compare VAR=0 with VAR=1 at the launcher's
-  setting instead of the two depths`). The tests pass; `python3 scripts/dev/qwen4_mtp_depth_bench.py --help` shows it. Commit
+- [ ] 3. Implement `variants`, `run_server` and `--ab` (default `None`, metavar `VAR[=V0,V1]`, help: `compare two values of an
+  environment variable (0 and 1) at the launcher's setting instead of the two depths`). The tests pass; `python3
+  scripts/dev/qwen4_mtp_depth_bench.py --help` shows it. Commit
   `dev88: the MTP bench compares one switch at the launcher's setting (--ab)`.
-- [ ] 4. Flip the default and the suite's second run. `$GPU bash scripts/build_qwen4_metal.sh` passes. Commit
-  `dev88: verify passes on a concurrent encoder by default`.
-- [ ] 5. Build the tools (`$GPU bash scripts/build_qwen4.sh`, `bash scripts/build_qwen4_server.sh`) and repeat D1's step 8 without
-  the variable.
-- [ ] 6. Measure (below). If the rule says no, go to the stop rule and skip step 7.
-- [ ] 7. The full checks of "Acceptance".
-
-**Acceptance**
+- [ ] 4. Bit for bit on the merged code. Build the tools (`$GPU bash scripts/build_qwen4.sh`, `bash
+  scripts/build_qwen4_server.sh`), repeat D1's step 8, then the second model file, whose expert and dense types differ:
 
 ```bash
-REDLITE_QWEN4_PLE="$PLE" REDLITE_QWEN4_CACHE_MIB=17408 $GPU scripts/dev/qwen4_metal_check.sh "$MODEL" --long   # over an hour, exit 0
+$GPU env RL_QWEN4_VERIFY_CONC=1 .deps/redmetal/redlite-qwen4 metal-parity "$MODEL_Q4" --verify --mtp-depth 2 \
+  --cache-mib 23552 --tokens @tests/fixtures/qwen4_parity_chat_ids.txt     # its n-gram table is part 2 beside it: no --ple
+```
+
+  Expected: `OK:`, 29 passes, `0 not bit-identical`, `expert rows side by side on 1160 layers`.
+- [ ] 5. Measure and give the verdict (below). If it is not "kept", go to the stop rule and skip steps 6 and 7.
+- [ ] 6. Flip the default and the suite's second run. `$GPU bash scripts/build_qwen4_metal.sh` passes. Commit
+  `dev88: verify passes on a concurrent encoder by default`. Build the tools again.
+- [ ] 7. The full checks of "Acceptance".
+
+**Acceptance.** The verdict is written down with its numbers. If it is "kept", all of these pass, with no variable set:
+
+```bash
+# the three real-model checks of track C's page
+REDLITE_QWEN4_PLE="$PLE" REDLITE_QWEN4_CACHE_MIB=18432 $GPU scripts/dev/qwen4_metal_check.sh "$MODEL" --long   # over an hour, exit 0
 $GPU python3 scripts/dev/qwen4_server_check.py "$MODEL" --ple "$PLE" --mtp --mtp-depth 2                      # QWEN4 SERVER CHECK: YES
+$GPU python3 scripts/dev/qwen4_server_check.py "$MODEL" --ple "$PLE" --state --mtp                            # QWEN4 STATE CHECK: YES
+# the native gate and Qwen3-Next, which shares TK
 $GPU scripts/dev/local_ci.sh                                                                                  # LOCAL CI: PASS
 $GPU env REDLITE_LLAMA_DIR="$REDLITE_MAIN/.deps/llama.cpp" scripts/regress_m4.sh \
   "$REDLITE_MAIN/models/Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2_XXS.gguf" --quick                                 # fail=0
@@ -764,29 +845,50 @@ $GPU env REDLITE_LLAMA_DIR="$REDLITE_MAIN/.deps/llama.cpp" scripts/regress_m4.sh
 The first must show `OK` on `qwen4.metal_verify`, `qwen4.metal_verify_d2` and `qwen4.metal_verify_d2_2545` with `0 not
 bit-identical`, and on `qwen4.metal_mtp_greedy` and `qwen4.metal_mtp2_greedy`.
 
-**Measurement**
+**Measurement.** First the profile, on the merged code; it also checks the state of the machine:
 
 ```bash
 $GPU python3 "$DEV88_OUT/D1/passes_ab.py" "$DEV88_OUT/D2/ab" A=RL_QWEN4_VERIFY_CONC=0 B=RL_QWEN4_VERIFY_CONC=1
+```
+
+What that number can become in the bench, computed from the passes and speeds recorded at the launcher's setting
+([REDLITE_DEV87_GATE.md](REDLITE_DEV87_GATE.md), series 3, `d2g`):
+
+| B under A, three-row pass | geometric mean if every pass had three rows (the ceiling) | with the agent suite's mix |
+| --- | --- | --- |
+| 0.40 ms | +1.3 % | +1.1 % |
+| 0.50 ms | +1.6 % | +1.3 % |
+| 0.60 ms | +2.0 % | +1.6 % |
+| 0.75 ms | +2.5 % | +2.0 % |
+
+(The mix: 47,280 of 75,202 passes had three rows; a two-row pass is counted at half the saving, an estimate.) So under
+0.60 ms the bench cannot reach its bar and is not run. At 0.60 ms or more:
+
+```bash
 $GPU python3 scripts/dev/qwen4_mtp_depth_bench.py "$MODEL" --ple "$PLE" --out "$DEV88_OUT/D2/bench" --ab RL_QWEN4_VERIFY_CONC
 ```
 
-The first also checks the state of the machine (plain decode at 70 tok/s or more). The second runs three alternated
-rounds after a discarded server.
+Three alternated rounds after a discarded server, about 25 minutes.
 
 | Result | Verdict |
 | --- | --- |
-| geometric mean above +2.0 %, no answer differs, no request slower than -1 %, B at least 0.40 ms under A in the profile | kept |
-| no answer differs, geometric mean between 0 and +2.0 % | not kept |
+| B at least 0.60 ms under A in the profile, geometric mean above +2.0 %, no answer differs, no long request slower than -2 % | kept |
+| B 0.40 to 0.60 ms under A; or 0.60 ms and more with a geometric mean between 0 and +2.0 %; no answer differs, no long request slower than -2 % | not kept alone |
 | anything else | not kept |
 
-Know before you run it that the bar is high: 0.40 ms is 1.5 % of a 27.4 ms pass, and passes of two rows and gated single
-steps gain less or nothing. A D1 that only just passed will probably end in the second line. The bar does not move.
+A long request is one that generated 160 tokens or more. The agent turn generates 28: its median moves by 3 % between two
+series of one setting (89.6 and 86.9 tok/s in REDLITE_DEV87_GATE.md), so it is reported and counts only in the mean. If a long
+request is slower than -2 %, run that one once more with `--only "<its name>" --rounds 6` before the verdict; the longer
+run counts.
 
-**Stop rule.** Not kept: put the default back to 0 (`git revert` of step 4), leave the branch unmerged and report. The
-integrator decides whether D3's groups are measured on the switch before the code is removed. If they are not, revert D1's
-code commits, keep the bench commit and the result page. A bit difference or a wrong answer at any point: not kept, and the
-report says which check found it.
+**Stop rule**
+
+- **Not kept alone:** the switch stays at 0, the branch stays unmerged, the report gives both numbers. The integrator
+  decides whether D3's groups are added before the code is given up; D3 then ends with this package's measurement of the sum.
+- **Not kept,** or not kept alone and no D3: do not revert on this branch, because code of track C may use the wrappers by
+  now. Leave `dev88/verify-conc` unmerged as the record, make the branch `dev88/verify-bench` from `main`, `git cherry-pick` the
+  bench commit of step 3 onto it and commit the result page there. That branch is what you hand over.
+- A bit difference or a wrong answer at any point: not kept, and the report says which check found it.
 
 **Traps**
 
@@ -795,14 +897,18 @@ report says which check found it.
 - A server started without `--mtp-pmin1 0.7` measures another mix of passes than users get.
 - After hours of GPU load the same binary reads 5 % less ([REDLITE_DEV87_VERIFY.md](REDLITE_DEV87_VERIFY.md), "Server
   numbers"). Alternation is what protects the comparison: never compare with a number of another session.
+- `--only code` matches two requests, "code" and "code, thinking": read the row you wanted.
 
-**Result page.** Section "On by default" (or "Not kept"): the bench's table, the profile medians, the checks run. "Entries
-for shared files": CHANGELOG "Qwen4 MTP: a pass of two or three tokens runs its rows' experts side by side
-(`RL_QWEN4_VERIFY_CONC=0` restores the old pass); bit-identical; <+X %> on eight requests on the M4 Max 48 GiB"; CLAUDE.md
-`RL_QWEN4_VERIFY_CONC=0 ...   # dev88 A/B: MTP verify passes on a serial encoder (default: concurrent, the rows' experts side
-by side; docs/REDLITE_DEV88_VERIFY.md)` and, for the bench, `--ab VAR`; a new record
-`benchmarks/m4max-dev88-qwen4-verify-conc.json` made from `result.json`; if not kept, D1's row for
-`docs/WHAT_DID_NOT_WORK.md` with the bench's numbers added.
+**Result page.** Section "On by default" (or "Not kept"): the profile medians, the bench's table, the verdict, the checks
+run. "Scope boundary": measured on the M4 Max 48 GiB with `$MODEL` only, bit-checked on `$MODEL` and `$MODEL_Q4`;
+`RL_QWEN4_VERIFY_CONC=0` is the way back. If kept, "Entries for shared files": CHANGELOG "Qwen4 MTP: a pass of two or three
+tokens runs its rows' experts side by side (`RL_QWEN4_VERIFY_CONC=0` restores the old pass); bit-identical; <+X %> on eight
+requests on the M4 Max 48 GiB"; CLAUDE.md `RL_QWEN4_VERIFY_CONC=0 ...   # dev88 A/B: MTP verify passes on a serial encoder
+(default: concurrent, the rows' experts side by side; docs/REDLITE_DEV88_VERIFY.md)` and, for the bench,
+`--ab VAR[=V0,V1]`. Also commit `benchmarks/m4max-dev88-qwen4-verify-conc.json` with the keys `id`
+(`dev88-qwen4-verify-conc`), `machine`, `os`, `date`, `model`, `command`, `source` (the result page), `profile_ms` (A's and B's
+five walls) and `bench` (the content of `result.json`). If not kept: D1's row for `docs/WHAT_DID_NOT_WORK.md` with this
+package's numbers added.
 
 ---
 
@@ -816,11 +922,14 @@ by side; docs/REDLITE_DEV88_VERIFY.md)` and, for the bench, `--ab VAR`; a new re
   (`/* the MTP verify: each row as its own decode step attends`, 2516), its three products (2476 to 2478),
   `case 13: if (k)` of `q4m_rowsv` (2195), the two products of `q4m_deltanet` (2329, 2330).
 - Modify `native/redlite_native_qwen4.h`: one more counter after `verify_conc`.
+- Modify `native/redlite_native_qwen4_cli.c`: the two places where D1 prints its counter.
 - Test: `conc_check` in `native/redlite_native_qwen4_metal_test.c`.
 
 **Interfaces.** Consumes D1's helpers (`q4m_group_open`, `q4m_group_close`, `enc_conc`, `vgroups`) and `passes_ab.py`, D2's
-default. Produces the group bits `Q4G_ATTN = 2, Q4G_Q5K = 4, Q4G_QKV = 8, Q4G_DN = 16` and
-`uint64_t verify_conc_attn;` (`/* dev88: attention layers of verify passes whose rows attended side by side */`).
+verdict ("kept" or "not kept alone") and `--ab VAR=V0,V1`. Produces the group bits `Q4G_ATTN = 2, Q4G_Q5K = 4,
+Q4G_QKV = 8, Q4G_DN = 16` and `uint64_t verify_conc_attn;` (`/* dev88: attention layers of verify passes whose rows attended
+side by side */`), which the CLI prints right after D1's text in both places as `, attention rows on %llu` (`passes_ab.py`
+reads it).
 
 **Decisions**
 
@@ -835,32 +944,48 @@ default. Produces the group bits `Q4G_ATTN = 2, Q4G_Q5K = 4, Q4G_QKV = 8, Q4G_DN
   - byte offsets `r * nb * nq * 2 * 4` into `attn_ml` and `r * nb * nq * D * 4` into `attn_acc`, in the split and in the merge;
   - only when it fits, `(NSUInteger)ntok * nb * nq * 8u <= g->attn_ml.length`, and `g->attn_gather` is on (the older
     kernels need three dependent dispatches per row). Otherwise the rows go one after the other at offset 0, as today.
-    The buffers are not enlarged. Track C may make them smaller: the test above is why that stays safe.
+    The buffers are not enlarged. Track C makes them smaller for contexts above 131072: the length test is why that stays
+    safe (the contexts of `conc_check`, 60 and 298, keep their size, so its counts hold).
 - **Q5_K.** `{the pair kernel on rows 0 and 1, the one-vector kernel on row 2}` in `case 13`, 39 matrices per pass.
 - **{q, k, v}** and **{qkvz, ba}**: the matrix products that read `mixed` and write different buffers. On the one-token
   step these two gained nothing (`docs/WHAT_DID_NOT_WORK.md`, line 46).
 - Groups may nest: a Q5_K `q` inside {q, k, v} opens its own bit, and the barrier comes when the last open bit closes.
 - The default of `RL_QWEN4_VERIFY_GROUPS` is the mask of the groups kept so far. At the end of the package the variable is
-  deleted, `vgroups` becomes a constant with the kept bits, `conc_check` loses its control run, and `RL_QWEN4_VERIFY_CONC` stays.
+  deleted, `vgroups` becomes a constant with the kept bits, `conc_check` loses its control run and its `groups` parameter,
+  and `RL_QWEN4_VERIFY_CONC` stays. If attention was dropped, `verify_conc_attn`, its printing and `conc_check`'s `attn`
+  parameter go too.
 
 **Steps**
 
-- [ ] 1. D0 said that D3 has a basis (its table "how to read it"), or the integrator asked for it. If not, stop here.
-- [ ] 2. Test first. Two fixtures in `suite()` before `rc3`, and two more calls. Add a parameter
-  `const char *groups` to `conc_check` for its last run (`"1"` in the two calls of D1, `"3"` here), and let it require
-  `got.st.verify_conc_attn > 0` when that mask has bit 2 and `start == 250u`, and `== 0` in the other two runs.
+- [ ] 1. Start only if D0's T is 5.0 ms or more (its table "how to read it") or the integrator asked for D3, and D2's
+  verdict is "kept", or "not kept alone" and the integrator said to go on. If not, stop here.
+- [ ] 2. Extend the test, still green. `conc_check` gets two more parameters, `const char *groups, uint64_t attn`: the mask
+  of its last run (instead of the fixed `"1"`) and the `verify_conc_attn` that run must have; in the other two runs it must be
+  0. The failure text is `attention rows side by side on %llu layers, expected %llu`. Add the counter to the header (nothing
+  counts yet) and to the two prints of the CLI. Two fixtures in `suite()` before `rc3`, and five calls in place of D1's two:
 
 ```c
 rl_qwen4_fixture conc_dense = verify_fused;   /* dev88: positions 250 to 279, heads of 256 values as the real files: */
 conc_dense.head_dim = 256u; conc_dense.idx_top_k = 512u;   /* every position attended, the split from position 256 on */
 rl_qwen4_fixture conc_kept = conc_dense;
 conc_kept.idx_top_k = 160u;                   /* past the top-k: 160 kept positions, two blocks of 128 per row */
-/* in rc3: */ || conc_check(path, &conc_dense, 250u, 1, "3") || conc_check(path, &conc_kept, 250u, 1, "3")
+/* in rc3: */
+|| conc_check(path, &verify_fused, 12u, 1, "1", 0u) || conc_check(path, &with_verify, 12u, 0, "1", 0u)   /* D1's: never change */
+|| conc_check(path, &conc_dense, 250u, 1, "1", 0u) || conc_check(path, &conc_kept, 250u, 1, "1", 0u)
+|| conc_check(path, &verify_fused, 12u, 1, "1", 0u)   /* these three get every new group's mask */
 ```
 
-  Add the counter to the header (always 0). `$GPU bash scripts/build_qwen4_metal.sh` fails on the counter only: the bit
-  comparisons of the new positions already pass with D1's groups. If they do not, stop: D1 has a bug above 256 positions.
-- [ ] 3. Attention. Give `q4m_attn_cells` two more parameters, `uint32_t nb, int phases` (bit 1: split, bit 2: merge; the
+  `$GPU bash scripts/build_qwen4_metal.sh` passes: D1's groups are then checked above 256 positions too. If a bit comparison
+  fails, stop: D1 has a bug there. Commit `dev88: concurrent verify passes checked above 256 positions`.
+- [ ] 3. The failing test for attention: the last three calls become
+
+```c
+|| conc_check(path, &conc_dense, 250u, 1, "3", 520u) || conc_check(path, &conc_kept, 250u, 1, "3", 520u)   /* 10 rounds, 13 passes, 4 attention layers */
+|| conc_check(path, &verify_fused, 12u, 1, "3", 240u)   /* context 60: only the 6 passes of two rows have room */
+```
+
+  It fails with `attention rows side by side on 0 layers, expected 520`.
+- [ ] 4. Attention. Give `q4m_attn_cells` two more parameters, `uint32_t nb, int phases` (bit 1: split, bit 2: merge; the
   naive kernels run whole when bit 1 is set), and move the body of the verify loop's dense case into
   `static void q4m_attn_dense_row(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *t, uint32_t seq_len, uint32_t row, uint32_t nb, int phases)`
   (up to 256 positions: the whole kernel when bit 1 is set, nothing on bit 2). The step's call (2579) passes `0u, 3`. The loop:
@@ -880,47 +1005,68 @@ for (int ph = side ? 1 : 3; ph; ph = side && ph == 1 ? 2 : 0) {   /* side by sid
 g->stats.verify_conc_attn += (uint64_t)side;
 ```
 
-  The suite passes, D1's step 8 passes with `RL_QWEN4_VERIFY_GROUPS=3`. Mutation: bind row 1's partials at offset 0 again
-  and see `conc_check` fail from position 250; put it back.
-- [ ] 4. Measure the group and decide. Commit if kept (`dev88: verify rows attend side by side`), else `git checkout` the change
-  and keep the two new `conc_check` calls with mask `"1"`.
-- [ ] 5. The same for `Q4G_Q5K`, then `Q4G_QKV`, then `Q4G_DN`: a `q4m_group_open` before the first dispatch, a
-  `q4m_group_close` after the last, the mask in `conc_check` raised by the bit, suite, D1's step 8, measure, decide, commit
-  or remove. For `Q4G_QKV` and `Q4G_DN` open the group only when `g->vrows` is set (it is implied by `enc_conc`).
-- [ ] 6. Remove `RL_QWEN4_VERIFY_GROUPS` as decided, rerun the suite, D2's "Acceptance" and D2's two measurements once with
-  everything kept.
+  The suite passes. Mutation: bind row 1's partials at offset 0 again and see the `conc_check` that starts at 250 fail; put it
+  back. Build the tools and run D1's step 8 with `RL_QWEN4_VERIFY_GROUPS=3` beside `RL_QWEN4_VERIFY_CONC=1`.
+- [ ] 5. Measure the group and decide (below). Kept: commit `dev88: verify rows attend side by side`, with the default mask
+  now 3. Dropped: `git checkout -- native/`, which goes back to the commit of step 2, tests included.
+- [ ] 6. The same for `Q4G_Q5K`, then `Q4G_QKV`, then `Q4G_DN`. For each: raise the mask of the last three `conc_check` calls
+  by the bit (their `attn` stays 520, 520, 240 if attention was kept, else 0), put a `q4m_group_open` before the first
+  dispatch and a `q4m_group_close` after the last, suite, D1's step 8 with the mask, measure, decide, then commit
+  (`dev88: <group> side by side in verify passes`) or `git checkout -- native/`. These groups have no counter, so no test
+  notices a forgotten `q4m_group_open`: read the diff for it before measuring.
+- [ ] 7. The sum, if any group was kept: the second half of "Measurement".
+- [ ] 8. If D2's concurrent pass stays (kept then, or kept now with the sum): remove `RL_QWEN4_VERIFY_GROUPS` as decided, also
+  when every group was dropped. The suite passes; commit
+  `dev88: the groups of a verify pass are fixed`. Then D2's "Acceptance" on the final code.
 
-**Acceptance.** D2's list, on the final code.
+**Acceptance.** D2's list, on the final code, if D2 was kept or the sum is; otherwise D2's stop rule was followed.
 
-**Measurement.** For a group with bit G and the mask M kept so far, `RL_QWEN4_VERIFY_CONC` left at its default:
+**Measurement**
+
+*One group.* For a group with bit G and the mask M kept so far (numbers; for attention M is 1 and M+G is 3), the switch is
+set in both variants, whatever D2's verdict was:
 
 ```bash
-$GPU python3 "$DEV88_OUT/D1/passes_ab.py" "$DEV88_OUT/D3/G-short" A=RL_QWEN4_VERIFY_GROUPS=M B=RL_QWEN4_VERIFY_GROUPS=M+G
-$GPU python3 "$DEV88_OUT/D1/passes_ab.py" "$DEV88_OUT/D3/G-mid"  --chars 2400 A=... B=...    # about 800 tokens of prompt: above 256
-$GPU python3 "$DEV88_OUT/D1/passes_ab.py" "$DEV88_OUT/D3/G-long" --chars 7900 A=... B=...    # about 2500: past the indexer's top-k
+M=1; N=3; A=A=RL_QWEN4_VERIFY_CONC=1,RL_QWEN4_VERIFY_GROUPS=$M; B=B=RL_QWEN4_VERIFY_CONC=1,RL_QWEN4_VERIFY_GROUPS=$N
+$GPU python3 "$DEV88_OUT/D1/passes_ab.py" "$DEV88_OUT/D3/$N-short"             "$A" "$B"
+$GPU python3 "$DEV88_OUT/D1/passes_ab.py" "$DEV88_OUT/D3/$N-mid"  --chars 2400 "$A" "$B"    # about 800 tokens of prompt: above 256
+$GPU python3 "$DEV88_OUT/D1/passes_ab.py" "$DEV88_OUT/D3/$N-long" --chars 7900 "$A" "$B"    # about 2500: past the indexer's top-k
 ```
 
-(`M` and `M+G` are numbers: 1 and 3 for attention. The prompt's real length is in the `.err` files.) A group is kept if B's
-median wall is at least 0.10 ms under A's and the difference is larger than A's spread, in the short and in the mid
-run, and B is not slower than A in the long one. For the attention group the short run (most of it below 256 positions)
-only has to be not slower.
+The prompt's real length is in the `.err` files. In the long run plain decode is 62 to 67 tok/s, which is normal past 2048
+positions; the script judges the machine on the short prompt.
+
+A group is kept if B's median wall is at least 0.10 ms under A's and the difference is larger than A's spread, in the short
+and in the mid run, and B is not slower than A in the long one. For the attention group the short run (most of it below 256
+positions) only has to be not slower. This rule stands in place of the master's 2 % for a single group, which is too small to
+show in tok/s; what is claimed in tok/s is only the sum.
+
+*The sum,* with K the mask of all kept groups:
+
+- D2 was **kept**: one alternated bench of D2's code against D2 plus D3, in one session:
+  `$GPU env RL_QWEN4_VERIFY_CONC=1 python3 scripts/dev/qwen4_mtp_depth_bench.py "$MODEL" --ple "$PLE" --out "$DEV88_OUT/D3/bench" --ab RL_QWEN4_VERIFY_GROUPS=1,K`.
+  D3 is kept if the geometric mean is above 0, no answer differs and no long request is slower than -2 % (D2's rule for them).
+  Never compare with D2's earlier bench: the drift between sessions is larger than this gain.
+- D2 was **not kept alone**: D2's "Measurement" as written there, with its table and its bar of +2.0 %, now with K as the
+  default mask. "Kept" there keeps D2 and D3 together: do D2's step 6. Any other verdict ends the track with D2's stop rule
+  for "not kept". If no group was kept there is no sum to measure: the same stop rule.
 
 **Stop rule.** A group under its bar is removed at once, with its numbers written down. When two groups in a row are
-dropped, stop trying: the rest is smaller. If the final run of D2's bench is not above D2's own result, keep D2's
-code and drop all of D3.
+dropped, stop trying: the rest is smaller. If D2 was kept and the sum is not, `git revert --no-edit` the groups' commits, newest
+first, and go on with step 8: D2's code stays.
 
 **Traps**
 
 - Two rows with the same partial buffer give text that looks right and logits that are wrong in the last digits.
 - A pass can straddle position 256 (one row on the short kernel, two on the split) and the top-k (one row dense, two over kept
-  cells). `conc_dense` and `conc_kept` start at 250 for the first case; `verify_fused` from 12 has the second.
+  cells). `conc_dense` from 250 has the first case; `verify_fused` from 12 has the second, in its two-row pass at 32.
 - dev38 removed two more groups because their barriers were not on the critical path: 83.72 against 83.77 tok/s
   (`docs/WHAT_DID_NOT_WORK.md`, line 30). Expect at least two of these four to end the same way.
 - The Q5_K pair is probably bound by memory and not by its barrier: 12288 x 2048 takes 0.060 ms for the pair and 0.033 for the
   single ([REDLITE_DEV87_VERIFY.md](REDLITE_DEV87_VERIFY.md), "Kernels on their own"), and 17 MB in 0.033 ms is about 500 GB/s.
 
 **Result page.** Section "Attention, Q5_K, q/k/v, DeltaNet inputs": one row per group with bit, A and B medians at the
-three lengths, spread, kept or dropped; then the final bench. "Entries for shared files": the CHANGELOG line of D2
+three lengths, spread, kept or dropped; then the bench of the sum. "Entries for shared files": the CHANGELOG line of D2
 extended by the kept groups, one row for `docs/WHAT_DID_NOT_WORK.md` per dropped group.
 
 ---
@@ -967,8 +1113,9 @@ The 2.54 and 2.59 quoted elsewhere are ungated runs of 300 and 400 tokens of the
 - [ ] 4. Write the table (per request and in all: passes, tokens per pass, P1, P2 for every configuration) and the sentence
   that the reading below gives.
 
-**Acceptance.** Sixteen result lines (thirty-two with step 3); on `code` the native row has 223 passes and the llama.cpp row
-222, as in the records. If they do not, the build or the file is another one: find out which before reading the rest.
+**Acceptance.** Sixteen result lines (thirty-two with step 3); on `code` the native row has 221 to 225 passes (the record
+gives 2.69 tokens per pass, not a count) and the llama.cpp row 222. If they do not, the build or the file is another one:
+find out which before reading the rest.
 
 **Measurement: how to read it**
 
