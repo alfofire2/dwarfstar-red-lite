@@ -822,6 +822,13 @@ static int idx_once(const char *path, const char *sw, uint32_t n_top, idx_run *o
                     (unsigned long long)(s1.idx_mm - s0.idx_mm), want);
             goto out;
         }
+        const char *m1 = getenv("RL_QWEN4_IDX_M1");   /* the one-token chunk past the top-k: q4_idx_score_m1 unless switched off */
+        const uint32_t want1 = (!m1 || atoi(m1) != 0) && chunks[c] == 1u && (i0 + chunks[c]) / rl_qwen4_get_info(m)->kpool > n_top ? N_ATT : 0u;
+        if (s1.idx_m1 - s0.idx_m1 != want1) {
+            fprintf(stderr, "qwen4 metal test failed: block scores, chunk at %u: %llu dispatches of q4_idx_score_m1, expected %u\n", i0,
+                    (unsigned long long)(s1.idx_m1 - s0.idx_m1), want1);
+            goto out;
+        }
     }
     rc = 0;
 out:
@@ -850,7 +857,7 @@ static int idx_check(const char *path, const rl_qwen4_fixture *fx) {
     }
     for (uint32_t c = 0; c < 4u; ++c) { const double r = rel_diff(b.log[c], a.log[c], VOCAB, NULL); if (!(r <= lg)) lg = r; }
     CHECK(lay <= TOL && lg <= TOL, "block scores: streams differ by %.3e, logits by %.3e from the scalar kernel's, bound %.0e", lay, lg, TOL);
-    printf("redlite-qwen4 Metal block score test (blocks of %u, head size %u): OK (chunks of 3, 70, 1 and 57 tokens on q4_idx_score_mm, the one-token chunk not:\n"
+    printf("redlite-qwen4 Metal block score test (blocks of %u, head size %u): OK (chunks of 3, 70 and 57 tokens on q4_idx_score_mm, the one-token chunk on q4_idx_score_m1:\n"
            "  router ids and kept blocks equal to q4_idx_score's, streams %.2e, logits %.2e, bound %.0e)\n", fx->kpool, fx->head_dim, lay, lg, TOL);
     return 0;
 }

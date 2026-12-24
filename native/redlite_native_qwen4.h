@@ -134,6 +134,7 @@ typedef struct {
     uint64_t dn_r4;                        /* dev87: dispatches of q4_dn_state_r4 (RL_QWEN4_STATE_SG=2) */
     uint64_t attn_split;                   /* dev87: attention layers of a chunk that crossed the indexer's top-k, split in two */
     uint64_t idx_mm;                       /* dev87: prefill chunks' block scores on q4_idx_score_mm, one per attention layer (RL_QWEN4_IDX_MM) */
+    uint64_t idx_m1;                       /* dev87: a step's, a one-token chunk's or a verify pass's block scores on q4_idx_score_m1, one per attention layer (RL_QWEN4_IDX_M1) */
     uint32_t gpu_select;                   /* 1: past the indexer's top-k the kept blocks are chosen on the GPU (stage 6) */
     uint32_t ex_spec;                      /* dev87: layers whose fused expert kernels are compiled for their weight types */
     uint32_t kv_f16;                       /* dev87: the K/V rows are stored in half (RL_QWEN4_KV_F16=1) */
