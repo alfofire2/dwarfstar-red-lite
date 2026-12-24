@@ -18,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -295,7 +296,7 @@ HARD_TASKS = [
 SUITES = {"basic": TASKS, "repo": REPO_TASKS, "hard": HARD_TASKS}
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from redlite.worker import read_pi_events  # noqa: E402  (dev86: the same reader `redlite delegate` uses)
+from redlite.worker import kill_descendants, read_pi_events, server_ok  # noqa: E402  (dev86: the same reader `redlite delegate` uses)
 try:   # dev86: ten tasks hard enough to separate Qwen4 files and settings (scripts/dev/agent_tasks_xhard.py)
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from agent_tasks_xhard import XHARD_TASKS
@@ -440,7 +441,30 @@ def drive_claude(prompts: list, work: Path, args) -> tuple:
     return answer, rc, err, events
 
 
+class RunAbort(Exception):
+    """dev88: the run cannot go on; nothing is recorded for the task in progress and main() returns .code."""
+
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def server_answers(port: int, timeout: float = 600) -> bool:
+    """dev88: one real completion of one token. /health alone is not enough: a server out of GPU memory at load
+    answers it and fails every request."""
+    import urllib.request
+    body = {"model": "qwen4-35b-a3b", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}
+    request = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", json.dumps(body).encode(),
+                                     {"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as r:
+            return r.status == 200
+    except OSError:
+        return False
+
+
 def run_task(task: dict, args) -> dict:
+    local = args.driver in ("delegate", "review", "claude")   # dev88: the drivers whose model is behind args.port
     with tempfile.TemporaryDirectory() as d:
         work = Path(d)
         if task.get("repo"):
@@ -460,36 +484,40 @@ def run_task(task: dict, args) -> dict:
         log_start = Path(args.server_log).stat().st_size
         m0 = read_metrics(args.port)
         env = {**os.environ, "PI_CODING_AGENT_DIR": args.agent_dir, "PI_OFFLINE": "1"}
+        if local and not server_ok(args.port):
+            raise RunAbort(69, f"the server on port {args.port} does not answer: {task['id']} not run")
         from qwen4_bench import Energy   # dev86: GPU Joules of the whole machine while the task runs (scripts/dev/energy.c)
         energy = Energy(args.energy).__enter__()
-        t0 = time.monotonic()
-        answer, rc, err = "", 0, ""
-        prompts = task.get("prompts") or [task["prompt"]]
-        session = ["--no-session"] if len(prompts) == 1 else ["--session-dir", str(work / ".pi-sessions"), "--session-id", "eval"]
-        driven = None
-        if args.driver != "pi":
-            answer, rc, err, driven = (drive_claude if args.driver == "claude" else drive_delegate)(prompts, work, args)
-            prompts = []
-        for k, prompt in enumerate(prompts):   # several prompts: one pi session, continued
-            try:
-                extra = ["--append-system-prompt", args.append_system] if args.append_system else []
-                if args.thinking:
-                    extra += ["--thinking", args.thinking]
-                if args.qwen4:
-                    extra += ["--mode", "json"]
-                out = subprocess.run(["pi", "--provider", "redlite", "--model", args.model_id, *session, *extra,
-                                      "--no-extensions", "--no-skills", "--no-context-files", "-p", prompt],
-                                     cwd=work, env=env, stdin=subprocess.DEVNULL,   # pi -p reads a piped stdin
-                                     capture_output=True, text=True,
-                                     timeout=max(1, args.timeout - (time.monotonic() - t0)))
-                answer, rc, err = answer + out.stdout, out.returncode, out.stderr
-            except subprocess.TimeoutExpired as e:
-                rc = -1
-                answer += (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
-            if rc != 0:
-                break
-        wall = time.monotonic() - t0
-        energy.__exit__()
+        try:
+            t0 = time.monotonic()
+            answer, rc, err = "", 0, ""
+            prompts = task.get("prompts") or [task["prompt"]]
+            session = ["--no-session"] if len(prompts) == 1 else ["--session-dir", str(work / ".pi-sessions"), "--session-id", "eval"]
+            driven = None
+            if args.driver != "pi":
+                answer, rc, err, driven = (drive_claude if args.driver == "claude" else drive_delegate)(prompts, work, args)
+                prompts = []
+            for k, prompt in enumerate(prompts):   # several prompts: one pi session, continued
+                try:
+                    extra = ["--append-system-prompt", args.append_system] if args.append_system else []
+                    if args.thinking:
+                        extra += ["--thinking", args.thinking]
+                    if args.qwen4:
+                        extra += ["--mode", "json"]
+                    out = subprocess.run(["pi", "--provider", "redlite", "--model", args.model_id, *session, *extra,
+                                          "--no-extensions", "--no-skills", "--no-context-files", "-p", prompt],
+                                         cwd=work, env=env, stdin=subprocess.DEVNULL,   # pi -p reads a piped stdin
+                                         capture_output=True, text=True,
+                                         timeout=max(1, args.timeout - (time.monotonic() - t0)))
+                    answer, rc, err = answer + out.stdout, out.returncode, out.stderr
+                except subprocess.TimeoutExpired as e:
+                    rc = -1
+                    answer += (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+                if rc != 0:
+                    break
+            wall = time.monotonic() - t0
+        finally:
+            energy.__exit__()
         m1 = read_metrics(args.port)
         events = driven
         if args.qwen4 and driven is None:
@@ -554,10 +582,12 @@ def run_task(task: dict, args) -> dict:
         result.update({k: round(m1[k] - m0.get(k, 0.0), 2) for k in m1})
         for k in ("prompt_tokens", "completion_tokens", "cached_tokens", "draft_tokens", "draft_accepted"):
             result[k] = int(result.get(k, 0))
+    if local and not (server_ok(args.port) and (result["pass"] or server_answers(args.port))):
+        raise RunAbort(69, f"the server on port {args.port} stopped answering: {task['id']} not recorded")
     return result
 
 
-def main() -> int:
+def main(argv: list | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--server-log", required=True, help="the server's stderr, appended to while the tasks run")
     ap.add_argument("--port", type=int, default=8091)
@@ -586,7 +616,7 @@ def main() -> int:
     ap.add_argument("--supervisor-model", default="sonnet", help="dev86: the model of --driver claude")
     ap.add_argument("--energy", help="dev86: path of the energy sampler (scripts/dev/energy.c): GPU Joules per task")
     ap.add_argument("--json", help="write the results here")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     if args.driver != "pi" and not args.qwen4:
         ap.error("--driver delegate, review and claude need --qwen4")
     tmp = None
@@ -603,7 +633,11 @@ def main() -> int:
     results = []
     for run in range(args.runs):
         for t in tasks:
-            r = run_task(t, args)
+            try:
+                r = run_task(t, args)
+            except RunAbort as e:
+                print(f"{e}; {len(results)} tasks recorded" + (f" in {args.json}" if args.json and results else ""), flush=True)
+                return e.code
             r["run"] = run
             results.append(r)
             reuse = r["cached_tokens"] / r["prompt_tokens"] if r["prompt_tokens"] else 0.0
@@ -620,4 +654,9 @@ def main() -> int:
     return 0 if passed == len(results) else 1
 
 if __name__ == "__main__":
+    def stop(*_):   # dev88: pi runs in a process group of its own and would outlive the harness
+        kill_descendants(os.getpid())
+        sys.exit(143)
+
+    signal.signal(signal.SIGTERM, stop)
     sys.exit(main())
