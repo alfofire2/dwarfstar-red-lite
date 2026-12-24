@@ -791,7 +791,8 @@ static int r4_check(const char *path, const rl_qwen4_fixture *fx) {
  * tokens: with blocks of 2 the indexer scores up to 65 blocks (three tiles of 32, the last of one block) for tiles of 16
  * tokens, whole and partial, from first positions 3 and 73, neither a block's first. Router ids and kept blocks must be
  * equal, streams and logits within TOL, and the counter must show the new kernel on the three chunks longer than one
- * token (the first only when it goes past the top-k), never on the one-token chunk and never under 0.
+ * token (the first only when it goes past the top-k), never on the one-token chunk and never under 0. The one-token
+ * chunk is on q4_idx_score_m1 in the second run (unless RL_QWEN4_IDX_M1=0 outside) and on q4_idx_score in the first.
  */
 enum { IDX_T = 131 };
 typedef struct { float lay[IDX_T][LAYERS * W], log[4][VOCAB]; uint32_t ids[IDX_T][LAYERS * TOPK]; int32_t sel[IDX_T][N_ATT * MAX_TOP]; } idx_run;
@@ -801,9 +802,13 @@ static int idx_once(const char *path, const char *sw, uint32_t n_top, idx_run *o
     char err[512] = "";
     rl_qwen4 *m = NULL;
     int rc = 1;
+    const char *m1_env = getenv("RL_QWEN4_IDX_M1");
+    const int m1_had = m1_env != NULL, m1_outside = !m1_env || atoi(m1_env) != 0, m1_on = sw[0] == '1' && m1_outside;
     setenv("RL_QWEN4_IDX_MM", sw, 1);
-    CHECK(rl_qwen4_open(path, NULL, IDX_T, 4, &m, err, sizeof(err)), "open: %s", err);
-    if (!rl_qwen4_metal_open(m, 64u, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: Metal open: %s\n", err); rl_qwen4_close(m); return 1; }
+    if (!m1_on) setenv("RL_QWEN4_IDX_M1", "0", 1);   /* the scalar run is scalar for the one-token chunk too */
+    const int opened = rl_qwen4_open(path, NULL, IDX_T, 4, &m, err, sizeof(err)) && rl_qwen4_metal_open(m, 64u, err, sizeof(err));
+    if (m1_had) setenv("RL_QWEN4_IDX_M1", m1_outside ? "1" : "0", 1); else unsetenv("RL_QWEN4_IDX_M1");   /* read at open */
+    if (!opened) { fprintf(stderr, "qwen4 metal test failed: block scores, open: %s\n", err); if (m) rl_qwen4_close(m); return 1; }
     for (uint32_t c = 0, i0 = 0; c < 4u; i0 += chunks[c++]) {
         rl_qwen4_trace tr[70];
         uint32_t toks[70];
@@ -822,8 +827,7 @@ static int idx_once(const char *path, const char *sw, uint32_t n_top, idx_run *o
                     (unsigned long long)(s1.idx_mm - s0.idx_mm), want);
             goto out;
         }
-        const char *m1 = getenv("RL_QWEN4_IDX_M1");   /* the one-token chunk past the top-k: q4_idx_score_m1 unless switched off */
-        const uint32_t want1 = (!m1 || atoi(m1) != 0) && chunks[c] == 1u && (i0 + chunks[c]) / rl_qwen4_get_info(m)->kpool > n_top ? N_ATT : 0u;
+        const uint32_t want1 = m1_on && chunks[c] == 1u && (i0 + chunks[c]) / rl_qwen4_get_info(m)->kpool > n_top ? N_ATT : 0u;
         if (s1.idx_m1 - s0.idx_m1 != want1) {
             fprintf(stderr, "qwen4 metal test failed: block scores, chunk at %u: %llu dispatches of q4_idx_score_m1, expected %u\n", i0,
                     (unsigned long long)(s1.idx_m1 - s0.idx_m1), want1);
@@ -857,8 +861,10 @@ static int idx_check(const char *path, const rl_qwen4_fixture *fx) {
     }
     for (uint32_t c = 0; c < 4u; ++c) { const double r = rel_diff(b.log[c], a.log[c], VOCAB, NULL); if (!(r <= lg)) lg = r; }
     CHECK(lay <= TOL && lg <= TOL, "block scores: streams differ by %.3e, logits by %.3e from the scalar kernel's, bound %.0e", lay, lg, TOL);
-    printf("redlite-qwen4 Metal block score test (blocks of %u, head size %u): OK (chunks of 3, 70 and 57 tokens on q4_idx_score_mm, the one-token chunk on q4_idx_score_m1:\n"
-           "  router ids and kept blocks equal to q4_idx_score's, streams %.2e, logits %.2e, bound %.0e)\n", fx->kpool, fx->head_dim, lay, lg, TOL);
+    const char *m1 = getenv("RL_QWEN4_IDX_M1");
+    printf("redlite-qwen4 Metal block score test (blocks of %u, head size %u): OK (chunks of 3, 70 and 57 tokens on q4_idx_score_mm, the one-token chunk on %s:\n"
+           "  router ids and kept blocks equal to q4_idx_score's, streams %.2e, logits %.2e, bound %.0e)\n", fx->kpool, fx->head_dim,
+           !m1 || atoi(m1) != 0 ? "q4_idx_score_m1" : "q4_idx_score", lay, lg, TOL);
     return 0;
 }
 
