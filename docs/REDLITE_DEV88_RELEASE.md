@@ -6,7 +6,8 @@ Track F of the [dev88 plan](REDLITE_DEV88_PLAN.md).
 
 - Implemented: `scripts/release.sh check|build|publish` (F1); the new triggers, concurrency, test packages, runner
   input and packaging step of `.github/workflows/ci.yml` (F2); `.github/workflows/bottle.yml`, the bottle block
-  kept by `scripts/dev/brew_formula.py`, the macOS 14 minimum of the formula (F3).
+  kept by `scripts/dev/brew_formula.py`, the macOS 14 minimum of the formula (F3); the Python 3.10 check in
+  `redlite/__init__.py` and the macOS warning of `redlite doctor` (F4).
 - Tested without a model, on 2026-12-25 on the Apple M4 Max (macOS 27.3.1, `/bin/bash` 3.2.57): the script against a
   temporary repository with a bare origin, a fake `gh`, a fake `package_release.sh` and a fake `vtool`
   (`tests/test_release_script.py`, 18 tests). The line that reads `vtool -show-build` was also run once with the real
@@ -23,6 +24,10 @@ Track F of the [dev88 plan](REDLITE_DEV88_PLAN.md).
   template with no bottle block gives the committed `Formula/redlite.rb` byte for byte.
 - Not checked: `bottle.yml` has never run (no dry run, no run number), so no bottle has been built, poured or
   published. `brew style`, `brew install` and `brew bottle` were not run.
+- F4, on the same Mac and day: two tests in `tests/test_cli.py` (the old Python is a replaced `sys.version_info`
+  under Python 3.12.3, the macOS versions are a replaced `platform.mac_ver`). Run once by hand: `/usr/bin/python3`
+  3.9.6 with `-m redlite.cli --version` prints the line and exits 1; `redlite doctor` on macOS 27.3.1 prints no warning.
+- Not checked: the doctor warning on a real Mac older than macOS 14 (there is none here).
 - Measured: nothing.
 
 ## F1: `scripts/release.sh check / build / publish`
@@ -80,6 +85,17 @@ track A's result page, which does not exist yet (A page). The quotes are now cod
 - The runner label `xcode-27` was looked up on 2026-12-25 (GitHub's changelog announces it, arm64 only); no run has
   used it.
 
+## Start-time checks
+
+- Below Python 3.10 the package stops at import with one line that names the version, the interpreter and a way out.
+  The check is in `redlite/__init__.py`, which every entry point imports first. It has to stay syntax an old
+  interpreter parses (`%` formatting, no f-string).
+- This is a refusal by decision (`requires-python = ">=3.10"`, nothing is tested below it), not a bug fix: before it,
+  Apple's Python 3.9.6 still printed `redlite 0.11.0`. Someone who runs the release tarball's launcher with only
+  Apple's `python3` now gets the line.
+- `redlite doctor` warns when macOS is older than 14 and keeps its exit code. `--json` has `macos` (string or null)
+  and `macos_supported` (boolean or null), both null off macOS.
+
 ## Entries for shared files
 
 From F1:
@@ -114,5 +130,13 @@ From F3:
 - CHANGELOG (Unreleased): "A `bottle` workflow (manual) builds and pour-tests a Homebrew bottle; `brew_formula.py`
   keeps a bottle block for the same tarball; the formula asks for macOS 14 or later."
 - CLAUDE.md (Commands): `gh workflow run bottle.yml -f version=X.Y.Z   # dry run; -f dry_run=false publishes (owner, every release)`
+- ROADMAP: none.
+- WHAT_DID_NOT_WORK: none.
+
+From F4:
+
+- CHANGELOG (Unreleased): "Below Python 3.10 the launcher stops with one line; `redlite doctor` warns on macOS older
+  than 14 and reports `macos` in `--json`."
+- CLAUDE.md: none.
 - ROADMAP: none.
 - WHAT_DID_NOT_WORK: none.

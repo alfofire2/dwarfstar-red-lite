@@ -247,6 +247,21 @@ class DoctorTests(unittest.TestCase):
             self.assertTrue(report["dependencies"]["pi"])
             self.assertFalse(report["engines"]["qwen4_llama_server"])
 
+    def test_macos_below_14_warns(self):
+        import json
+        import tempfile
+        from unittest import mock
+        from redlite import cli
+        for version, old in (("13.6.1", True), ("14.0", False), ("26.7", False)):
+            with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project, \
+                    mock.patch.object(cli.platform, "system", return_value="Darwin"), \
+                    mock.patch.object(cli.platform, "mac_ver", return_value=(version, ("", "", ""), "arm64")):
+                rc, text = self.run_doctor(home, project, {"native_redlite_generate": True}, True)
+                self.assertEqual(rc, 0)
+                self.assertEqual("is older than 14" in text, old, version)
+                report = json.loads(self.run_doctor(home, project, {"native_redlite_generate": True}, True, "--json")[1])
+                self.assertEqual((report["macos"], report["macos_supported"]), (version, not old))
+
 
 class ServeNativeEngineArgsTests(unittest.TestCase):
     def test_qwen3_native_refuses_engine_args(self):
@@ -257,3 +272,22 @@ class ServeNativeEngineArgsTests(unittest.TestCase):
         with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit):
             cli.main(["serve", "--native", "m.gguf", "--dry-run", "--engine-args", "--foo"])
         self.assertIn("--engine-args is not passed to redlite-server", err.getvalue())
+
+
+class OldPythonTests(unittest.TestCase):
+    """dev88: below Python 3.10 every entry point stops with one line."""
+
+    def test_old_python_gets_one_line(self):
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        code = ("import runpy, sys; sys.version_info = (3, 9, 6, 'final', 0); "
+                "runpy.run_module(sys.argv[1], run_name='__main__')")
+        for module in ("redlite.cli", "redlite.stream_cli", "redlite.ffn_cli", "redlite.topk_cli"):
+            r = subprocess.run([sys.executable, "-c", code, module], cwd=root, capture_output=True, text=True,
+                               env={**os.environ, "PYTHONPATH": str(root)})
+            self.assertEqual(r.returncode, 1, module)
+            self.assertEqual(r.stdout, "")
+            self.assertRegex(r.stderr, r"^redlite: Python 3\.10 or later is required, this is Python 3\.9 \(.+\); [^\n]+\n$")
