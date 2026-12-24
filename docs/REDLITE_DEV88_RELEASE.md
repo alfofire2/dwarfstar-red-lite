@@ -10,7 +10,7 @@ Track F of the [dev88 plan](REDLITE_DEV88_PLAN.md).
   `redlite/__init__.py` and the macOS warning of `redlite doctor` (F4).
 - Tested without a model, on 2026-12-25 on the Apple M4 Max (macOS 27.3.1, `/bin/bash` 3.2.57): the script against a
   temporary repository with a bare origin, a fake `gh`, a fake `package_release.sh` and a fake `vtool`
-  (`tests/test_release_script.py`, 18 tests). The line that reads `vtool -show-build` was also run once with the real
+  (`tests/test_release_script.py`, 21 tests). The line that reads `vtool -show-build` was also run once with the real
   `vtool` on throwaway binaries built for macOS 14.0 and 15.0, and on a missing file.
 - F2, on the same Mac and day: `tests/test_workflows.py` (4 tests, the workflow read as text), a YAML load with
   PyYAML 6.0.1 and `make test` with jinja2 3.1.6 and markdown-it-py 4.2.0 installed (CI installs 3.0.0).
@@ -21,10 +21,12 @@ Track F of the [dev88 plan](REDLITE_DEV88_PLAN.md).
 - F3, on the same Mac and day: `tests/test_brew_formula.py` (2 tests, the script run on throwaway tarballs, the
   bottle block written by hand), one more test in `tests/test_workflows.py` (the workflow read as text), `ruby -c` on
   the formula, a YAML load with PyYAML 6.0.1 and `bash -n` on every `run` step of `bottle.yml`. Run once by hand: the
-  template with no bottle block gives the committed `Formula/redlite.rb` byte for byte.
+  template with no bottle block gives the committed `Formula/redlite.rb` byte for byte. On this Mac
+  the F3 tests in the dotted form, `python3 -m unittest tests.NAME`, need `PYTHONNOUSERSITE=1` (a `tests` package in
+  the user site-packages hides the folder).
 - Not checked: `bottle.yml` has never run (no dry run, no run number), so no bottle has been built, poured or
   published. `brew style`, `brew install` and `brew bottle` were not run.
-- F4, on the same Mac and day: two tests in `tests/test_cli.py` (the old Python is a replaced `sys.version_info`
+- F4, on the same Mac and day: three tests in `tests/test_cli.py` (the old Python is a replaced `sys.version_info`
   under Python 3.12.3, the macOS versions are a replaced `platform.mac_ver`). Run once by hand: `/usr/bin/python3`
   3.9.6 with `-m redlite.cli --version` prints the line and exits 1; `redlite doctor` on macOS 27.3.1 prints no warning.
 - Not checked: the doctor warning on a real Mac older than macOS 14 (there is none here).

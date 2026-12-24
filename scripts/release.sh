@@ -75,7 +75,7 @@ checks() {
   branch="$(git rev-parse --abbrev-ref HEAD)"
   [[ "$branch" == main ]] || die "not on main (on $branch)"
 
-  status="$(git status --porcelain)"
+  status="$(git status --porcelain --untracked-files=normal)"   # whatever status.showUntrackedFiles says
   if [[ -n "$status" ]]; then
     echo "release.sh: the tree is not clean" >&2
     echo "$status" >&2
@@ -132,11 +132,11 @@ assert_tarball() {
     die "$TARBALL.sha256 does not match the tarball; move both away and run build again"
 
   UNPACK="$(mktemp -d)"
-  tar -xzf "$TARBALL" -C "$UNPACK"
+  tar -xzf "$TARBALL" -C "$UNPACK" || die "$TARBALL cannot be unpacked"
   info="$UNPACK/$NAME/BUILDINFO"
-  got="$(awk '$1=="version"{print $2}' "$info")"
+  got="$(awk '$1=="version"{print $2}' "$info")" || got=""
   [[ "$got" == "$V" ]] || die "BUILDINFO says version $got, expected $V"
-  got="$(awk '$1=="commit"{print $2}' "$info")"
+  got="$(awk '$1=="commit"{print $2}' "$info")" || got=""
   short="$(git rev-parse --short HEAD)"
   [[ "$got" == "$short" ]] || die "BUILDINFO names commit $got, HEAD is $short"
 
@@ -195,8 +195,8 @@ case "$CMD" in
   check)
     echo "check: OK $V ($(git rev-parse --short HEAD))";;
   build)
+    UNPROVEN=1   # checks() proved there was no tarball: whatever is there after a failure is this run's
     bash scripts/package_release.sh
-    UNPROVEN=1
     assert_tarball
     UNPROVEN=""
     echo "build: OK $TARBALL"

@@ -1,4 +1,5 @@
 """dev88: scripts/release.sh against a temporary repository with a bare origin and a fake gh, package script and vtool."""
+import hashlib
 import os
 import re
 import shutil
@@ -43,8 +44,10 @@ cd "$(dirname "$0")/.."
 mkdir -p .deps/{NAME}/bin dist
 for b in {BINARIES}; do echo x > .deps/{NAME}/bin/$b; done
 printf 'version  %s\\ncommit   %s\\nminos    14.0\\n' "${{FAKE_VERSION:-{V}}}" "${{FAKE_COMMIT:-$(git rev-parse --short HEAD)}}" > .deps/{NAME}/BUILDINFO
+if [[ -n "${{FAKE_NO_BUILDINFO:-}}" ]]; then rm .deps/{NAME}/BUILDINFO; fi
 tar -czf dist/{NAME}.tar.gz -C .deps {NAME}
-cd dist && shasum -a 256 {NAME}.tar.gz > {NAME}.tar.gz.sha256
+(cd dist && shasum -a 256 {NAME}.tar.gz > {NAME}.tar.gz.sha256)
+exit "${{FAKE_PACKAGE_EXIT:-0}}"
 '''
 
 FAKE_VTOOL = r'''#!/bin/sh
@@ -52,6 +55,9 @@ m=14.0
 case "$2" in */redlite-qwen4-server) m="${FAKE_MINOS:-14.0}";; esac   # only the last binary of the five is wrong
 printf '    minos %s\n' "$m"
 '''
+
+# macOS mktemp ignores TMPDIR: this one puts every directory where the test can look
+FAKE_MKTEMP = '#!/bin/sh\nexec /usr/bin/mktemp -d "$FAKE_TMP/XXXXXX"\n'
 
 
 class ReleaseScriptTests(unittest.TestCase):
@@ -61,11 +67,13 @@ class ReleaseScriptTests(unittest.TestCase):
         base = Path(tmp.name)
         self.repo, origin, tools = base / "work", base / "origin.git", base / "tools"
         tools.mkdir()
-        for name, text in (("gh", FAKE_GH), ("vtool", FAKE_VTOOL)):
+        self.tmp = base / "tmp"
+        self.tmp.mkdir()
+        for name, text in (("gh", FAKE_GH), ("vtool", FAKE_VTOOL), ("mktemp", FAKE_MKTEMP)):
             (tools / name).write_text(text)
             (tools / name).chmod(0o755)
         self.log = base / "gh.log"
-        self.env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "FAKE_GH_LOG": str(self.log),
+        self.env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "FAKE_GH_LOG": str(self.log), "FAKE_TMP": str(self.tmp),
                     "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
                     "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
@@ -130,6 +138,8 @@ class ReleaseScriptTests(unittest.TestCase):
         self.git("checkout", "-q", "VERSION")
         self.write("redlite/stray.py", "x = 1\n")   # untracked: package_release.sh would ship it
         self.refused("the tree is not clean")
+        self.git("config", "status.showUntrackedFiles", "no")
+        self.refused("the tree is not clean")
 
     def test_refuses_a_checkout_behind_origin(self):
         self.commit_and_push()
@@ -142,9 +152,19 @@ class ReleaseScriptTests(unittest.TestCase):
         self.write("pyproject.toml", '[project]\nversion = "1.2.4"\n')
         self.commit_and_push()
         self.refused(f"versions disagree: asked {V}, VERSION {V}, pyproject.toml 1.2.4, redlite/__init__.py {V}")
+        self.write("pyproject.toml", f'[project]\nversion = "{V}"\n')
+        for rel, text in (("VERSION", "1.2.4\n"), ("redlite/__init__.py", '__version__ = "1.2.4"\n')):
+            before = (self.repo / rel).read_text()
+            self.write(rel, text)
+            self.commit_and_push()
+            self.refused(f"versions disagree: asked {V}")
+            self.write(rel, before)
 
     def test_refuses_a_missing_changelog_heading(self):
         self.write("CHANGELOG.md", f"# Changelog\n\n## {V}0 - 2026-01-01\n")
+        self.commit_and_push()
+        self.refused(f'CHANGELOG.md has no "## {V}" heading')
+        self.write("CHANGELOG.md", "# Changelog\n\n## 1x2x3 - 2026-01-01\n")   # the dots are not wildcards
         self.commit_and_push()
         self.refused(f'CHANGELOG.md has no "## {V}" heading')
 
@@ -152,6 +172,13 @@ class ReleaseScriptTests(unittest.TestCase):
         self.git("tag", f"v{V}")
         self.assertEqual(self.release("check", V).returncode, 0)
         self.commit_and_push()
+        self.refused(f"tag v{V} exists on another commit")
+
+    def test_refuses_a_tag_that_only_origin_has(self):
+        # made in origin, in no branch: the checkout does not have the commit, so only fetch --tags brings the tag
+        origin = self.git("remote", "get-url", "origin")
+        other = self.git("--git-dir", origin, "commit-tree", "main^{tree}", "-m", "y")
+        self.git("--git-dir", origin, "tag", f"v{V}", other)
         self.refused(f"tag v{V} exists on another commit")
 
     def test_refuses_an_existing_dist_file(self):
@@ -183,7 +210,23 @@ class ReleaseScriptTests(unittest.TestCase):
                              ({"FAKE_VERSION": "9.9.9"}, "BUILDINFO says version 9.9.9"),
                              ({"FAKE_MINOS": "15.0"}, "redlite-qwen4-server has minimum macOS 15.0, expected 14.0")):
             self.refused(message, "build", V, **env)
-            self.assertFalse((self.repo / "dist" / f"{NAME}.tar.gz").exists(), message)
+            self.assertEqual(list((self.repo / "dist").iterdir()), [], message)
+        self.refused("BUILDINFO says version , expected", "build", V, FAKE_NO_BUILDINFO="1")
+        self.assertEqual(self.release("build", V, FAKE_PACKAGE_EXIT="3").returncode, 3)   # the packaging itself fails
+        self.assertEqual(list((self.repo / "dist").iterdir()), [])
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_publish_refuses_before_build_and_without_its_notes(self):
+        self.refused(f"dist/{NAME}.tar.gz is missing; run build first", "publish", V, "--notes", self.notes())
+        r = self.release("publish", V, "--notes", "nowhere.md")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("release.sh: notes file not found: nowhere.md", r.stderr)
+
+    def test_publish_refuses_an_archive_that_does_not_unpack(self):
+        self.write(f"dist/{NAME}.tar.gz", "not a tarball")
+        digest = hashlib.sha256(b"not a tarball").hexdigest()
+        self.write(f"dist/{NAME}.tar.gz.sha256", f"{digest}  {NAME}.tar.gz\n")
+        self.refused(f"dist/{NAME}.tar.gz cannot be unpacked", "publish", V, "--notes", self.notes())
 
     def test_publish_without_yes_changes_nothing(self):
         self.assertEqual(self.release("build", V).returncode, 0)
@@ -193,6 +236,7 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertIn(f"git push origin v{V}", r.stdout)
         self.assertIn(f"gh release create v{V} dist/{NAME}.tar.gz", r.stdout)
         self.assertIn(f"bottle.yml -f version={V} -f dry_run=false", r.stdout)
+        self.assertEqual(r.stdout.splitlines()[-1], "nothing was run: add --yes")
         self.assertEqual(self.git("tag"), "")
         self.assertNotIn("release create", self.log.read_text())
         r = self.release("publish", V, "--notes", notes, "--yes")
@@ -200,6 +244,7 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertIn(f"refs/tags/v{V}", self.git("ls-remote", "--tags", "origin"))
         self.assertIn(f"release create v{V}", self.log.read_text())
         self.assertIn("--verify-tag", self.log.read_text())
+        self.assertEqual(list(self.tmp.iterdir()), [])   # the unpacked and the downloaded copy are removed
 
     def test_publish_again_with_a_relative_notes_path(self):
         self.assertEqual(self.release("build", V).returncode, 0)

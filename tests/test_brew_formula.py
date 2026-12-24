@@ -24,9 +24,9 @@ class BrewFormulaTests(unittest.TestCase):
             tarball, out = Path(d) / "redlite-1.2.3-macos-arm64.tar.gz", Path(d) / "redlite.rb"
             tarball.write_bytes(b"one")
 
-            def write():
-                return subprocess.run([sys.executable, str(SCRIPT), "1.2.3", "--tarball", str(tarball), "--out", str(out)],
-                                      check=True, capture_output=True, text=True).stdout
+            def write(*args):
+                return subprocess.run([sys.executable, str(SCRIPT), "1.2.3", "--tarball", str(tarball), "--out", str(out),
+                                       *args], check=True, capture_output=True, text=True).stdout
 
             self.assertNotIn("not kept", write())
             self.assertNotIn("bottle do", out.read_text())
@@ -34,6 +34,9 @@ class BrewFormulaTests(unittest.TestCase):
             out.write_text(with_block)
             write()
             self.assertEqual(out.read_text(), with_block)
+            self.assertIn("bottle block not kept", write("--url-base", "https://example.test/x"))   # same bytes, other url
+            self.assertNotIn("bottle do", out.read_text())
+            out.write_text(with_block)
             tarball.write_bytes(b"two")
             self.assertIn("bottle block not kept", write())
             self.assertNotIn("bottle do", out.read_text())

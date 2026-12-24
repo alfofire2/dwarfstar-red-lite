@@ -252,6 +252,8 @@ class DoctorTests(unittest.TestCase):
         import tempfile
         from unittest import mock
         from redlite import cli
+        warning = ("WARNING       : macOS 13.6.1 is older than 14: the released binaries and the Homebrew formula need "
+                   "macOS 14 or later\n")
         for version, old in (("13.6.1", True), ("14.0", False), ("26.7", False)):
             with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project, \
                     mock.patch.object(cli.platform, "system", return_value="Darwin"), \
@@ -259,8 +261,20 @@ class DoctorTests(unittest.TestCase):
                 rc, text = self.run_doctor(home, project, {"native_redlite_generate": True}, True)
                 self.assertEqual(rc, 0)
                 self.assertEqual("is older than 14" in text, old, version)
+                self.assertEqual(warning in text, old, version)
                 report = json.loads(self.run_doctor(home, project, {"native_redlite_generate": True}, True, "--json")[1])
                 self.assertEqual((report["macos"], report["macos_supported"]), (version, not old))
+
+
+    def test_macos_is_null_off_macos(self):
+        import json
+        import tempfile
+        from unittest import mock
+        from redlite import cli
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project, \
+                mock.patch.object(cli.platform, "system", return_value="Linux"):
+            report = json.loads(self.run_doctor(home, project, {"native_redlite_generate": True}, True, "--json")[1])
+        self.assertEqual((report["macos"], report["macos_supported"]), (None, None))
 
 
 class ServeNativeEngineArgsTests(unittest.TestCase):
