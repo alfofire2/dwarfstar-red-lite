@@ -45,13 +45,13 @@
     {"@type": "Question", "name": "How does it compare with llama.cpp?",
      "acceptedAnswer": {"@type": "Answer", "text": "On the same files, Red Lite decodes 19% faster than the pinned llama.cpp on an M4 Max 48 GiB (86.2 vs 72.5 tokens per second), and 45 to 46 against 36 to 38 tokens per second on an M4 Pro 24 GiB. Ollama, LM Studio and MLX were not measured."}},
     {"@type": "Question", "name": "Does it work with coding agents?",
-     "acceptedAnswer": {"@type": "Answer", "text": "Yes. The server speaks the OpenAI chat API with tool calling, and redlite setup-pi configures the pi coding agent. On harder tasks on a real repository, Red Lite CF2 (Qwen3-Coder-Next at 2 bits) passed 12 of 12 on a 24 GB M4 Pro, against 7 for the usual 2-bit file."}},
+     "acceptedAnswer": {"@type": "Answer", "text": "Yes. The server speaks the OpenAI chat API with tool calling, and redlite setup-pi configures the pi coding agent. From release 0.11.0 Red Lite's own servers (--native) also answer the Anthropic Messages API, without images or token counting. On harder tasks on a real repository, Red Lite CF2 (Qwen3-Coder-Next at 2 bits) passed 12 of 12 on a 24 GB M4 Pro, against 7 for the usual 2-bit file."}},
     {"@type": "Question", "name": "How long a context can it use?",
      "acceptedAnswer": {"@type": "Answer", "text": "The model's full 262K tokens. A 256K-token prompt of real code was read and searched correctly on an M4 Max 48 GB in 24 minutes, and 128K works on a 24 GB M4 Pro. Coding agents get a 64K window by default."}},
     {"@type": "Question", "name": "Which Mac do I need?",
      "acceptedAnswer": {"@type": "Answer", "text": "An Apple Silicon Mac with 24 GB of memory or more. It was tested on an M4 Pro 24 GiB and an M4 Max 48 GiB. The binaries are built for M1 and later, but M1, M2 and M3 have not been tested yet."}},
     {"@type": "Question", "name": "Does it run Qwen4?",
-     "acceptedAnswer": {"@type": "Answer", "text": "Yes, from release 0.10.0. redlite serve --qwen4 serves Qwen4-35B-A3B through a pinned llama.cpp (about 105 tokens per second on code on an M4 Max 48 GB), and redlite delegate hands it coding tasks as a sub-agent. Red Lite's own Qwen4 runtime is experimental and slower than llama.cpp; it is the one Homebrew and the release tarball can serve, since Qwen4's llama.cpp is not packaged. Nothing for Qwen4 has been measured on a 24 GB Mac."}}
+     "acceptedAnswer": {"@type": "Answer", "text": "Yes, from release 0.10.0. redlite serve --qwen4 serves Qwen4-35B-A3B through a pinned llama.cpp (about 105 tokens per second on code on an M4 Max 48 GB, with its default file, Unsloth's UD-Q4_K_XL), and redlite delegate hands it coding tasks as a sub-agent. Red Lite's own Qwen4 server (--native) is the one Homebrew and the release tarball carry, since Qwen4's llama.cpp is not packaged. From release 0.11.0 it has a 131K context by default on a Mac with 40 GiB or more, optional session state on disk and an Anthropic endpoint. With both engines on ISTA-DASLab's IQ3_S it decodes code about 2 % behind llama.cpp with no MTP draft or one, and slower with two (98 against 111 tokens per second). Nothing for Qwen4 has been measured on a 24 GB Mac."}}
   ]
 }
 </script>
@@ -254,6 +254,7 @@
   /* agents */
   .agents { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; align-items: start; }
   .agents > * { min-width: 0; }
+  .figs { display: grid; gap: 22px; }
   .logos { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0; }
   .logos span { font: 13px var(--mono); padding: 7px 12px; border: 1px solid var(--line-2); border-radius: 8px; color: var(--muted); }
   .endpoints { font: 12px var(--mono); letter-spacing: 1.2px; color: var(--faint); }
@@ -561,9 +562,11 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
         <div>
           <p><code>redlite serve --native</code> speaks the OpenAI chat API with tool calling, rendered exactly as the
             model's own chat template, so an agent's turns keep the engine state instead of re-reading the prompt.
-            <code>redlite setup-pi</code> configures the pi agent in one command.</p>
+            <code>redlite setup-pi</code> configures the pi agent in one command. From release 0.11.0 it also
+            answers the Anthropic Messages API, without images or token counting (tried with one Claude Code task, on
+            Qwen4).</p>
           <div class="logos"><span>pi</span><span>any OpenAI-compatible client</span></div>
-          <p class="endpoints"><b>/v1/chat/completions</b> · /v1/models · tools · streaming</p>
+          <p class="endpoints"><b>/v1/chat/completions</b> · /v1/messages · /v1/models · tools · streaming</p>
           <p>On harder tasks on a real repository, Red Lite <strong>CF2</strong>, Qwen3-Coder-Next at 2 bits, passed
             <strong>12 of 12</strong> on a 24 GB M4 Pro, against 7 for the usual 2-bit file. <code>redlite download
             coder</code> fetches it. <code>setup-pi</code> gives the agent a 64K window: on harder tasks CF2 passed 16 of 18
@@ -578,33 +581,46 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
 
   <section aria-labelledby="qwen4">
     <div class="wrap">
-      <p class="eyebrow"><b>Qwen4</b> · from release 0.10.0</p>
+      <p class="eyebrow"><b>Qwen4</b> · from release 0.10.0, updated in 0.11.0</p>
       <h2 id="qwen4">Qwen4-35B-A3B as a local sub-agent.</h2>
       <p class="intro">Work in progress, measured on one Mac, an M4 Max 48 GB. Nothing for Qwen4 has been measured on
         a 24 GB Mac yet.</p>
       <div class="agents">
         <div>
           <p><code>redlite serve --qwen4</code> serves Qwen4-35B-A3B through llama.cpp at a pinned commit: thinking on,
-            the MTP draft, a 262K context, about 105 tok/s on code. <code>redlite delegate</code> hands one task to the
-            local model through the pi coding agent, with a loop guard, a tool-call timeout, retries and a report.
+            the MTP draft, a 262K context, about 105 tok/s on code with its default file, Unsloth's UD-Q4_K_XL.
+            <code>redlite delegate</code> hands one task to the local model through the pi coding agent, with a loop
+            guard, a tool-call timeout, retries and a report.
             <code>redlite setup-claude-code</code> installs a skill: Claude Code plans and reviews, Qwen4 writes.</p>
           <p>Homebrew and the release tarball carry Red Lite's own Qwen4 server, not Qwen4's llama.cpp: an installed
-            copy serves with <code>redlite serve --qwen4 ista-iq3s --native</code>; the llama.cpp path needs a source
-            checkout. A server that <code>redlite delegate</code> starts stays loaded until you stop it, or until
-            <code>--idle-unload</code> seconds without a request.</p>
+            copy serves with <code>redlite serve --qwen4 ista-iq3s --native</code>, and from release 0.11.0
+            <code>redlite delegate --native</code> starts that server itself; the llama.cpp path needs a source
+            checkout, or a llama-server you built at the pinned commit. A server that <code>redlite delegate</code>
+            starts stays loaded until you stop it; the llama.cpp one can also unload after <code>--idle-unload</code>
+            seconds without a request.</p>
           <div class="logos"><span>Claude Code</span><span>pi</span><span>any OpenAI-compatible client</span></div>
           <p class="endpoints"><b>redlite delegate</b> · loop guard · tool-call timeout · retries</p>
           <p>On ten hard tasks graded by hidden tests, run twice on five builds, every build passed <strong>7 to 9 of
             10</strong> per run. No build and no reasoning effort came out ahead beyond the noise between runs, so the
             defaults stay.</p>
-          <p>Red Lite's own Qwen4 runtime is experimental. It matches its CPU reference on two Qwen4 files and, with
-            every expert resident, decodes about 72 tok/s, about 85 on code with its MTP draft (same output), and about
-            67 at a 20K-token prompt (78 with the draft). <code>redlite serve --qwen4 NAME --native</code> puts it
-            behind the same OpenAI API; through pi it passed 5 of 6 agent tasks in one run. llama.cpp is still faster
-            and stays the default.</p>
+          <p>Red Lite's own Qwen4 runtime (<code>redlite serve --qwen4 NAME --native</code>) needs no third-party
+            engine and matches its CPU reference. Release 0.11.0 gives its server a 131K context by default on a Mac
+            with 40 GiB or more, up to two MTP drafts per pass with the same output, the Anthropic Messages API next
+            to the OpenAI one, and session state on disk: with <code>--state-dir</code> a request whose 7,168-token
+            prefix was stored got its first token in 0.3 to 1.2 s instead of 9.7 to 22, after a restart or after
+            another conversation; a new question on the same system prompt took 2.3 to 4.8 s.</p>
+          <p>On 23 December 2026, with both engines on ISTA-DASLab's IQ3_S, it decoded code at 74.6 tok/s against
+            llama.cpp's 76.2 with no draft, 93 against 95 with one and 98 against 111 with two. On the ten hard tasks
+            it passed 8 and 8 of 10 with one draft, against llama.cpp's 7 and 8; later native runs with two drafts
+            passed 6 to 10, so a single run moves by about two tasks and neither engine is ahead. llama.cpp is still
+            faster with two drafts and in agent work, and stays the default.</p>
         </div>
-        <figure><img src="img/qwen4_xhard.svg" alt="Hidden tests passed by five Qwen4 builds on the ten-task xhard suite, two runs on the M4 Max: every build passed 7 to 9 tasks per run" loading="lazy">
-          <figcaption>The xhard suite on five Qwen4 builds, two runs, M4 Max 48 GB, llama.cpp.</figcaption></figure>
+        <div class="figs">
+          <figure><img src="img/qwen4_xhard.svg" alt="Hidden tests passed by five Qwen4 builds on the ten-task xhard suite, two runs on the M4 Max: every build passed 7 to 9 tasks per run" loading="lazy">
+            <figcaption>The xhard suite on five Qwen4 builds, two runs, M4 Max 48 GB, llama.cpp.</figcaption></figure>
+          <figure><img src="img/qwen4_engines_decode.svg" alt="Decode speed of Red Lite's native Qwen4 runtime and llama.cpp on code and Italian prose with no, one and two MTP drafts on the M4 Max: on code 74.6 against 76.2 tokens per second with no draft, 93.2 against 95.0 with one, 98.3 against 111.4 with two" loading="lazy">
+            <figcaption>Both engines on ISTA-DASLab's IQ3_S, 23 December 2026, M4 Max 48 GB.</figcaption></figure>
+        </div>
       </div>
       <p class="note"><a href="docs/FINDINGS.html#11-qwen4-as-a-local-sub-agent">Findings →</a> ·
         <a href="docs/REDLITE_DEV86_SUBAGENT.html">Sub-agent guide →</a> ·
@@ -640,9 +656,12 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
           itself gives the same tokens as llama.cpp on the same file, checked on every change.</p></details>
       <details><summary>Does it run Qwen4?</summary>
         <p>Yes, from release 0.10.0. <code>redlite serve --qwen4</code> serves Qwen4-35B-A3B through
-          a pinned llama.cpp (about 105 tok/s on code on an M4 Max 48 GB), and <code>redlite delegate</code> hands it
-          coding tasks as a sub-agent. Red Lite's own Qwen4 runtime is experimental and slower than llama.cpp; it is
-          the one Homebrew and the release tarball can serve, since Qwen4's llama.cpp is not packaged. Nothing for
+          a pinned llama.cpp (about 105 tok/s on code on an M4 Max 48 GB, with its default file, Unsloth's
+          UD-Q4_K_XL), and <code>redlite delegate</code> hands it coding tasks as a sub-agent. Red Lite's own Qwen4
+          server (<code>--native</code>) is the one Homebrew and the release tarball carry, since Qwen4's llama.cpp is
+          not packaged. From release 0.11.0 it has a 131K context by default on a Mac with 40 GiB or more, optional
+          session state on disk and an Anthropic endpoint. With both engines on ISTA-DASLab's IQ3_S it decodes code
+          about 2 % behind llama.cpp with no MTP draft or one, and slower with two (98 against 111 tok/s). Nothing for
           Qwen4 has been measured on a 24 GB Mac.</p></details>
     </div>
   </section>
@@ -665,7 +684,7 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
     <div class="foot">
       <div><b>PROJECT</b>DWARFSTAR RED LITE<br>by <a href="https://alfonsodaniello.it/" rel="author">Alfonso D’Aniello</a></div>
       <div><b>ENGINE</b>MIT · <a href="https://github.com/alfofire2/dwarfstar-red-lite">alfofire2/dwarfstar-red-lite</a></div>
-      <div><b>BUILT</b>2026-10-05</div>
+      <div><b>BUILT</b>{{built}}</div>
       <div><b>REFERENCES</b><a href="https://github.com/alfofire2/dwarfstar-red-lite">GitHub</a> ·
         <a href="docs/FINDINGS.html">Findings</a> ·
         <a href="https://huggingface.co/alfodaniello/Qwen3-Next-80B-A3B-Instruct-RedLite-GGUF">Hugging Face</a></div>

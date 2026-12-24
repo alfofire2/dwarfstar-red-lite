@@ -146,6 +146,9 @@ def main() -> int:
     for f in (ROOT / "site").iterdir():
         if f.is_file() and f.name != "doc.html":
             shutil.copy2(f, out / f.name)
+    landing = out / "index.html"   # its footer carries the build date, as the doc pages do
+    landing.write_text(landing.read_text(encoding="utf-8").replace("{{built}}", datetime.date.today().isoformat()),
+                       encoding="utf-8")
     for f in (ROOT / "docs" / "img").iterdir():
         shutil.copy2(f, out / "img" / f.name)
 
