@@ -119,7 +119,35 @@ takes that from the table's pages: 26 GB of process, 10.73 GiB of table and what
 48 GiB. With the state in half precision ([the half K/V record](REDLITE_DEV87_KV16.md)) the process stops at 24 GB and
 the table stays. The prompt speeds of the two columns are one run each, the float32 one first, and half K/V may change
 the attention's own speed, so they are an observation, not a measured effect of the table. `--kv f16` is opt-in and
-not parity-exact; whether it is worth it in agent work is the next measurement.
+not parity-exact.
+
+**The agent suite with `--kv f16`: no gain to see either.** The same ten tasks through the same server with
+`--kv f16` added (2026-12-24 00:55 to 01:59 CET, one sampled run, the code with the change), beside the two float32
+runs above:
+
+| | float32, without the change | float32, with it | `--kv f16`, with it |
+|---|---:|---:|---:|
+| tasks solved | 8 of 10 (357 of 360) | 10 of 10 (360 of 360) | 7 of 10 (332 of 360) |
+| decode, all requests | 82.3 tok/s | 83.3 tok/s | 84.3 tok/s (220,593 tokens, 171 requests) |
+| prompt tokens read, all requests | 717.7 tok/s | 693.2 tok/s | 759.9 tok/s (117,248 tokens) |
+| prompt, requests reading 2000 tokens or more | 833.3 tok/s | 787.7 tok/s | 858.2 tok/s |
+| GPU energy | 0.421 J/token | 0.409 J/token | 0.417 J/token |
+| tokens per verify pass | 2.52 | 2.56 | 2.53 |
+| table resident after the run | not measured | 68.8 % | 84.6 % |
+| wall | 72 min | 71 min | 64 min |
+
+Decode is 1.2 % above the float32 run with the change, inside the spread of such runs. Prompts were read 6 to 10 %
+faster than in the two float32 runs, which themselves differ by 3.5 % the other way; the requests are not the same
+ones (each run samples its own conversation) and half K/V changes the attention's own work, so this is not a
+measured effect of the table. The three unsolved tasks are one that hit its 1200 s limit with every hidden test
+passing, one at 76 of 79 and one at 4 of 29: one sampled run, no evidence for or against half K/V in agent work.
+Even with the smaller state the table ended at 84.6 %: the tasks' own compilers and test runs use memory too.
+
+**What follows.** Keeping the table resident through a long session would need a state that takes less memory or
+grows with use (K/V is allocated for the whole context at the start, and the whole of it enters the footprint at the
+first prompt, [the context record](REDLITE_DEV87_CONTEXT.md)). Nothing measured here says an agent session would get
+faster for it, so that change is not made. It stays a memory candidate: a float32 state that grows with the used
+context would leave room on a 48 GiB Mac for other programs at short contexts.
 
 ## Checks
 

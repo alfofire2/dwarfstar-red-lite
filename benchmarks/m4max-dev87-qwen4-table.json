@@ -169,7 +169,7 @@
   }
  },
  "agent_suite": {
-  "time": "20:36 to 21:48 CET (without the change), 22:19 to 23:30 CET (with it)",
+  "time": "20:36 to 21:48 CET (without the change), 22:19 to 23:30 CET (with it); 2026-12-24 00:55 to 01:59 CET (with it and --kv f16)",
   "tool": "redlite serve --qwen4 ISTA-IQ3_S --native (context 131072, --mtp --mtp-depth 2 --mtp-pmin1 0.7) + scripts/dev/agent_eval.py --suite xhard --thinking high --driver delegate; one sampled run each",
   "rows": [
    {
@@ -200,6 +200,22 @@
     "tokens_per_pass": 2.558,
     "wall_min": 70.9,
     "table_resident_after_percent": 68.8
+   },
+   {
+    "run": "with the change, --kv f16",
+    "tasks_passed": 7,
+    "hidden_tests": "332/360",
+    "requests": 171,
+    "decode_tokens": 220593,
+    "decode_tok_s": 84.3,
+    "prefill_tokens": 117248,
+    "prefill_tok_s": 759.9,
+    "prefill_tok_s_requests_of_2000_or_more": 858.2,
+    "gpu_j_per_token": 0.417,
+    "tokens_per_pass": 2.531,
+    "wall_min": 63.7,
+    "table_resident_after_percent": 84.6,
+    "unsolved": "c_port timed out at 1200 s with 36/36 hidden tests, interp 76/79, db_migrate 4/29"
    }
   ],
   "idle_server": {
@@ -209,7 +225,7 @@
    "footprint_gb": 18,
    "free_pages_gib": 3.4
   },
-  "note": "no gain measured in the agent suite; a long context takes the memory the table sits in (long_prompts)"
+  "note": "no gain measured in the agent suite, with a float32 state or with --kv f16 (decode inside the spread of such runs; the prompt figure of the f16 run is not separable from half K/V's own effect); a long context takes the memory the table sits in (long_prompts)"
  },
  "long_prompts": {
   "time": "2026-12-24 00:49 to 00:54 CET",

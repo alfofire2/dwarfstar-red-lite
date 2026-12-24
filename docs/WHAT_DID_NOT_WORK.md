@@ -736,7 +736,11 @@ them.
   although the server had read it whole at its start (an idle server keeps it at 100 %). The table is ordinary page
   cache beside a state that grows with the context: one 71,000-token prompt takes the server from 18 to 26 GB and
   the table from 100 % to 47.5 % resident; with `--kv f16` (24 GB) it stays at 100 %. Process, table and the rest
-  of the Mac do not fit in 48 GiB at long contexts with a float32 state.
+  of the Mac do not fit in 48 GiB at long contexts with a float32 state. The same suite with `--kv f16` (one run,
+  64 minutes): decode 84.3 tok/s, prompt tokens read at 760 tok/s, 7 of 10 tasks, the table 84.6 % resident at the
+  end. Decode is inside the spread again and the prompt figure cannot be told apart from half K/V's own effect on
+  attention, so a state that grows with the used context was not built as a speed change
+  (`docs/REDLITE_DEV87_TABLE.md`).
 - **A confidence gate on the first MTP draft as a default at one draft (dev87): too little.** `--mtp-pmin1 P` runs one plain step
   when the block gives its draft less than `P`. A model built from a calibration run (kept drafts by probability, times
   of a pass and of a step) predicted +3.6 to +4.4 % as the geometric mean of eight requests and +13 to +17 % on

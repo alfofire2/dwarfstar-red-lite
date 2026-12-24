@@ -32,7 +32,9 @@ Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
   10 at 83.3 tok/s (82.3 and 8 of 10 without it the same evening, inside the spread of such runs), prompts were read
   no faster, and after the 71 minutes 68.8 % of the table was resident. A long context takes the memory the table
   sits in: one 71,000-token prompt grows the server from 18 to 26 GB and leaves 47.5 % of the table resident, while
-  with `--kv f16` (24 GB) it stays whole. Not measured: a 24 GiB Mac, a Mac with more than 48 GiB.
+  with `--kv f16` (24 GB) it stays whole. The suite with `--kv f16` (one run): 84.3 tok/s, 7 of 10, the table
+  84.6 % resident at the end, so no gain to see there either. Not measured: a 24 GiB Mac, a Mac with more than
+  48 GiB.
 - **`redlite serve --qwen4 NAME --native` drafts two tokens behind a first-draft gate** (dev87,
   `docs/REDLITE_DEV87_GATE.md`). The launcher starts the native server with `--mtp --mtp-depth 2 --mtp-pmin1 0.7`
   where it passed `--mtp` (so does `redlite delegate --native`); `redlite-qwen4-server` and `redlite-qwen4 generate`
