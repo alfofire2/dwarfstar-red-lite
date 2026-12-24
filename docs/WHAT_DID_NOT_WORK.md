@@ -528,6 +528,9 @@ them.
 - **llama.cpp's renderer goes through nlohmann JSON (dev86).** Rendering Qwen4 tool-call arguments with the Qwen3
   server's number printer gave different ids from llama.cpp for `1E5` (llama.cpp: `100000.0`), `1e20` (`1e+20`),
   `0.000012` (`1.2e-05`) and `-0` (`0`). The Qwen4 path prints numbers as nlohmann does; the Qwen3 path is unchanged.
+- **A `tests` package in the user site-packages hides the repository's `tests/` (dev88 F1, trap).** On the development
+  Mac `python3 -m unittest tests.NAME` cannot import any test module; `PYTHONNOUSERSITE=1` does, and `make test` uses
+  discover and is not affected.
 
 ## Not reached, blocked or not attempted
 

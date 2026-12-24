@@ -822,7 +822,8 @@ make test
 ```
 
 `scripts/dev/local_ci.sh` runs the model-free checks (ruff, `make native`, `make sanitize`,
-`make test`) on macOS or Linux; the hosted CI (`.github/workflows/ci.yml`) runs the same on every push and pull request. Everything that needs
+`make test`) on macOS or Linux; the hosted CI (`.github/workflows/ci.yml`) runs the same on every pull request and push
+to `main`. Everything that needs
 Metal or the model runs locally with `scripts/regress_m4.sh MODEL`.
 
 Build a binary release tarball (Apple Silicon only; `-mcpu=apple-m1`, macOS ≥ 14):
@@ -840,8 +841,12 @@ What a release carries, from 0.10.0:
 - `brew_formula.py` writes a formula that also installs `python/integrations`, tests `redlite-qwen4-server --help`
   and the skill, and says in its caveats that Qwen4's llama.cpp is not installed (`REDLITE_QWEN4_LLAMA_SERVER`, or
   `--native`).
-- Steps: bump `VERSION`, `pyproject.toml` and `redlite/__init__.py`, merge, tag, build the tarball at the tag, run
-  one real-model answer with the tarball's binaries, publish the release, then commit the formula.
+- Steps: bump `VERSION`, `pyproject.toml`, `redlite/__init__.py` and add the `## X.Y.Z` heading, merge, wait for the
+  CI of `main`, then, each as its own command: `git pull`, `scripts/release.sh check X.Y.Z`,
+  `scripts/release.sh build X.Y.Z`, one real-model answer with the tarball's binaries,
+  `scripts/release.sh publish X.Y.Z --notes FILE` (read it, then add `--yes`), then the formula, then the bottle (the
+  owner's step: `gh workflow run bottle.yml -f version=X.Y.Z -f dry_run=false` and the merge of its pull request). A
+  release without that last step has no bottle.
 
 Inspect the launch command without executing it:
 

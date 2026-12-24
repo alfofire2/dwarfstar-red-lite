@@ -100,45 +100,4 @@ track A's result page, which does not exist yet (A page). The quotes are now cod
 
 ## Entries for shared files
 
-From F1:
-
-- CHANGELOG (Unreleased): "`scripts/release.sh check|build|publish`: a release is refused from a branch other than
-  main, a dirty or stale checkout, disagreeing versions, a missing changelog heading, a misplaced tag, an existing
-  dist file or without a hosted CI pass."
-- CLAUDE.md (Commands): `scripts/release.sh check|build|publish X.Y.Z   # build needs $GPU; publish only prints without --yes`
-- README, "What a release carries" (search `Steps: bump`): "Steps: bump `VERSION`, `pyproject.toml`,
-  `redlite/__init__.py` and add the `## X.Y.Z` heading, merge, wait for the CI of `main`, then, each as its own
-  command: `git pull`, `scripts/release.sh check X.Y.Z`, `scripts/release.sh build X.Y.Z`, one real-model answer with
-  the tarball's binaries, `scripts/release.sh publish X.Y.Z --notes FILE` (read it, then add `--yes`), then the
-  formula, then the bottle (the owner's step: `gh workflow run bottle.yml -f version=X.Y.Z -f dry_run=false` and the
-  merge of its pull request). A release without that last step has no bottle."
-- ROADMAP: none.
-- WHAT_DID_NOT_WORK: "dev88 F1: on the development Mac a stray `tests` package in the user site-packages hides the
-  repository's `tests/`, so `python3 -m unittest tests.NAME` cannot import any test module; `PYTHONNOUSERSITE=1`
-  does."
-
-From F2:
-
-- CHANGELOG (Unreleased): "Hosted CI: pushes run only on main (pull requests as before), main runs are not cancelled,
-  the three tests that were skipped run, the macOS job packages the release on main."
-- README line 825 (search `runs the same on every push`): "runs the same on every pull request and push to main".
-- CLAUDE.md, the paragraph starting "Hosted CI is": add "pushes only on main; a macOS job dropped with 'not acquired
-  by Runner' is rerun, not fixed".
-- ROADMAP: none.
-- WHAT_DID_NOT_WORK: none.
-
-From F3:
-
-- CHANGELOG (Unreleased): "A `bottle` workflow (manual) builds and pour-tests a Homebrew bottle; `brew_formula.py`
-  keeps a bottle block for the same tarball; the formula asks for macOS 14 or later."
-- CLAUDE.md (Commands): `gh workflow run bottle.yml -f version=X.Y.Z   # dry run; -f dry_run=false publishes (owner, every release)`
-- ROADMAP: none.
-- WHAT_DID_NOT_WORK: none.
-
-From F4:
-
-- CHANGELOG (Unreleased): "Below Python 3.10 the launcher stops with one line; `redlite doctor` warns on macOS older
-  than 14 and reports `macos` in `--json`."
-- CLAUDE.md: none.
-- ROADMAP: none.
-- WHAT_DID_NOT_WORK: none.
+Moved into CHANGELOG.md, CLAUDE.md, README.md and docs/WHAT_DID_NOT_WORK.md (none for the roadmap).
