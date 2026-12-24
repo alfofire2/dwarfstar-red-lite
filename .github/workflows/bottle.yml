@@ -1,0 +1,148 @@
+name: bottle
+
+# A Homebrew bottle of a released version (dev88). Manual runs only. With dry_run (the default) the bottle stays a
+# workflow artifact. Without it the release bottles-X.Y.Z is published: it is immutable, one attempt per version, and
+# it is the owner's step.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "X.Y.Z; Formula/redlite.rb on this ref already points at it"
+        required: true
+        type: string
+      dry_run:
+        description: "No release and no pull request"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bottle-${{ inputs.version }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  V: ${{ inputs.version }}
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+
+jobs:
+  build:
+    name: Build the bottle (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The formula is the one of this version
+        run: |
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version must be X.Y.Z"; exit 1; }
+          grep -qF "version \"$V\"" Formula/redlite.rb
+          grep -qF "/releases/download/v$V/" Formula/redlite.rb
+
+      - name: brew install --build-bottle, brew test, brew bottle
+        run: |
+          brew update
+          brew tap alfofire2/redlite "https://github.com/$GITHUB_REPOSITORY"
+          brew trust --tap alfofire2/redlite
+          formula="$(brew --repo alfofire2/redlite)/Formula/redlite.rb"
+          cp Formula/redlite.rb "$formula"
+          brew install --build-bottle alfofire2/redlite/redlite
+          brew test alfofire2/redlite/redlite
+          mkdir -p "$RUNNER_TEMP/out"
+          cd "$RUNNER_TEMP/out"
+          brew bottle --json --no-rebuild \
+            --root-url="https://github.com/$GITHUB_REPOSITORY/releases/download/bottles-$V" alfofire2/redlite/redlite
+          brew bottle --merge --write --no-commit ./redlite--*.bottle.json
+          cp "$formula" redlite.rb
+          for f in redlite--*.bottle.tar.gz; do mv "$f" "redlite-${f#redlite--}"; done
+          rm -f ./*.json
+          test -f "redlite-$V.arm64_sequoia.bottle.tar.gz"
+          grep -A4 "bottle do" redlite.rb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bottle
+          path: ${{ runner.temp }}/out
+
+  pour:
+    name: Pour without developer tools
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: bottle
+          path: /tmp/redlite-bottle
+
+      - name: Remove the developer tools, then brew install must pour
+        run: |
+          brew update
+          brew tap alfofire2/redlite "https://github.com/$GITHUB_REPOSITORY"
+          brew trust --tap alfofire2/redlite
+          formula="$(brew --repo alfofire2/redlite)/Formula/redlite.rb"
+          cp /tmp/redlite-bottle/redlite.rb "$formula"
+          sed -i '' 's|root_url ".*"|root_url "file:///tmp/redlite-bottle"|' "$formula"
+          sudo rm -rf /Library/Developer/CommandLineTools
+          for x in /Applications/Xcode*.app; do sudo mv "$x" "${x%.app}.off"; done
+          sudo xcode-select --reset || true
+          brew config > config.log
+          grep -qx "CLT: N/A" config.log
+          grep -qx "Xcode: N/A" config.log
+          brew install alfofire2/redlite/redlite 2>&1 | tee install.log
+          grep -q "Pouring redlite" install.log
+          bin="$(brew --prefix)/bin"
+          "$bin/redlite" --version | grep -qF "redlite $V"
+          "$bin/redlite" doctor
+          "$bin/redlite-generate" --help > /dev/null
+          "$bin/redlite-qwen4-server" --help > /dev/null
+
+  publish:
+    name: Publish the bottle and open the pull request
+    needs: [build, pour]
+    if: ${{ inputs.dry_run == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: bottle
+          path: /tmp/redlite-bottle
+
+      - name: Release bottles-X.Y.Z, never "latest"
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "::error::publish from main only"; exit 1; }
+          asset="$(echo /tmp/redlite-bottle/redlite-"$V".*.bottle.tar.gz)"
+          gh release create "bottles-$V" "$asset" --target "$GITHUB_SHA" --latest=false \
+            --title "Homebrew bottle $V" --notes "Homebrew bottle of release v$V, built by the bottle workflow."
+          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/bottles-$V/$(basename "$asset")" | cmp - "$asset"
+
+      - name: Pull request with the bottle block
+        run: |
+          cp /tmp/redlite-bottle/redlite.rb Formula/redlite.rb
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "bottle/$V"
+          git commit -m "release $V: Homebrew bottle" Formula/redlite.rb
+          git push origin "bottle/$V"
+          gh pr create --base main --head "bottle/$V" --title "release $V: Homebrew bottle" \
+            --body "The bottle block brew wrote for release bottles-$V." ||
+            echo "::warning::no pull request (repository setting); open https://github.com/$GITHUB_REPOSITORY/compare/main...bottle/$V?expand=1"
