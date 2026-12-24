@@ -1,7 +1,7 @@
 # dev88: an always-on local endpoint
 
-Status: B3 (the login service) is implemented and tested without a model and without launchd. B4, B1 and B2 are not
-done yet. No hand test has been run: nothing was installed on a Mac.
+Status: B3 (the login service) and B4 (`setup-pi --base-url`) are implemented and tested without a model and without
+launchd. B1 and B2 are not done yet. No hand test has been run: nothing was installed on a Mac.
 
 The plan is [REDLITE_DEV88_PLAN_B_SERVICE.md](REDLITE_DEV88_PLAN_B_SERVICE.md).
 
@@ -87,9 +87,11 @@ and 7 wait for B1.
 | 15 | The item's name under Login Items; switch it off, then `status` and `install` | What they print | |
 | 16 | `kill` the server's PID (a clean stop), wait 2 minutes, then `redlite delegate` | It stays stopped until `delegate`, which starts the service and uses it; one server process | |
 
-## B4. `setup-pi --base-url` and the Tailscale Serve recipe
+## B4. Other machines
 
-Not done yet.
+`redlite setup-pi [--qwen4] --base-url URL` points pi at a server behind an HTTPS address; the way to such an address
+with Tailscale Serve, the server still on 127.0.0.1, is in
+[REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md), section 2, "From another machine through Tailscale Serve".
 
 ## B1. Idle unload in `redlite-qwen4-server`
 
@@ -101,10 +103,11 @@ Not done yet.
 
 ## Scope boundary
 
-- Implemented: `redlite service` (B3) and `delegate` waiting for it.
+- Implemented: `redlite service` (B3), `delegate` waiting for it, and `setup-pi --base-url` with its recipe (B4).
 - Tested without a model and without launchd: the plist, the order of the `launchctl` calls, the port check and the
-  exit codes, against a fake `launchctl`. Whether launchd does what the plist says is not tested until the hand tests
-  are run.
+  exit codes, against a fake `launchctl`; the provider file `setup-pi --base-url` writes (`tests/test_cli.py`).
+  Whether launchd does what the plist says is not tested until the hand tests are run, and no run through Tailscale
+  Serve is recorded.
 - Not measured: Metal from a LaunchAgent with a locked screen. No speed number. Nothing for 24 GiB.
 
 ## Entries for shared files
@@ -112,9 +115,11 @@ Not done yet.
 CHANGELOG:
 - `redlite service install | uninstall | status | restart | logs`: `redlite serve --qwen4` as a login service
   (launchd).
+- `redlite setup-pi --base-url URL` for a server behind an HTTPS address.
 
 CLAUDE.md (Commands):
 - `redlite service install [--keep-awake] [--no-api-key] [--dry-run] -- --qwen4 NAME [--native] --api-key-file FILE   # dev88: a LaunchAgent; uninstall, status, restart, logs`
+- `redlite setup-pi [--qwen4] --base-url URL [--api-key-file FILE]   # dev88: pi on another machine, e.g. through Tailscale Serve (docs/REDLITE_DEV86_SUBAGENT.md)`
 
 README.md, "Stop a server":
 - With the login service installed, `redlite service uninstall` stops it; a `kill` lasts until the next login or

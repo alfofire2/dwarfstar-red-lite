@@ -230,6 +230,29 @@ and the command ends with `DELEGATE FAILED: the model request failed: 401 ...` a
 The Hermes agent is one such caller: its configuration was not changed in this milestone, and no run over the network
 is recorded here.
 
+**From another machine through Tailscale Serve.** The server goes on listening on 127.0.0.1 only; Tailscale, on the same
+Mac, offers it over HTTPS to the devices of your own tailnet (HTTPS certificates must be enabled for the tailnet).
+
+```bash
+redlite serve --qwen4 ista-iq3s --native --port 8080 --api-key-file ~/.config/redlite/api_key   # or redlite service install
+tailscale serve --bg 8080      # App Store build: /Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg 8080
+tailscale serve status         # prints the address, https://MACHINE.TAILNET.ts.net
+```
+
+On the other machine, with a copy of the key file:
+
+```bash
+redlite setup-pi --qwen4 --base-url https://MACHINE.TAILNET.ts.net/v1 --api-key-file FILE --context 131072
+```
+
+An Anthropic client takes the same address without `/v1`. **Keep the key.** Everything that comes through Serve reaches
+the server from 127.0.0.1, so its rule that a server beyond loopback needs a key cannot notice; without a key every
+device the tailnet lets in could use it. Never use `tailscale funnel` for this port: it publishes it on the internet.
+`tailscale serve reset` takes the address away. (Tailscale's pages on
+[Serve](https://tailscale.com/docs/features/tailscale-serve) and its
+[command line](https://tailscale.com/docs/reference/tailscale-cli/serve).) The provider file is covered by a test; a run
+through Serve is not recorded here.
+
 ## 3. Which file
 
 `redlite serve --qwen4 NAME` takes a path, a download alias with or without `qwen4-` (`ista-iq3s`, `qwen4-swift-q4`),
