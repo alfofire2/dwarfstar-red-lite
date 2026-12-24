@@ -519,7 +519,10 @@ a 131072 context and twice through llama.cpp, one after the other.
   (1.21 J per token native, 1.14 llama.cpp, from the battery's own accumulator).
 - **With two drafts behind a first-draft gate** (what `redlite serve --qwen4 --native` starts since that evening)
   two more native runs solved 8 and 10 of 10 at 82.3 and 83.3 tok/s of decode, 0.42 and 0.41 J per token
-  ([REDLITE_DEV87_GATE.md](REDLITE_DEV87_GATE.md)). llama.cpp is still faster in agent work.
+  ([REDLITE_DEV87_GATE.md](REDLITE_DEV87_GATE.md)), and a third the next morning 6 of 10 at 86.5 tok/s (one answer cut
+  at the client's output limit, one task out of time with all its tests passing;
+  [REDLITE_DEV87_INDEXER.md](REDLITE_DEV87_INDEXER.md)): one sampled run is worth about two tasks either way.
+  llama.cpp is still faster in agent work.
 - **A text the machine has not read was slower than the published prompt speeds.** Every token needs sixteen rows
   of a 10.7 GiB table on disk, and opening the model pushed that table out of the page cache. With that fixed, a
   server just started reads a new 25,000-token text at about 990 tok/s where it read 820, and decodes it 5.6 % faster.

@@ -27,7 +27,9 @@ Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
   every run. Verify rows and single steps run the same kernel and stay bit-identical to each other (checked from
   position 65,500 at depth 1 and 2); against the scalar kernel bit-identity is not promised. The chunk kernel reused
   for a step was 2.5 % slower and is recorded in `docs/WHAT_DID_NOT_WORK.md`. Not measured: a full 131072 context or
-  more, the server, the agent suite.
+  more. One xhard run through the native server on this code: 6 of 10 tasks (8 and 10 with the same configuration the
+  evening before; one answer cut at the client's 32,768 output tokens, one task out of time with every test passing),
+  86.5 tok/s of decode: no gain and no regression to read from one sampled run.
 - **Qwen4 native runtime: the n-gram table stays in the page cache; new text is read 20 % faster** (dev87,
   `docs/REDLITE_DEV87_TABLE.md`). Every token needs sixteen rows of a 10.73 GiB table, one random page each, read from
   the mapped file. Opening the model at full residency read 12.64 GiB of experts through the page cache and pushed
@@ -119,7 +121,7 @@ Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
 - **Qwen4 long prompts +3.2 %: block scores on simdgroup matrices** (dev87, `docs/REDLITE_DEV87_PROMPT.md`). Past the
   indexer's top-k a prefill chunk scores every finished block for every token; the new Metal kernel `q4_idx_score_mm`
   does it as a product of float32 8x8 matrices, 32 query rows by 32 blocks per SIMD group (`RL_QWEN4_IDX_MM=0` restores
-  `q4_idx_score`; decode steps and MTP verify rows stay on it). M4 Max, macOS 27.3.1, ISTA IQ3_S: 997 to 1029 tok/s on
+  `q4_idx_score`; decode steps and MTP verify rows got a kernel of their own later, the entry above). M4 Max, macOS 27.3.1, ISTA IQ3_S: 997 to 1029 tok/s on
   a 19,466-token prompt, +1.5 % at 9,744 tokens; the indexer's kernels 90 to 30 ms per chunk. Model-free: the kernel
   against the scalar one (difference 0 on this GPU, bound 1e-6) and a prefill with each; real model: parity on 2,545
   ids in chunks of 1000 with the same numbers on and off. The backend's scratch sizes are now computed in 64 bits. The

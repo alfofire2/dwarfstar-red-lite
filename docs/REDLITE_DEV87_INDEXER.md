@@ -28,9 +28,11 @@ chunks. `rl_qwen4_metal_stats.idx_m1` counts the dispatches.
 
 **Bit-identity.** A verify row and a single step both run this kernel, one tile row per token on the same values, so
 the verify pass stays bit-identical to single steps (the property the MTP speculation rests on, checked below). Against
-`q4_idx_score` bit-identity is not promised: the matrix unit orders the additions its own way. In the
-model-free block-score test the streams and logits came out equal on both fixtures (difference 0), and the answers of
-all four speed series below are the same text with either kernel.
+`q4_idx_score` bit-identity is not promised: the matrix unit orders the additions its own way. A score only
+chooses blocks, so while the two kernels keep the same blocks everything after them is identical: in the model-free
+block-score test (a run on the scalar kernel against a run on the matrix kernels) the kept blocks are equal and the
+streams and logits differ by 0 on both fixtures, and the answers of all four speed series below are the same text
+with either kernel.
 
 ## What was tried first
 
@@ -73,8 +75,11 @@ Model-free (`redlite-qwen4-metal-test`, in `make native`):
   keys, with partial tiles and unfinished blocks. Two deliberately broken versions of the new kernel fail it: one that
   drops the last eight values of a head ("scores differ by 2.009e-01 of the best one") and one without the
   finished-block guard ("block 513 is not finished and was written");
-- the block-score test (one-token chunks among chunks of 3, 70 and 57 tokens, two fixtures) checks router ids and kept
-  blocks against the scalar kernel's and the `idx_m1` counter;
+- the block-score test (a one-token chunk among chunks of 3, 70 and 57 tokens, two fixtures) runs once with every
+  score on the scalar kernel and once on the matrix kernels, and checks router ids, kept blocks and the `idx_m1`
+  counter. As first committed its scalar run still took the one-token chunk through the new kernel, so the two were
+  compared end to end only against the CPU reference; an independent review of the diff found it and the test was
+  corrected (the result did not change);
 - the long-context test from position 65,500 by steps and as one chunk (16,395 blocks), and from 262,100 (65,545
   blocks) with `RL_QWEN4_LONG_TEST=262100`: 0 expert and 0 block near-ties followed;
 - the suite's second run sets `RL_QWEN4_IDX_M1=0` beside `RL_QWEN4_IDX_MM=0`, so the scalar path stays tested.
@@ -93,11 +98,30 @@ Real model (ISTA IQ3_S, the M4 Max, 02:45 to 04:36 CET), every one passed:
 
 The Qwen3 regression suite was not rerun: the change is in `redmetal_qwen4.m` and the Qwen4 test only.
 
+## The agent suite on this code: one run, 6 of 10
+
+The xhard suite through `redlite serve --qwen4 ISTA-IQ3_S --native` (two drafts behind the gate, context 131072,
+thinking high, sampled) on this code, 05:00 to 06:01 CET: 6 of 10 tasks, 276 of 360 hidden tests. The four failures:
+
+| task | hidden tests | what happened |
+|---|---:|---|
+| `interp` | 0 of 79 | after 101,000 characters of thinking the answer reached the client's limit of 32,768 output tokens inside the call that writes the file, so no file was written |
+| `c_port` | 36 of 36 | stopped at the 1200 s limit with every test passing |
+| `refactor_split` | 30 of 32 | |
+| `cli_report` | 27 of 30 | |
+
+Decode over the run 86.5 tok/s (208,641 tokens, 146 requests), prompt tokens read at 698.9 tok/s, 0.402 J per token,
+2.594 tokens per pass, 60.8 minutes, no sleep. The same configuration solved 8 and 10 of 10 on the evening before
+(82.3 and 83.3 tok/s, [the table record](REDLITE_DEV87_TABLE.md)). Three sampled runs of 6, 8 and 10 tasks say what
+one run is worth; nothing in this run points at the kernel (its turns sit where the kernel changes nothing, and the
+failed tasks failed on the model's own answers), and nothing in it shows a gain either: the mix of requests differs
+from run to run.
+
 ## Scope boundary
 
 One machine (Apple M4 Max 48 GiB, macOS 27.3.1), one model file (ISTA-DASLab IQ3_S, full expert residency), one kind
 of prompt (source code), three runs a side per series. Measured up to a 109,264-token prompt; a full 131072 context,
-196608 and 262144 were not measured, nor the native server, nor the agent suite (whose turns sit near the 29,000-token
-row, where no gain shows). Below 2,049 positions no block is scored and nothing changes. An indexer with more than 8
+196608 and 262144 were not measured, nor an A/B of the kernel inside the native server. The agent suite ran once on
+this code, without a scalar run beside it (its turns sit near the 29,000-token row, where no gain shows). Below 2,049 positions no block is scored and nothing changes. An indexer with more than 8
 heads or a head size that is not a multiple of 8 keeps the scalar kernel; none of the files used here has one. Nothing
 is claimed for another chip or a 24 GiB Mac. The comparison with llama.cpp at long contexts was not repeated.

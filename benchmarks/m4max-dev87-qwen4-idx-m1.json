@@ -165,6 +165,31 @@
   "qwen4_server_check": "YES with --mtp, with --mtp --mtp-depth 2 --mtp-pmin1 0.7, and --state with two drafts and the gate",
   "model_free": "redlite-qwen4-metal-test in both suite runs, RL_QWEN4_LONG_TEST=262100 (65,545 blocks), two deliberately broken kernels fail the self-test",
   "local_ci": "PASS",
-  "sleeps": 0
+  "sleeps": 0,
+  "block_score_test_corrected": "after an independent review: the test's scalar run is scalar for the one-token chunk too; kept blocks equal, streams and logits differ by 0 on both fixtures"
+ },
+ "agent_suite_on_this_code": {
+  "suite": "xhard, redlite serve --qwen4 ISTA-IQ3_S --native (two drafts behind the gate), context 131072, thinking high, driver delegate, one sampled run",
+  "time_cet": "05:00 to 06:01",
+  "code": "0ca05d8",
+  "tasks_passed": 6,
+  "hidden_tests": "276 of 360",
+  "failures": {
+   "interp": "0 of 79: the answer reached the client's 32,768 output tokens inside the write call after 101,268 characters of thinking",
+   "c_port": "36 of 36, stopped at the 1200 s limit",
+   "refactor_split": "30 of 32",
+   "cli_report": "27 of 30"
+  },
+  "decode_tok_s": 86.53,
+  "decode_tokens": 208641,
+  "requests": 146,
+  "prefill_tok_s": 698.9,
+  "prefill_tokens": 92425,
+  "j_per_token": 0.402,
+  "tokens_per_pass": 2.594,
+  "wall_min": 60.8,
+  "sleeps": 0,
+  "ngram_table_resident_after": "72.3 %",
+  "note": "The same configuration solved 8 and 10 of 10 on 2026-12-23 (82.3 and 83.3 tok/s). No gain and no regression is claimed from one run."
  }
 }
