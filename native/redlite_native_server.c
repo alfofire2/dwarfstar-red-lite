@@ -27,7 +27,7 @@
 #endif
 
 #define RL_SERVER_MAX_HEADER (64u * 1024u)
-#define RL_SERVER_MAX_BODY (8u * 1024u * 1024u)
+#define RL_SERVER_MAX_BODY (32u * 1024u * 1024u)
 #define RL_JSON_MAX_DEPTH 64
 
 static void set_error(char *error, size_t cap, const char *fmt, ...) {
@@ -265,7 +265,7 @@ static int jstring(jp *j, char **out) {
                 } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
                     cp = 0xFFFD;
                 }
-                if (cp == 0) { sb_free(&b); return jfail(j, "NUL characters are not supported in strings"); }
+                if (cp == 0) cp = 0xFFFD;   /* dev88: the prompt is a C string */
                 put_utf8(&b, cp);
                 break;
             }
@@ -1535,8 +1535,8 @@ static void send_json_error(int fd, int status, const char *message) {
 static void send_anthropic_error(int fd, int status, const char *message) {
     sb b = {0};
     if (status == RL_SERVER_CONTEXT_EXCEEDED) status = 400;
-    const char *type = status == 401 ? "authentication_error" : status == 404 ? "not_found_error" : status == 503 ? "overloaded_error" :
-                       status >= 500 ? "api_error" : "invalid_request_error";
+    const char *type = status == 401 ? "authentication_error" : status == 404 ? "not_found_error" : status == 413 ? "request_too_large" :
+                       status == 503 ? "overloaded_error" : status >= 500 ? "api_error" : "invalid_request_error";
     sb_printf(&b, "{\"type\":\"error\",\"error\":{\"type\":\"%s\",\"message\":", type);
     json_str(&b, message, strlen(message));
     sb_puts(&b, "}}");
@@ -1570,6 +1570,19 @@ static int bearer_matches(const char *v, const char *e, const char *key) {
 
 static int is_health(const http_request *req) {
     return strcmp(req->method, "GET") == 0 && (strcmp(req->path, "/health") == 0 || strcmp(req->path, "/v1/health") == 0);
+}
+
+/* dev88: reads and drops the body of a refused request (have bytes of it came with the headers), so that the client reads the
+ * answer and not a reset. A body of more than twice the limit is not waited for. */
+static void drain_body(int fd, char *buf, size_t have, long long content_length) {
+    if (content_length > 2ll * (long long)RL_SERVER_MAX_BODY) return;
+    size_t left = content_length > (long long)have ? (size_t)content_length - have : 0u;
+    while (left) {
+        const ssize_t r = recv(fd, buf, left < RL_SERVER_MAX_HEADER ? left : RL_SERVER_MAX_HEADER, 0);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        left -= (size_t)r;
+    }
 }
 
 /* Returns 0 on success, otherwise the HTTP status to answer with (-1: connection unusable). With api_key set, a request
@@ -1644,15 +1657,7 @@ static int read_request(int fd, http_request *req, const char *api_key, char *ms
     }
     if (api_key && !(auth_headers == 1 && auth_ok) && !(xkey_headers == 1 && xkey_ok) && !is_health(req)) {
         /* drop a body that came with the headers or follows them (bounded), so the client reads the 401, not a reset */
-        if (!chunked && !bad_length && content_length > 0 && content_length <= (long long)RL_SERVER_MAX_BODY) {
-            size_t left = (size_t)content_length - (len - header_len < (size_t)content_length ? len - header_len : (size_t)content_length);
-            while (left) {
-                const ssize_t r = recv(fd, buf, left < RL_SERVER_MAX_HEADER ? left : RL_SERVER_MAX_HEADER, 0);
-                if (r < 0 && errno == EINTR) continue;
-                if (r <= 0) break;
-                left -= (size_t)r;
-            }
-        }
+        if (!chunked && !bad_length) drain_body(fd, buf, len - header_len, content_length);
         free(buf);
         set_error(msg, msg_cap, auth_headers || xkey_headers ? "invalid API key" : "missing API key: send Authorization: Bearer KEY or x-api-key: KEY");
         return 401;
@@ -1660,7 +1665,10 @@ static int read_request(int fd, http_request *req, const char *api_key, char *ms
     if (bad_length) { free(buf); set_error(msg, msg_cap, "invalid Content-Length"); return 400; }
     if (chunked) { free(buf); set_error(msg, msg_cap, "chunked request bodies are not supported"); return 501; }
     if (content_length < 0) content_length = 0;
-    if (content_length > (long long)RL_SERVER_MAX_BODY) { free(buf); set_error(msg, msg_cap, "request body too large"); return 413; }
+    if (content_length > (long long)RL_SERVER_MAX_BODY) {
+        drain_body(fd, buf, len - header_len, content_length);
+        free(buf); set_error(msg, msg_cap, "request body too large"); return 413;
+    }
 
     const size_t body_len = (size_t)content_length;
     char *body = (char *)malloc(body_len + 1u);
@@ -2415,6 +2423,19 @@ static void *chat_worker(void *user) {
     return NULL;
 }
 
+/* dev88: the answer to a request that starts no generation, with one line in the log (the path has no query string) */
+static void refuse(int fd, const http_request *req, int status, const char *message, int anthropic) {
+    sb b = {0};
+    json_escape(&b, req->method, strlen(req->method));
+    sb_puts(&b, " ");
+    json_escape(&b, req->path, strlen(req->path));
+    sb_printf(&b, " %d: ", status);
+    json_escape(&b, message, strlen(message));
+    if (!b.oom) fprintf(stderr, "[redlite-server] refused %s\n", b.data);
+    sb_free(&b);
+    send_api_error(fd, status, message, anthropic);
+}
+
 static void handle_connection(int fd, const rl_server_config *cfg, const rl_server_backend *backend,
                               chat_queue *q, unsigned long request_no) {
     char msg[256] = {0};
@@ -2423,13 +2444,13 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
     /* dev87: the Anthropic route answers in Anthropic's error shape (req.path is filled before the key is checked) */
     const int anth = strcmp(req.path, "/v1/messages") == 0 || strcmp(req.path, "/v1/messages/count_tokens") == 0;
     if (status < 0) { close_client(fd); return; }
-    if (status > 0) { send_api_error(fd, status, msg, anth); close_client(fd); return; }
+    if (status > 0) { refuse(fd, &req, status, msg, anth); close_client(fd); return; }
 
     if (strcmp(req.path, "/health") == 0 || strcmp(req.path, "/v1/health") == 0) {
-        if (strcmp(req.method, "GET") != 0) send_json_error(fd, 405, "use GET");
+        if (strcmp(req.method, "GET") != 0) refuse(fd, &req, 405, "use GET", 0);
         else send_response(fd, 200, "application/json", "{\"status\":\"ok\"}", 15u);
     } else if (strcmp(req.path, "/v1/models") == 0) {
-        if (strcmp(req.method, "GET") != 0) send_json_error(fd, 405, "use GET");
+        if (strcmp(req.method, "GET") != 0) refuse(fd, &req, 405, "use GET", 0);
         else {
             sb b = {0};
             sb_puts(&b, "{\"object\":\"list\",\"data\":[{\"id\":");
@@ -2439,14 +2460,14 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
             sb_free(&b);
         }
     } else if (strcmp(req.path, "/v1/messages/count_tokens") == 0) {   /* the backend interface has no tokenizer */
-        send_anthropic_error(fd, 404, "count_tokens is not supported");
+        refuse(fd, &req, 404, "count_tokens is not supported", 1);
     } else if (strcmp(req.path, "/v1/chat/completions") == 0 || strcmp(req.path, "/v1/messages") == 0) {
-        if (strcmp(req.method, "POST") != 0) { send_api_error(fd, 405, "use POST", anth); free(req.body); close_client(fd); return; }
+        if (strcmp(req.method, "POST") != 0) { refuse(fd, &req, 405, "use POST", anth); free(req.body); close_client(fd); return; }
         chat_job *job = (chat_job *)calloc(1u, sizeof(chat_job));
         char error[512] = {0};
-        if (!job) { send_api_error(fd, 500, "out of memory", anth); free(req.body); close_client(fd); return; }
+        if (!job) { refuse(fd, &req, 500, "out of memory", anth); free(req.body); close_client(fd); return; }
         if (!(anth ? rl_messages_request_parse : rl_chat_request_parse)(req.body, req.body_len, &job->req, error, sizeof(error))) {
-            send_api_error(fd, 400, error, anth);
+            refuse(fd, &req, 400, error, anth);
             free(job); free(req.body); close_client(fd);
             return;
         }
@@ -2475,7 +2496,7 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
             pthread_mutex_unlock(&q->mu);
             char busy[128];
             snprintf(busy, sizeof(busy), "server busy: %u requests already waiting (--queue %u)", waiting, limit);
-            send_api_error(fd, 503, busy, anth);
+            refuse(fd, &req, 503, busy, anth);
             rl_chat_request_free(&job->req);
             free(job);
             close_client(fd);
@@ -2490,7 +2511,7 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
         if (ahead) fprintf(stderr, "[redlite-server] request %lu queued behind %u\n", request_no, ahead);
         return; /* the worker answers and closes fd */
     } else {
-        send_json_error(fd, 404, "unknown endpoint");
+        refuse(fd, &req, 404, "unknown endpoint", 0);
     }
     free(req.body);
     close_client(fd);
@@ -2754,11 +2775,19 @@ int rl_server_selftest(char *error, size_t cap) {
         !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"max_tokens\":0}", "max_tokens", error, cap) ||
         !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"max_tokens\":\"5\"}", "number", error, cap) ||
         !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":\"x\"},{\"role\":\"assistant\",\"content\":\"y\"}]}", "assistant", error, cap) ||
-        !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":\"a\\u0000\"}]}", "NUL", error, cap) ||
         !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]} x", "trailing", error, cap) ||
         !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"tools\":[{}]}", "tool", error, cap) ||
         !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":5}]}]}", "JSON string", error, cap)) {
         return 0;
+    }
+    /* dev88: \u0000 in a string is read as U+FFFD */
+    {
+        const char *nul = "{\"messages\":[{\"role\":\"user\",\"content\":\"a\\u0000b\"}]}";
+        rl_chat_request a;
+        char e[256] = {0};
+        ok = rl_chat_request_parse(nul, strlen(nul), &a, e, sizeof(e)) && strcmp(a.messages[0].content, "a\xEF\xBF\xBD" "b") == 0;
+        rl_chat_request_free(&a);
+        if (!ok) { set_error(error, cap, "NUL not replaced"); return 0; }
     }
     /* deep nesting is bounded, not recursive without limit */
     {

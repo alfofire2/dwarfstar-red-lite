@@ -162,5 +162,38 @@ class ClientTests(unittest.TestCase):
                          self.prompt_of(srv, MESSAGES, tools=[WEATHER]))
 
 
+    def test_large_bodies(self):
+        srv = self.server()
+        for path, image in ((CHAT, self.IMAGE_URL), (MESSAGES, self.IMAGE)):
+            image = json.loads(json.dumps(image).replace("AA==", "A" * (9 << 20)))   # more than the 8 MiB of before
+            resp, data = self.post(srv, path, [image])
+            self.assertEqual(resp.status, 200, data[:200])
+            self.assertIn(f"Echo: {self.NO_IMAGE}", data.decode())
+            resp, data = srv.request("POST", path, raw=b" " * (33 << 20))
+            self.assertEqual(resp.status, 413)   # readable, not a reset connection
+            self.assertEqual(json.loads(data)["error"]["type"], "request_too_large" if path == MESSAGES else "invalid_request_error")
+
+    def test_nul_in_a_string_becomes_a_replacement_character(self):
+        srv = self.server()
+        turns = [{"role": "user", "content": "a\x00b"}, {"role": "assistant", "content": "ok"}]
+        for path in (CHAT, MESSAGES):
+            self.assertIn("a\ufffdb<|im_end|>", self.prompt_of(srv, path, turns))
+
+    def test_refused_requests_are_in_the_log_without_the_key(self):
+        key = Path(self.tmp.name) / "key"
+        key.write_text("sk-test-key\n")
+        srv = self.server("--api-key-file", str(key))
+        auth = {"x-api-key": "sk-test-key"}
+        for path in (CHAT, MESSAGES):
+            self.post(srv, path, 5, headers=auth)   # content is neither a string nor an array
+        srv.request("GET", "/nowhere?q=private", headers=auth)
+        self.post(srv, CHAT, "hi", headers={"Authorization": "Bearer sk-wrong"})
+        log = self.log(srv)
+        for line in (f"POST {CHAT} 400: ", f"POST {MESSAGES} 400: ", "GET /nowhere 404: unknown endpoint", f"POST {CHAT} 401: invalid API key"):
+            self.assertIn("[redlite-server] refused " + line, log)
+        for word in ("sk-test-key", "sk-wrong", "private"):
+            self.assertNotIn(word, log)
+
+
 if __name__ == "__main__":
     unittest.main()
