@@ -541,7 +541,7 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
         <thead><tr><th>MACHINE</th><th>FILE</th><th>MODE</th><th>PREFILL T/S</th><th>GENERATION T/S</th></tr></thead>
         <tbody>
           <tr><td>M4 Pro, 24 GB†</td><td>F2</td><td>4 GiB cache, SSD · 4 Oct 2026</td><td class="num">350 · 367</td><td class="num">34</td></tr>
-          <tr><td>M4 Pro, 24 GB†</td><td>F2</td><td>every expert resident · 4 Oct 2026</td><td class="num">not recorded</td><td class="num">45 · 49–58 MTP</td></tr>
+          <tr><td>M4 Pro, 24 GB†</td><td>F2</td><td>every expert resident (sudo) · 4 Oct 2026</td><td class="num">not recorded</td><td class="num">45 · 49–58 MTP</td></tr>
           <tr><td>M4 Pro, 24 GB†</td><td>IQ3_XXS</td><td>4 GiB cache, SSD · 4 Oct 2026</td><td class="num">208 · 334</td><td class="num">29</td></tr>
           <tr><td>M4 Max, 48 GB</td><td>IQ3_XXS</td><td>every expert resident · 0.5.0</td><td class="num">902–912</td><td class="num">80</td></tr>
           <tr><td>M4 Max, 48 GB</td><td>IQ2_XXS</td><td>every expert resident · 0.5.0</td><td class="num">917–927</td><td class="num">86 · 97 MTP</td></tr>
@@ -639,7 +639,8 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
       <details><summary>Can I run an 80B model on a 24 GB Mac?</summary>
         <p>Yes, Qwen3-Next-80B-A3B: a token uses about 3B of its 80B parameters. By default Red Lite keeps about
           1.4 GiB of dense weights and a 4 GiB expert cache in memory and reads the rest from the SSD: 34 tok/s on an
-          M4 Pro 24 GiB†. With a raised GPU limit every expert stays on the GPU: 45 tok/s, 49–58 with MTP.</p></details>
+          M4 Pro 24 GiB (file F2, 4 October 2026)†. With a GPU limit raised with sudo every expert stays on the GPU:
+          45 tok/s, 49–58 with MTP.</p></details>
       <details><summary>How is it different from DwarfStar?</summary>
         <p><a href="https://dwarfstar.sh/">DwarfStar</a> (<a href="https://github.com/antirez/ds4">antirez/ds4</a>) by
           Salvatore Sanfilippo is the original project. Red Lite applies its idea to Qwen3-Next and Qwen4 and to

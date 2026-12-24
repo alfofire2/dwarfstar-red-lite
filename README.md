@@ -155,7 +155,7 @@ Details: `docs/REDLITE_DEV51_24GB_DECODE.md`, `docs/REDLITE_DEV55_LONG_CONTEXT_2
 - **24 GiB Macs, every expert resident at 64K** (dev80, dev83): after `redlite gpu-limit`, `redlite serve --native`
   picks the half KV cache by itself at 64K, the case where it is what lets every expert stay resident (`--kv f32`
   keeps the float cache). On the M4 Pro, two runs of the hard suite in this setup decoded
-  at 35–51 tok/s and prefilled at 218–307 tok/s. With the 4 GiB cache the same suite gave 17–25 and 139–233 tok/s.
+  at 35–51 tok/s and prefilled at 218–307 tok/s. With the 4 GiB cache the same suite gave 17–25 and 139–233 tok/s.†
   These two runs passed 5 of 6 tasks each, the 4 GiB runs 5–6 of 6. The half cache's outputs can differ slightly
   from the float one.
 - **48 GiB Macs: Red Lite CG2** (dev85, `redlite download coder-48gb`, 31.24 GiB), G2's recipe on Qwen3-Coder-Next.
@@ -453,7 +453,7 @@ In short:
   resident. MTP added about 15 % on top of that (dev55: 46 → 52.7, identical output). The llama.cpp launcher gives
   36–38.†
 - **Long prompts** (M4 Max, Red Lite CF2): ingestion / decode 513 / 48 tok/s at 62K tokens, 318 / 33 at 127K,
-  174 / 22 at 256K (dev66). On the 24 GiB M4 Pro with the 4 GiB cache: 168 / 15 at 62K, 96 / 10.5 at 127K (0.8.0).
+  174 / 22 at 256K (dev66). On the 24 GiB M4 Pro with the 4 GiB cache: 168 / 15 at 62K, 96 / 10.5 at 127K (0.8.0).†
 - **Qwen4-35B-A3B as a sub-agent** (dev86, M4 Max, llama.cpp behind `redlite serve --qwen4`, not Red Lite's Metal
   code; one run per setting, nothing on 24 GiB): ISTA-DASLab's IQ3_S (16.61 GB) decodes 110.7 / 91.3 tok/s on code /
   prose with 24.6 GiB resident, as fast as UD-Q4_K_XL (24.72 GB, 97.8 to 105.9 / 81.4 to 88.0), at a KL divergence
@@ -519,7 +519,7 @@ tok/s decode and 307.3 / 212.6 tok/s prefill on the IQ2_XXS file under the same 
 | M4 Max 48 GiB | native 0.3.0 | 22 GiB (all resident) | 69.8–72.7 tok/s | 63.8–65.5 tok/s | 56.3–57.4 tok/s | 1100 tokens: 314.3 tok/s (4 GiB cache) |
 | M4 Max 48 GiB | native 0.3.0 | 4 GiB | 46.5–50.1 tok/s | 42.3–43.6 tok/s | 38.8–39.2 tok/s | 4096 tokens: ~266 tok/s, 8192 tokens: ~203 tok/s |
 | M4 Pro 24 GiB† | native dev18 (`280f788`) | 4 GiB | 27.8 tok/s | not measured | not measured | 16.3 tok/s (token by token; there was no batched prefill yet) |
-| M4 Pro 24 GiB | launcher 0.2 (llama.cpp Metal, resident) | n/a | 36.4–38.0 tok/s | — | — | 236.7–258.8 tok/s (256-token prompts) |
+| M4 Pro 24 GiB† | launcher 0.2 (llama.cpp Metal, resident) | n/a | 36.4–38.0 tok/s | — | — | 236.7–258.8 tok/s (256-token prompts) |
 
 Records of the earlier rows: `benchmarks/m4max-48gb-native-dev19.json` (dev19–dev26),
 `benchmarks/m4pro-24gb-native-dev18.json`, `benchmarks/m4pro-24gb-sweep-2026-09-02.json`

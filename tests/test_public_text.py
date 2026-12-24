@@ -57,7 +57,8 @@ def public_pages():
 def blocks(name):
     text = read(name)
     if name.endswith(".md"):
-        return re.split(r"\n\s*\n", text)
+        # a list item (with its sub-items) and a table row are blocks of their own: a mark must not cover its neighbours
+        return re.split(r"\n\s*\n|\n(?=- |\d+\. |\|)", text)
     parts = [m.group(0) for m in re.finditer(r"<(tr|p|li|details)\b[^>]*>.*?</\1>", text, re.S)]
     return parts + [l for l in text.split("\n") if '"text":' in l or re.match(r'\s+"\d\d": \{', l)]
 
@@ -82,8 +83,9 @@ class PublicTextTests(unittest.TestCase):
 
     def test_24gib_speeds_are_dated(self):
         for page in public_pages():
-            # the site's benchmark table has its unit in the header only: a row with numbers counts too
-            hits = [b for b in blocks(page) if MEM24.search(b) and (SPEED.search(b) or 'class="num"' in b)]
+            # a benchmark table has its unit in the header only: a row with a number cell counts too
+            hits = [b for b in blocks(page) if MEM24.search(b)
+                    and (SPEED.search(b) or 'class="num"' in b or re.match(r"\|.*\|\s*\**\d", b))]
             if not hits:
                 continue
             if page in ("README.md", "site/index.html"):
