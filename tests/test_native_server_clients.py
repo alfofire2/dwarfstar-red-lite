@@ -96,6 +96,71 @@ class ClientTests(unittest.TestCase):
         for name in ("redlite_native_server_cli.c", "redlite_native_qwen4_server_cli.c"):
             self.assertIn("scfg.ping_ms = 10000u;", (NATIVE / name).read_text(), name)
 
+    # ---- A2
+
+    IMAGE = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}}
+    IMAGE_URL = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+    NO_IMAGE = "[image omitted: this server cannot read images]"
+    NO_DOC = "[document omitted: this server cannot read documents]"
+
+    def prompt_of(self, srv, path, messages=(), **extra) -> str:
+        """The prompt the model would read for these messages plus a user message "__prompt__"."""
+        resp, data = self.post(srv, path, messages=[*messages, {"role": "user", "content": "__prompt__"}], **extra)
+        self.assertEqual(resp.status, 200, data)
+        out = json.loads(data)
+        if path == MESSAGES:
+            block = out["content"][0]
+            text = block.get("text") or block["thinking"]
+        else:
+            msg = out["choices"][0]["message"]
+            text = msg["content"] or msg["reasoning_content"]
+        return bytes.fromhex(text).decode()
+
+    def test_images_in_a_user_message_become_a_line_of_text(self):
+        srv = self.server()
+        want = f"<|im_start|>user\nLook:\n{self.NO_IMAGE}\nWhat is it?<|im_end|>\n"
+        for path, image in ((CHAT, self.IMAGE_URL), (MESSAGES, self.IMAGE)):
+            content = [{"type": "text", "text": "Look:"}, image, {"type": "text", "text": "What is it?"}]
+            self.assertIn(want, self.prompt_of(srv, path, [{"role": "user", "content": content}, {"role": "assistant", "content": "ok"}]))
+            _, data = self.post(srv, path, [image])   # nothing but an image
+            self.assertIn(f"Echo: {self.NO_IMAGE}", data.decode())
+
+    def test_tool_result_with_only_non_text_parts(self):
+        srv = self.server()
+        anth = [{"role": "user", "content": "Go"},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "c1", "name": "get_weather", "input": {}}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c1", "content": [
+                    self.IMAGE, {"type": "document", "source": {}}, {"type": "tool_reference", "tool_name": "x"}]}]}]
+        self.assertIn(f"{self.NO_IMAGE}\n{self.NO_DOC}\n[tool_reference content omitted]\n", self.prompt_of(srv, MESSAGES, anth))
+        oai = [{"role": "user", "content": "Go"},
+               {"role": "assistant", "content": None, "tool_calls": [
+                   {"id": "c1", "type": "function", "function": {"name": "get_weather", "arguments": "{}"}}]},
+               {"role": "tool", "tool_call_id": "c1", "content": [self.IMAGE_URL, {"type": "input_audio", "input_audio": {}}]}]
+        self.assertIn(f"{self.NO_IMAGE}\n[input_audio content omitted]\n", self.prompt_of(srv, CHAT, oai))
+
+    def test_malformed_blocks_are_still_refused(self):
+        srv = self.server()
+        for block in ({"text": "x"}, {"type": "text"}, {"type": 5}, {"type": "tool_use", "name": "f", "input": {}},
+                      {"type": "thinking", "thinking": "x"}, {"type": "tool_result", "content": "x"}):
+            self.assertEqual(self.post(srv, MESSAGES, [block])[0].status, 400, block)
+        self.assertEqual(self.post(srv, CHAT, [{"type": 5}])[0].status, 400)
+
+    def test_a_turn_after_an_image_reuses_the_state(self):
+        for path, image in ((CHAT, self.IMAGE_URL), (MESSAGES, self.IMAGE)):
+            srv = self.server()
+            first = [{"role": "user", "content": [image]}]
+            self.post(srv, path, messages=first)
+            self.post(srv, path, messages=first + [{"role": "assistant", "content": f"Echo: {self.NO_IMAGE}"},
+                                                   {"role": "user", "content": "next"}])
+            cached = re.findall(r"request \d+: prompt=\d+ cached=(\d+)", self.log(srv))
+            self.assertEqual(cached[0], "0")
+            self.assertGreater(int(cached[1]), 0)
+
+    def test_defer_loading_is_ignored(self):
+        srv = self.server()
+        self.assertEqual(self.prompt_of(srv, MESSAGES, tools=[{**WEATHER, "defer_loading": True}]),
+                         self.prompt_of(srv, MESSAGES, tools=[WEATHER]))
+
 
 if __name__ == "__main__":
     unittest.main()

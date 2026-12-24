@@ -577,15 +577,28 @@ static int tool_call_member(jp *j, const char *key, void *user) {
     return jskip(j);   /* type ("function"), index */
 }
 
+/* text parts of one message or system prompt are joined by a newline unless the text so far ends in one */
+static void am_join(sb *b, const char *s) {
+    if (b->len && b->data[b->len - 1u] != '\n') sb_puts(b, "\n");
+    sb_puts(b, s);
+}
+
+/* dev88: a content part this server cannot read becomes a line of text: a 400 would come back on every later request of the
+ * conversation, because the client sends the part again each time */
+static void put_omitted(sb *b, const char *type) {
+    am_join(b, "[");
+    if (strcmp(type, "image") == 0 || strcmp(type, "image_url") == 0) sb_puts(b, "image omitted: this server cannot read images]");
+    else if (strcmp(type, "document") == 0) sb_puts(b, "document omitted: this server cannot read documents]");
+    else { sb_puts(b, type); sb_puts(b, " content omitted]"); }
+}
+
+/* slot[0]: the part's text; slot[1]: its type */
 static int content_part_member(jp *j, const char *key, void *user) {
     char **slot = (char **)user;
     if (strcmp(key, "type") == 0) {
-        char *type = NULL;
-        if (!jstring(j, &type)) return 0;
-        const int text = strcmp(type, "text") == 0;
-        free(type);
-        if (!text) return jfail(j, "only text content parts are supported");
-        return 1;
+        free(slot[1]);
+        slot[1] = NULL;
+        return jstring(j, &slot[1]);
     }
     if (strcmp(key, "text") == 0) {
         free(slot[0]);
@@ -614,10 +627,16 @@ static int message_member(jp *j, const char *key, void *user) {
             j->p++;
             jws(j);
             if (j->p < j->end && *j->p == ']') { j->p++; j->depth--; return 1; }
+            int omitted = 0;   /* a placeholder stands on its own line */
             for (;;) {
-                char *text[1] = {NULL};
-                if (!jobject(j, content_part_member, text)) { free(text[0]); return 0; }
-                if (text[0]) { sb_puts(&m->content, text[0]); free(text[0]); }
+                char *part[2] = {NULL, NULL};
+                if (!jobject(j, content_part_member, part)) { free(part[0]); free(part[1]); return 0; }
+                if (part[1] && strcmp(part[1], "text") != 0) { put_omitted(&m->content, part[1]); omitted = 1; }
+                else if (part[0] && *part[0]) {
+                    if (omitted) am_join(&m->content, part[0]); else sb_puts(&m->content, part[0]);
+                    omitted = 0;
+                }
+                free(part[0]); free(part[1]);
                 jws(j);
                 if (j->p < j->end && *j->p == ',') { j->p++; jws(j); continue; }
                 if (j->p < j->end && *j->p == ']') { j->p++; j->depth--; break; }
@@ -933,7 +952,7 @@ int rl_chat_request_parse(const char *body, size_t len, rl_chat_request *out, ch
 /* ------------------------------------------------------------------ dev87: Anthropic Messages requests
  * The body is parsed as one JSON tree and mapped onto the same rl_chat_request the OpenAI route fills: a system prompt,
  * tool_use blocks as tool calls, tool_result blocks as tool messages, input_schema tools as OpenAI function
- * tools (name, description, parameters). No image support, no count_tokens. */
+ * tools (name, description, parameters). Images and documents become a line of text. No count_tokens. */
 
 static char *sb_take(sb *b) {
     char *d = b->oom ? NULL : b->data;
@@ -943,12 +962,6 @@ static char *sb_take(sb *b) {
 }
 
 static const char *jstr(const struct rl_json *v) { return v && v->type == 's' ? v->str : NULL; }
-
-/* text parts of one message or system prompt are joined by a newline unless the text so far ends in one */
-static void am_join(sb *b, const char *s) {
-    if (b->len && b->data[b->len - 1u] != '\n') sb_puts(b, "\n");
-    sb_puts(b, s);
-}
 
 /* Appends a message that takes ownership of content (NULL: empty). NULL when out of room. */
 static rl_chat_message *am_add(rl_chat_request *r, const char *role, char *content) {
@@ -968,13 +981,13 @@ static rl_chat_message *am_add(rl_chat_request *r, const char *role, char *conte
     return m;
 }
 
-/* tool_result content: a string or text blocks */
+/* tool_result content: a string or content blocks */
 static int am_result_text(const struct rl_json *c, sb *out) {
     if (jstr(c)) { sb_puts(out, c->str); return 1; }
     for (uint32_t i = 0; c && c->type == 'a' && i < c->count; ++i) {
         const char *t = jstr(jget(&c->items[i], "type")), *tx = jstr(jget(&c->items[i], "text"));
-        if (!t || strcmp(t, "text") != 0 || !tx) return 0;
-        am_join(out, tx);
+        if (!t || (strcmp(t, "text") == 0 && !tx)) return 0;
+        if (strcmp(t, "text") == 0) am_join(out, tx); else put_omitted(out, t);
     }
     return !c || c->type == 'a' || c->type == 'z';
 }
@@ -1017,8 +1030,9 @@ static int am_message(rl_chat_request *r, const struct rl_json *m, char *e, size
             rl_chat_message *tm = am_add(r, "tool", sb_take(&tr));
             if (!tm || !(tm->tool_call_id = strdup(id))) { err = "too many messages"; break; }
             results++;
-        } else if (strcmp(t, "image") == 0 || strcmp(t, "document") == 0) err = "images are not supported";
-        else err = "unsupported content block type";
+        } else if (strcmp(t, "tool_use") == 0 || strcmp(t, "tool_result") == 0 || strcmp(t, "thinking") == 0)
+            err = "unsupported content block type";   /* a protocol block in the wrong role */
+        else put_omitted(&text, t);
     }
     if (!err && (text.oom || think.oom)) err = "out of memory";
     if (!err && (asst || text.len || !results)) {   /* a user turn that only carries tool results has no message of its own */
@@ -2719,7 +2733,10 @@ int rl_server_selftest(char *error, size_t cap) {
         rl_chat_request_free(&o);
         if (!ok) { set_error(error, cap, "Anthropic request differs from its OpenAI equivalent"); return 0; }
         const char *bad = "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image\"}]}]}";
-        if (rl_messages_request_parse(bad, strlen(bad), &a, e, sizeof(e)) || !strstr(e, "images")) { set_error(error, cap, "image block accepted"); return 0; }
+        ok = rl_messages_request_parse(bad, strlen(bad), &a, e, sizeof(e)) &&
+             strcmp(a.messages[0].content, "[image omitted: this server cannot read images]") == 0;
+        rl_chat_request_free(&a);
+        if (!ok) { set_error(error, cap, "image block not replaced"); return 0; }
     }
 
     if (!expect_parse_error("", NULL, error, cap) ||
@@ -2740,7 +2757,7 @@ int rl_server_selftest(char *error, size_t cap) {
         !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":\"a\\u0000\"}]}", "NUL", error, cap) ||
         !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]} x", "trailing", error, cap) ||
         !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"tools\":[{}]}", "tool", error, cap) ||
-        !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\"}]}]}", "text", error, cap)) {
+        !expect_parse_error("{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":5}]}]}", "JSON string", error, cap)) {
         return 0;
     }
     /* deep nesting is bounded, not recursive without limit */

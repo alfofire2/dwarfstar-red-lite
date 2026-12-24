@@ -169,13 +169,13 @@ class AnthropicMessagesTests(unittest.TestCase):
         self.assertEqual(json.loads(data)["error"]["type"], "not_found_error")
         self.assertEqual(self.srv.request("GET", "/v1/messages")[0].status, 405)
 
-    def test_image_block_is_a_400(self):
-        resp, data = self.msg([{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}}])
-        self.assertEqual(resp.status, 400)
-        err = json.loads(data)
-        self.assertEqual(err["error"]["type"], "invalid_request_error")
-        self.assertIn("images are not supported", err["error"]["message"])
-        self.assertEqual(self.msg([{"type": "mystery"}])[0].status, 400)
+    def test_image_block_becomes_text(self):
+        for block, note in (({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}},
+                             "[image omitted: this server cannot read images]"),
+                            ({"type": "mystery"}, "[mystery content omitted]")):
+            resp, data = self.msg([block])
+            self.assertEqual(resp.status, 200, data)
+            self.assertIn(note, json.loads(data)["content"][0]["text"])
 
     def test_max_tokens_and_stop_sequence(self):
         out = json.loads(self.msg("a long enough reply", max_tokens=2)[1])
