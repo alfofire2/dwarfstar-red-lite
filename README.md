@@ -420,9 +420,9 @@ weights is dense. The other ~17 GiB are routed experts, of which a token touches
 |---|---|---|
 | What runs the model | Red Lite's own C11 / Objective-C / Metal implementation of the Qwen3-Next graph and, from 0.10.0, of the Qwen4 graph | a pinned llama.cpp (Metal), or a pinned CPU mmap runtime for oversized models |
 | Memory model | dense weights mapped in place; routed experts in a bounded LRU cache (`--cache-mib`, 4 GiB on 24 GiB machines) or all resident (`--cache-mib full`) | whole model resident, or CPU mmap with bounded expert residency |
-| Entry points | `redlite chat`, `redlite serve --native`, `redlite-generate`, `redlite-server` | `redlite plan / run / serve / bench` |
+| Entry points | `redlite chat`, `redlite serve --native`, `redlite-generate`, `redlite-server`; for Qwen4 `redlite serve --qwen4 NAME --native`, `redlite-qwen4-server` | `redlite plan / run / serve / bench` |
 | Correctness reference | pinned llama.cpp, used as a test oracle only and never linked | llama.cpp itself |
-| Validated on | M4 Max 48 GiB, and M4 Pro 24 GiB until 2026-12-20 (no longer available) | M4 Pro 24 GiB |
+| Validated on | Qwen3-Next: M4 Max 48 GiB, and M4 Pro 24 GiB until 2026-12-20 (no longer available). Qwen4: M4 Max 48 GiB only | M4 Pro 24 GiB |
 
 ## Measured performance
 

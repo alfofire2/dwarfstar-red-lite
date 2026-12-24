@@ -54,5 +54,5 @@ and Memory Pressure.
 
 IQ2_XXS reaches the resident target by very aggressive quantization. It is the speed /
 fit profile, not the quality recommendation. The Q4_K_M path is the launcher's: bounded
-SSD-backed expert residency on CPU/Accelerate. The native Metal runtime streams experts from the SSD only for the
-expert types listed under Limits in the README, which do not include that file's.
+SSD-backed expert residency on CPU/Accelerate. For Qwen3-Next, the native Metal runtime streams experts from the
+SSD only for the expert types listed under Limits in the README, which do not include that file's.

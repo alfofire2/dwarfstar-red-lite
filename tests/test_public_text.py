@@ -24,7 +24,7 @@ STALE = (
     "Nothing has been measured on a 16 GiB Mac", "49 checks", "**Two files.**",
     "only run on Apple M4 chips so far", "All share one engine state", "blob/main/CLAUDE.md",
     "30 GB of memory", "51 such checks", "rose to 46–53", "llama.cpp itself runs out of GPU memory",
-    "now starts at 2048 context", "until native Metal expert streaming is",
+    "now starts at 2048 context", "until native Metal expert streaming is", "Each change is checked",
 )
 _spec = importlib.util.spec_from_file_location("build_site", ROOT / "scripts" / "dev" / "build_site.py")
 build_site = importlib.util.module_from_spec(_spec)
@@ -81,6 +81,17 @@ class PublicTextTests(unittest.TestCase):
                 ns = build_parser().parse_args(shlex.split(args, comments=True))
                 if ns.command == "download":
                     resolve_variant(ns.variant)
+
+    def test_runtime_table_does_not_claim_qwen4_on_24gib(self):
+        heading = "### Two runtimes"
+        table = next(read(p).split(heading, 1)[1].split("\n## ", 1)[0] for p in public_pages() if heading in read(p))
+        native = {c[1].strip(): c[2] for c in (line.split("|") for line in table.split("\n")) if len(c) > 2}
+        self.assertIn("Qwen4 graph", native["What runs the model"])
+        self.assertIn("Qwen4: M4 Max 48 GiB only", native["Validated on"])
+
+    def test_source_quick_starts_clone_first(self):
+        clone = "git clone https://github.com/alfofire2/dwarfstar-red-lite && cd dwarfstar-red-lite"
+        self.assertGreaterEqual(sum(read(p).count(clone) for p in public_pages()), 2)   # native and launcher
 
     def test_launcher_quick_start_uses_the_file_it_downloads(self):
         heading = "## Launcher (0.2): requirements and quick start"
