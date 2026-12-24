@@ -213,7 +213,8 @@ float32. Blocks not finished at a token's position are left unwritten, as before
 only the finished ones). Partial tiles read up to 31 rows past the chunk and past the last block, so those two buffers
 have the room; the kernel never writes there.
 
-Only prefill chunks of two or more tokens use it. A decode step and the MTP verify rows stay on `q4_idx_score`.
+Only prefill chunks of two or more tokens use it. A decode step and the MTP verify rows stayed on `q4_idx_score` here;
+they have a kernel of their own since [the indexer record](REDLITE_DEV87_INDEXER.md).
 `RL_QWEN4_IDX_MM=0` puts chunks back on it too. The guard: the head count divides 32, the head size is a multiple of 8,
 SIMD groups of 32. `idx_mm` in the backend's stats counts the dispatches.
 

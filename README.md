@@ -261,7 +261,9 @@ model's own summary, the files it changed and the run's numbers.
   the table back (`docs/REDLITE_DEV87_TABLE.md`). Context 131072: the server peaks at 26.2 GiB (22.8 at
   65536, 26.0 before an unused copy of the state was removed), a 128K-token prompt is read in 173 to 235 s and
   three codes hidden in it are found; Metal matches the CPU reference from a state copied at positions 65,500 and
-  131,000 (`docs/REDLITE_DEV87_DECODE.md`, `docs/REDLITE_DEV87_CONTEXT.md`). With the opt-in `--kv f16` (K/V stored
+  131,000 (`docs/REDLITE_DEV87_DECODE.md`, `docs/REDLITE_DEV87_CONTEXT.md`). After a 109K-token prompt the answer
+  is written at 80.8 tok/s with two drafts (77.7 before a decode step's block scores moved to a matrix kernel; no
+  change after 29K tokens; `docs/REDLITE_DEV87_INDEXER.md`). With the opt-in `--kv f16` (K/V stored
   as half, not parity-exact, no faster) a 254K-token prompt at context 262144 peaks at 27.4 GiB and the three codes
   are found (`docs/REDLITE_DEV87_KV16.md`).
 - **Both engines on the same day (dev87, 2026-12-23, ISTA IQ3_S, macOS 27.3.1):** without drafts the native runtime

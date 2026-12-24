@@ -525,6 +525,11 @@ a 131072 context and twice through llama.cpp, one after the other.
   server just started reads a new 25,000-token text at about 990 tok/s where it read 820, and decodes it 5.6 % faster.
   In the hour-long agent suite the system took a third of the table back and no gain was measured
   ([REDLITE_DEV87_TABLE.md](REDLITE_DEV87_TABLE.md)).
+- **Answers after a very long prompt got a little faster.** Past 2,048 positions every attention layer scores all the
+  blocks of the context for each new token. With that scoring on a matrix kernel an answer after a 109,000-token
+  prompt is written at 80.8 tok/s where it was 77.7 (+3.9 %, two drafts), after 71,000 tokens at 81.9 against 80.0;
+  after 29,000 tokens, the size of an agent turn, nothing changes
+  ([REDLITE_DEV87_INDEXER.md](REDLITE_DEV87_INDEXER.md); record `benchmarks/m4max-dev87-qwen4-idx-m1.json`).
 - llama.cpp stays the default of `redlite serve --qwen4`. The earlier xhard record is no baseline for this: it ran
   on a 48 W charger, where llama.cpp decoded at 72 to 76 tok/s on the same file
   ([REDLITE_DEV87_ENGINES.md](REDLITE_DEV87_ENGINES.md); record `benchmarks/m4max-dev87-qwen4-engines.json`).

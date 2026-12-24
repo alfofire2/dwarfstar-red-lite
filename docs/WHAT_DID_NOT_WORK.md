@@ -741,6 +741,11 @@ them.
   end. Decode is inside the spread again and the prompt figure cannot be told apart from half K/V's own effect on
   attention, so a state that grows with the used context was not built as a speed change
   (`docs/REDLITE_DEV87_TABLE.md`).
+- **The prefill's matrix kernel for the block scores of a decode step (dev87): slower.** `q4_idx_score_mm` multiplies
+  32 query rows by 32 blocks per SIMD group; a step has one token, four rows, so seven eighths of the products are
+  thrown away. Plain decode after a 70,968-token prompt (M4 Max, ISTA IQ3_S, 200 tokens, alternated, 2026-12-24):
+  63.65, 63.75 and 63.83 tok/s with it against 65.54 and 65.28 on the scalar kernel, the same ids. A kernel with one
+  token per SIMD group (`q4_idx_score_m1`) is what went in (`docs/REDLITE_DEV87_INDEXER.md`).
 - **A confidence gate on the first MTP draft as a default at one draft (dev87): too little.** `--mtp-pmin1 P` runs one plain step
   when the block gives its draft less than `P`. A model built from a calibration run (kept drafts by probability, times
   of a pass and of a step) predicted +3.6 to +4.4 % as the geometric mean of eight requests and +13 to +17 % on

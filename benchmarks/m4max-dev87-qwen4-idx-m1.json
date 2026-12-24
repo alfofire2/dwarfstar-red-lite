@@ -1,0 +1,170 @@
+{
+ "name": "dev87 Qwen4 block scores of a decode step on a matrix kernel (q4_idx_score_m1)",
+ "date": "2026-12-24",
+ "machine": "Apple M4 Max 48 GiB",
+ "os": "macOS 27.3.1",
+ "power": "100 W charger (battery between 80 % and 62 % during the series)",
+ "model": "ISTA-DASLab Qwen4-35B-A3B IQ3_S, n-gram table of UD-Q4_K_XL",
+ "tool": "redlite-qwen4 generate --chat --metal --batch 2048 --cache-mib 18432 --context 131072 (greedy); two drafts = --mtp --mtp-depth 2 --mtp-pmin1 0.7; RL_QWEN4_IDX_M1=0|1",
+ "doc": "docs/REDLITE_DEV87_INDEXER.md",
+ "note": "Decode tok/s. Prompt: the head of native/redmetal_qwen4.m (for the longest, followed by native/redlite_native_qwen4.c) and a request to summarize it. Fresh processes, 20 s apart. Three runs a side per series: at 71,041 tokens one scalar run reaches the new kernel's range; at 29,126 the two sets overlap (no gain).",
+ "final_code": [
+  {
+   "prompt_tokens": 29126,
+   "blocks": 7281,
+   "drafts": "two",
+   "max_tokens": 300,
+   "order": "scalar, m1, scalar, scalar, m1, m1, scalar; the first run discarded",
+   "q4_idx_score_tok_s": [
+    82.81,
+    82.88,
+    83.65
+   ],
+   "q4_idx_score_m1_tok_s": [
+    84.62,
+    83.23,
+    83.18
+   ],
+   "median_scalar": 82.88,
+   "median_m1": 83.23,
+   "change_percent": 0.4,
+   "time_cet": "03:19 to 03:26",
+   "text_md5": "1f16ca62377a6980ffca3bd6ed2575a6"
+  },
+  {
+   "prompt_tokens": 71041,
+   "blocks": 17760,
+   "drafts": "none",
+   "max_tokens": 200,
+   "order": "scalar, m1, scalar, scalar, m1, m1, scalar; the first run discarded",
+   "q4_idx_score_tok_s": [
+    65.84,
+    65.27,
+    65.31
+   ],
+   "q4_idx_score_m1_tok_s": [
+    67.19,
+    66.79,
+    65.7
+   ],
+   "median_scalar": 65.31,
+   "median_m1": 66.79,
+   "change_percent": 2.3,
+   "time_cet": "03:08 to 03:19",
+   "text_md5": "f82c4a519c74caaf6fd2ee7fbbfec779"
+  },
+  {
+   "prompt_tokens": 71041,
+   "blocks": 17760,
+   "drafts": "two",
+   "max_tokens": 300,
+   "order": "scalar, m1, scalar, scalar, m1, m1, scalar; the first run discarded",
+   "q4_idx_score_tok_s": [
+    81.77,
+    79.99,
+    79.61
+   ],
+   "q4_idx_score_m1_tok_s": [
+    82.15,
+    81.94,
+    81.64
+   ],
+   "median_scalar": 79.99,
+   "median_m1": 81.94,
+   "change_percent": 2.4,
+   "time_cet": "02:55 to 03:08",
+   "text_md5": "413ad8e97aee7a72cf3629b4aa0d6649"
+  },
+  {
+   "prompt_tokens": 109264,
+   "blocks": 27316,
+   "drafts": "two",
+   "max_tokens": 300,
+   "order": "scalar, m1, scalar, scalar, m1, m1, scalar; the first run discarded",
+   "q4_idx_score_tok_s": [
+    77.72,
+    78.31,
+    76.66
+   ],
+   "q4_idx_score_m1_tok_s": [
+    81.02,
+    80.75,
+    80.51
+   ],
+   "median_scalar": 77.72,
+   "median_m1": 80.75,
+   "change_percent": 3.9,
+   "time_cet": "04:37 to 04:56",
+   "text_md5": "9510fe7d22680e28a33bd97f971533bc"
+  }
+ ],
+ "before_the_counter_and_switch_were_final": [
+  {
+   "prompt_tokens": 71093,
+   "drafts": "none",
+   "max_tokens": 200,
+   "q4_idx_score_tok_s": [
+    66.05,
+    65.27,
+    65.91
+   ],
+   "q4_idx_score_m1_tok_s": [
+    67.11,
+    66.99,
+    66.84
+   ],
+   "median_scalar": 65.91,
+   "median_m1": 66.99,
+   "change_percent": 1.6,
+   "time_cet": "02:15 to 02:26"
+  },
+  {
+   "prompt_tokens": 71093,
+   "drafts": "two",
+   "max_tokens": 300,
+   "q4_idx_score_tok_s": [
+    75.02,
+    77.04,
+    76.48
+   ],
+   "q4_idx_score_m1_tok_s": [
+    79.58,
+    79.79,
+    79.09
+   ],
+   "median_scalar": 76.48,
+   "median_m1": 79.58,
+   "change_percent": 4.1,
+   "time_cet": "02:27 to 02:38",
+   "note": "a first scalar run of 73.53 discarded"
+  }
+ ],
+ "rejected_first": {
+  "what": "q4_idx_score_mm (the prefill chunk kernel, 32 query rows by 32 blocks) for a one-token step",
+  "prompt_tokens": 70968,
+  "drafts": "none",
+  "max_tokens": 200,
+  "q4_idx_score_mm_tok_s": [
+   63.65,
+   63.75,
+   63.83
+  ],
+  "q4_idx_score_tok_s": [
+   65.54,
+   65.28
+  ],
+  "note": "a first scalar run of 58.74 discarded as warm-up; the same ids",
+  "time_cet": "02:04 to 02:14"
+ },
+ "checks": {
+  "time_cet": "02:45 to 04:36",
+  "qwen4_metal_check": "every line OK; --long: 15 lines OK",
+  "metal_parity_state_from_65500_mtp_steps": "64 positions, 0 argmax, 0 expert-set, 0 block-set mismatches, 1 block near-tie, worst logit abs 2.655e-04, MTP argmax = trunk argmax 64 of 64",
+  "metal_parity_state_from_65500_batch_64": "0 argmax, 0 expert-set, 0 block-set mismatches, worst logit abs 3.6e-05",
+  "verify_from_65500": "depth 1: 299 rows and 199 states, depth 2: 299 rows and 149 states, 0 not bit-identical to single Metal steps",
+  "qwen4_server_check": "YES with --mtp, with --mtp --mtp-depth 2 --mtp-pmin1 0.7, and --state with two drafts and the gate",
+  "model_free": "redlite-qwen4-metal-test in both suite runs, RL_QWEN4_LONG_TEST=262100 (65,545 blocks), two deliberately broken kernels fail the self-test",
+  "local_ci": "PASS",
+  "sleeps": 0
+ }
+}

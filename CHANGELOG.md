@@ -17,6 +17,17 @@ Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
   (decode 2 to 4 % lower). The default stays float32, byte-identical to before, and the default context stays 131072.
   State files carry the precision and one precision refuses the other's. `--kv` with `--qwen4` and without `--native`
   is now refused (it was ignored). `metal-parity` prints the worst and mean KL of the logits.
+- **Qwen4 decode at long contexts: the indexer's block scores of a step on a matrix kernel** (dev87,
+  `docs/REDLITE_DEV87_INDEXER.md`). Past 2,048 positions every attention layer scores each finished block for each
+  token; a decode step and the MTP verify rows did it with one thread per block (`q4_idx_score`). They now run
+  `q4_idx_score_m1`, one token by 32 blocks per SIMD group on 8x8 matrices (`RL_QWEN4_IDX_M1=0` restores the scalar
+  kernel). M4 Max, ISTA IQ3_S, two MTP drafts behind the gate, medians of three alternated runs a side: 77.72 to
+  80.75 tok/s at a 109,264-token prompt (+3.9 %), 79.99 to 81.94 at 71,041 (+2.4 %; without drafts 65.31 to 66.79,
+  +2.3 %), 82.88 to 83.23 at 29,126 (+0.4 %, inside the spread: no gain at the size of an agent turn). The same text in
+  every run. Verify rows and single steps run the same kernel and stay bit-identical to each other (checked from
+  position 65,500 at depth 1 and 2); against the scalar kernel bit-identity is not promised. The chunk kernel reused
+  for a step was 2.5 % slower and is recorded in `docs/WHAT_DID_NOT_WORK.md`. Not measured: a full 131072 context or
+  more, the server, the agent suite.
 - **Qwen4 native runtime: the n-gram table stays in the page cache; new text is read 20 % faster** (dev87,
   `docs/REDLITE_DEV87_TABLE.md`). Every token needs sixteen rows of a 10.73 GiB table, one random page each, read from
   the mapped file. Opening the model at full residency read 12.64 GiB of experts through the page cache and pushed
