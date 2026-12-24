@@ -6,6 +6,14 @@ Checked with model-free tests (`make test`, the server core's selftest, the fake
 of the reference ids, and on the Apple M4 Max 48 GiB with ISTA IQ3_S: `qwen4_server_check.py --mtp` YES, and one
 Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
 
+- **Qwen4 parity on a second long text: a 4096-token chunk is as exact as 2048; the strict check is text-dependent**
+  (dev87, `docs/REDLITE_DEV87_PARITY.md`). M4 Max, ISTA IQ3_S, the first 4,200 ids of the needle prompt: Metal against
+  the CPU reference in chunks of 4096 and of 2048 gives the same result, and it fails the strict expert-set check: 11
+  near-ties and 2 sets that differ with gaps of 1.09e-04 and 1.10e-04 of the tenth probability (tolerance 1e-04); 0
+  argmax and 0 block-set mismatches, KL worst 9.2e-10. The first 1,700 ids pass. The streams differ by up to 6e-03 at
+  one token: there the second hyper-connection read of layer 26 multiplies a rounding-level difference by 35, shown
+  with two runs of the reference alone that differ only in the order of a sum. No kernel was changed and the tolerance
+  stays. `metal-parity` prints near-tie and mismatch lines with their gap inside prefill chunks too.
 - **Fix: `redlite delegate` reported an answer cut at the output limit as `DELEGATE DONE`** (dev87,
   `docs/REDLITE_DEV86_SUBAGENT.md` section 5). pi asks for at most 32,768 tokens per answer and ends the run when an
   answer reaches it, with the tool call being written left unfinished. In an xhard run on the M4 Max (2026-12-24)

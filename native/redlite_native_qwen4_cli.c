@@ -945,6 +945,8 @@ static int metal_parity(rl_qwen4 *m, const uint32_t *tokens, uint32_t n_tokens, 
         }
         if (!has_logits) {   /* inside a prefill chunk: no logits of its own */
             printf("token[%u]=%u attended %u | prefill chunk, no logits | layers worst rel %.2e at %u | CPU %.0f ms\n", i, tok, tr[slot].attended, layer_rel, layer_at, t2 - t1);
+            if (tc.router_ties || tc.router_mismatches) printf("  router near-ties (the reference follows Metal) %u, expert set mismatches %u (largest gap %.2e)\n", tc.router_ties, tc.router_mismatches, (double)tc.router_gap);
+            if (tc.sel_ties || tc.sel_mismatches) printf("  block choice near-ties (the reference follows Metal) %u, block set mismatches %u (largest gap %.2e of the best score)\n", tc.sel_ties, tc.sel_mismatches, (double)tc.sel_gap);
             if (layer_rel > worst_layer_rel) worst_layer_rel = layer_rel;
             done++;
             continue;

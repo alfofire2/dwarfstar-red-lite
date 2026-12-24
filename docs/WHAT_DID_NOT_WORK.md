@@ -741,6 +741,15 @@ them.
   end. Decode is inside the spread again and the prompt figure cannot be told apart from half K/V's own effect on
   attention, so a state that grows with the used context was not built as a speed change
   (`docs/REDLITE_DEV87_TABLE.md`).
+- **A layer error at one token that looked like a kernel defect (dev87, trap).** On 4,200 ids of a second text the
+  strict expert-set check failed (2 sets, gaps 1.09e-04 and 1.10e-04 against 1e-04), and at token 1,584 the streams
+  of Metal and the reference parted at layer 26 by 4e-04 with the SIMD DeltaNet state kernels and by 6e-07 with the
+  one-thread-per-row kernel. Three attempts at a more exact state kernel (a softplus without the `1 + e^x`
+  cancellation, the precise `exp`, safe math) moved the value between 2e-06 and 8e-04 in no order. Two runs of the
+  reference alone, differing in the order of the DeltaNet sums, part by 3e-05 after that layer: its second
+  hyper-connection read multiplies rounding by 35 at that token. The model, not a kernel; nothing changed
+  (`docs/REDLITE_DEV87_PARITY.md`). Also: `for v in "A=1 B=0"; do env $v cmd` passes one variable in zsh, which made
+  three of those runs test less than their label said until it was noticed.
 - **An answer cut at the output limit looked like a finished task (dev87, trap).** pi ends a run when an answer
   reaches its 32,768-token limit; `redlite delegate` saw a normal end and printed `DELEGATE DONE`. Found in an xhard
   run (M4 Max, 2026-12-24): `interp` 0 of 79, the write call cut after 101,000 characters of reasoning. It is a stop
