@@ -22,8 +22,8 @@ fake `claude`, `pi` and server scripts and no model; E4 and E5 are runbooks that
 | `redlite/worker.py` | E1 | the delegate report: changed files, cap, closing message, last commands |
 | `integrations/claude-code/redlite-worker/SKILL.md` | E1 | `--quiet`, no sleep polling, what the report shows |
 | `tests/test_worker.py` | E1 | tests of the report and of the skill text |
-| `scripts/dev/agent_eval.py` | E1, E2, E3 | the drivers `claude` and `alone` |
-| `tests/test_agent_eval.py` | E1, E2, E3 | create: the drivers with a fake `claude` |
+| `scripts/dev/agent_eval.py` | E0 to E3 | a lost server records nothing; the drivers `claude` and `alone` |
+| `tests/test_agent_eval.py` | E0 to E3 | create: the harness and its drivers with fakes |
 | `scripts/dev/xhard_report.py` | E2 | planner columns; leaves out runs stopped by a usage limit |
 | `tests/test_xhard_report.py` | E2 | create |
 | `benchmarks/m4max-dev88-qwen4-xhard-arms.json` | E4 | create: the record of the three arms |
@@ -34,10 +34,13 @@ fake `claude`, `pi` and server scripts and no model; E4 and E5 are runbooks that
 - Task fixtures, hidden checks and task prompts in `agent_tasks_xhard.py` do not change: old results stay comparable.
 - Result files are named `xhard_NAME_EFFORT_DRIVER_rRUN.json`; `xhard_report.py:16` splits them with
   `rsplit("_", 3)`, so a driver name and an effort have no underscore (NAME may).
-- Exit codes of `agent_eval.py`: 0 all passed, 1 some task failed or the planner could not run, 2 bad arguments,
-  75 a usage limit of the planner's account.
+- Exit codes of `agent_eval.py`: 0 all passed, 1 some task failed, 2 bad arguments, 69 the worker's server stopped
+  answering, 70 the planner could not run, 75 a usage limit of the planner's account. With 69, 70 and 75 nothing is
+  recorded for the task in progress.
 - Constants: report cap 2000 characters (first 1400, last 600); 5 last commands; time limit 1200 s per task; context
   131072; worker port 8091.
+- A run is stopped with `kill <pid of the runner script>` (the script prints it). Never signal `gpu_job.sh`: it
+  traps EXIT only, so it frees the lock while its job goes on.
 - Tests run on Linux too (the hosted Linux job runs `make test`): no `pmset`, no Metal, no real `claude` or `pi`.
 - Standard library only. `redlite delegate`'s flags and exit codes do not change.
 - Nothing about the planner's account (tokens of access, quota, identity) is written into any file of the repository.
@@ -72,18 +75,23 @@ With the lock: `$GPU scripts/dev/xhard_run.sh ...` (E0's smoke, E5) and `$GPU ba
    survive. E2, `test_a_timeout_kills_the_group_and_keeps_usage`.
 4. The environment of an agent session leaks into the planner (effort, base URL, an API key that changes billing).
    E2, `test_the_planner_gets_only_the_whitelisted_environment`.
-5. A server already listens on the runner's port; the runner would measure it and then not know what to stop. E0,
-   `test_a_port_that_already_answers_is_refused`.
+5. The worker's server dies, or stays up and refuses every request: without a check the run ends with ten records of
+   "failed" tasks. E0, `test_a_server_that_stopped_answering_records_nothing`.
 
 ---
 
 ## E0. Agent-suite runner scripts in the repository
 
-**Outcome:** one command runs the ten tasks against either engine and leaves files that `xhard_report.py` reads.
+**Outcome:** one command runs the ten tasks against either engine, leaves files that `xhard_report.py` reads, can be
+stopped, and never records a dead server as failed tasks.
 
 **Files**
 
-- Create: `scripts/dev/xhard_run.sh` (executable), `tests/test_xhard_run.py`, `docs/REDLITE_DEV88_EVIDENCE.md`.
+- Create: `scripts/dev/xhard_run.sh` (executable), `tests/test_xhard_run.py`, `tests/test_agent_eval.py`,
+  `docs/REDLITE_DEV88_EVIDENCE.md`.
+- Modify `scripts/dev/agent_eval.py`: the import at line 298 (`from redlite.worker import read_pi_events`), `run_task`
+  (443; the sampler at 464, `energy = Energy(`; the driver call at 471), `main` (560; `args = ap.parse_args()` 589,
+  `results = []` 603, the write at 617), and the last line (`sys.exit(main())`).
 - Read, do not modify: `scripts/dev/xhard_report.py:15` (`def parse`), `scripts/dev/energy.c` (its header gives the
   compile line), `redlite/runner.py:92` (`def call_native_foreground`), `redlite/cli.py:658` (`def _serve_qwen4`),
   `redlite/cli.py:28` (`REDLITE_MODELS`), `redlite/runner.py:18` (`REDLITE_QWEN4_LLAMA_SERVER`).
@@ -101,7 +109,13 @@ With the lock: `$GPU scripts/dev/xhard_run.sh ...` (E0's smoke, E5) and `$GPU ba
 - Files written under `$REDLITE_EVAL_OUT`, with `TAG=NAME-ENGINE-COMMIT_high_delegate_rRUN` (COMMIT:
   `git -C "$ROOT" rev-parse --short HEAD`, or `unknown`): `xhard_TAG.json`, `xhard_TAG.server.log`,
   `transcripts/xhard_TAG/` (the `--keep` directory).
-- Exit: 2 usage error, busy port or existing JSON; 1 the server did not start; otherwise `agent_eval.py`'s code.
+- Exit: 2 usage error, busy port or existing JSON; 1 the server did not start; 130 stopped by a signal; otherwise
+  `agent_eval.py`'s code (69 included).
+- Produces in `agent_eval.py` (E2 and E3 use them): `class RunAbort(Exception)` with
+  `__init__(self, code: int, message: str)` and `.code`; `server_answers(port: int, timeout: float = 600) -> bool`;
+  `main(argv: list | None = None) -> int` (`ap.parse_args(argv)`). Line 298 becomes
+  `from redlite.worker import kill_descendants, read_pi_events, server_ok` (at module level: the tests patch
+  `ae.server_ok`).
 
 **Decisions**
 
@@ -123,9 +137,25 @@ With the lock: `$GPU scripts/dev/xhard_run.sh ...` (E0's smoke, E5) and `$GPU ba
 - Wait for `/health` to contain `"ok"`, at most 600 s, giving up at once when the server process is gone
   (`kill -0`); on failure print `server did not start` and the last 5 lines of the server log, exit 1.
 - Two lines around the run, `start` and `end`, `?` where `pmset` gives nothing:
-  `== xhard TAG start 2026-12-25 10:00:00 battery 80% charger Wattage=100W commit ee851cb` and the same with `end`
-  and a final ` rc N`. When the checkout has modified tracked files print `warning: the checkout has changes`.
-- It stops only what it started: the launcher's process id and its children, never `pkill` by name or port.
+  `== xhard TAG start 2026-12-25 10:00:00 battery 80% charger Wattage=100W commit ee851cb pid 4242` (`$$`) and the
+  same with `end` and a final ` rc N`. When the checkout has modified tracked files print `warning: the checkout has changes`.
+- It stops only what it started: the evaluator's process id, the launcher's and the launcher's children, never
+  `pkill` by name or port. The evaluator runs in the background and the script waits for it: bash runs a trap only
+  after a foreground child has returned, which here would be up to an hour after the signal.
+- A lost server, in `agent_eval.py`, for the drivers `delegate`, `review` and `claude` (`pi` is unchanged):
+  - before a task, `server_ok(port)` false raises `RunAbort(69, ...)`; the check comes before the energy sampler
+    starts, and the driver call sits in a `try`/`finally` that calls `energy.__exit__()`;
+  - after the task's result is built,
+    `if not (server_ok(port) and (result["pass"] or server_answers(port)))` raises
+    `RunAbort(69, "the server on port P stopped answering: TASK not recorded")`;
+  - `server_answers` sends `POST /v1/chat/completions` with
+    `{"model": "qwen4-35b-a3b", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}`: True on HTTP 200,
+    False on `OSError`. `/health` alone is not enough: a server out of GPU memory at load answers every request with
+    an error (`docs/WHAT_DID_NOT_WORK.md`, "UD-Q6_K_XL with the MTP head"). A failed task on a server that still
+    answers (a filled context, for example) is a real failure and is recorded;
+  - `main` catches `RunAbort`, appends nothing, prints the message and how many tasks the file holds, returns the code.
+- SIGTERM, under `if __name__ == "__main__":` only: `kill_descendants(os.getpid())`, then `sys.exit(143)`. `pi` runs
+  in a process group of its own and would outlive the harness.
 
 **Steps**
 
@@ -134,10 +164,11 @@ With the lock: `$GPU scripts/dev/xhard_run.sh ...` (E0's smoke, E5) and `$GPU ba
       a child Python HTTP server on the `--port` value that answers `GET /health` with `{"status":"ok"}`, writes the
       child's pid to `T/engine.pid`, waits for it; with `FAKE_EXIT=3` in its environment it exits 3 at once);
       `T/scripts/dev/agent_eval.py` (writes its argv to `T/eval_argv.json`, writes `[]` to the `--json` path, exits
-      1); an empty executable `T/.deps/redmetal/redlite-energy`. Environment of each run: `REDLITE_EVAL_PORT` (a free
+      1; with `FAKE_SLEEP=1` it first writes its pid to `T/eval.pid` and sleeps 60); an empty executable
+      `T/.deps/redmetal/redlite-energy`. Environment of each run: `REDLITE_EVAL_PORT` (a free
       port from binding port 0), `REDLITE_EVAL_OUT=T/out`, `REDLITE_EVAL_NAME=T1`, and `REDLITE_MAIN`,
       `REDLITE_EVAL_BUILD`, `REDLITE_EVAL_TASKS` removed. Run it with `["bash", script, ...]`, `timeout=60`.
-- [ ] Add the five tests:
+- [ ] Add the six tests:
 
 ```python
 # test_native_run_writes_readable_files_and_stops_both_processes      (args: native 1)
@@ -168,13 +199,44 @@ self.assertFalse((T / "serve_argv.json").exists())
 self.assertEqual(r.returncode, 1)
 self.assertIn("server did not start", r.stdout + r.stderr)
 self.assertFalse((T / "eval_argv.json").exists())
+# test_sigterm_stops_the_evaluator_and_the_engine    (FAKE_SLEEP=1, args native 1, Popen with output to a file)
+# wait up to 30 s for T/eval.pid and T/engine.pid, then p.terminate()
+self.assertEqual(p.wait(timeout=20), 130)
+self.assert_dead(eval_pid)
+self.assert_dead(engine_pid)
 ```
 
-- [ ] Run `PYTHONPATH=. python3 -m unittest tests.test_xhard_run -v`: all five fail (no script).
+- [ ] Run `PYTHONPATH=. python3 -m unittest tests.test_xhard_run -v`: all six fail (no script).
+- [ ] Create `tests/test_agent_eval.py`, loading the script as `tests/test_polyglot_eval.py:6-9` loads its own
+      (module name `agent_eval`, path `scripts/dev/agent_eval.py`, bound to `ae`). `setUp` sets `ae.SUITES["t"]` to
+      tasks `a`, `b`, `c`, each `{"id": X, "prompt": "do X", "files": {"a.txt": "x\n"}, "check":
+      "print('SCORE 1/1')\n"}` (removed in a cleanup). Add, and run to see them fail:
+
+```python
+# test_a_server_that_stopped_answering_records_nothing      (out = a path in a temporary directory)
+argv = ["--driver", "delegate", "--qwen4", "--server-log", os.devnull, "--port", "1", "--suite", "t",
+        "--json", str(out)]
+failed = ("", 1, "the model request failed: 500", {})
+with mock.patch.object(ae, "drive_delegate", return_value=failed) as drive:
+    with mock.patch.object(ae, "server_ok", return_value=True):
+        with mock.patch.object(ae, "server_answers", return_value=False):
+            self.assertEqual((ae.main(argv), drive.call_count, out.exists()), (69, 1, False))
+        with mock.patch.object(ae, "server_answers", return_value=True):     # a real failure is recorded
+            self.assertEqual((ae.main(argv), len(json.loads(out.read_text()))), (1, 3))
+    drive.reset_mock(); out.unlink()
+    with mock.patch.object(ae, "server_ok", return_value=False):
+        self.assertEqual((ae.main(argv), drive.call_count, out.exists()), (69, 0, False))
+# test_server_answers_is_a_real_request: an http.server on port 0 that answers POST /v1/chat/completions with 200,
+# then with 500
+self.assertTrue(ae.server_answers(port))
+self.assertFalse(ae.server_answers(port))                                   # after switching the fake to 500
+```
+
+- [ ] Make the `agent_eval.py` changes; `PYTHONPATH=. python3 -m unittest tests.test_agent_eval -v`: `OK`.
 - [ ] Write the script. `#!/bin/bash`, `set -o pipefail` only. The two parts that are easy to get wrong:
 
 ```bash
-# llama: --metrics into the caller's serve args, which stay in "$@" (bash 3.2: no arrays, no `seq`)
+# llama: --metrics into the caller's serve args, which stay in "$@" (rotated with a while loop: BSD `seq 1 0` is not empty)
 if [ "$engine" = llama ]; then
   n=$#; seen=
   while [ "$n" -gt 0 ]; do
@@ -183,8 +245,9 @@ if [ "$engine" = llama ]; then
   done
   [ -n "$seen" ] || set -- "$@" --engine-args --metrics
 fi
-# after `... > "$log" 2>&1 &` and srv=$!
+# after `... > "$log" 2>&1 &`, srv=$! and ev=
 stop() {
+  if [ -n "$ev" ]; then kill "$ev" 2>/dev/null; wait "$ev" 2>/dev/null; ev=; fi
   [ -n "$srv" ] || return 0
   kids=$(pgrep -P "$srv" 2>/dev/null)
   kill $kids "$srv" 2>/dev/null
@@ -199,12 +262,15 @@ stop() {
 }
 trap stop EXIT
 trap 'exit 130' INT TERM
+# the evaluator: in the background, then `wait`, so that a trapped signal interrupts the script at once
+python3 "$ROOT/scripts/dev/agent_eval.py" ... & ev=$!
+wait "$ev"; rc=$?; ev=
 ```
 
-- [ ] Run the tests again: 5 tests, `OK`.
+- [ ] Run the tests again: 6 tests, `OK`.
 - [ ] Create `docs/REDLITE_DEV88_EVIDENCE.md`: title "dev88: the sub-agent measured", one section per package E0 to
       E5 (empty ones say "not run"), "Scope boundary" and "Entries for shared files".
-- [ ] Commit: `dev88: xhard_run.sh, one full agent run per engine`.
+- [ ] Commit: `dev88: xhard_run.sh, one full agent run per engine; a lost server records nothing`.
 - [ ] Smoke on the real model, both engines, one task (a few minutes of GPU; `native` needs
       `bash scripts/build_qwen4_server.sh` first):
 
@@ -217,7 +283,7 @@ done > $DEV88_OUT/E0/smoke.out 2>&1
 
 **Acceptance**
 
-- `PYTHONPATH=. python3 -m unittest tests.test_xhard_run -v` ends `OK` with 5 tests.
+- `PYTHONPATH=. python3 -m unittest tests.test_xhard_run tests.test_agent_eval -v` ends `OK` with 8 tests.
 - Smoke: each JSON holds one record with `completion_tokens` above 0 and a `gpu_j`; each run prints
   `1/1 tasks passed` (`stale_report` passed in all 28 recorded full runs, so a failure is worth reading); afterwards
   `curl -s -m 2 http://127.0.0.1:8091/health` prints nothing and no `llama-server` or `redlite-qwen4-server` started
@@ -229,18 +295,21 @@ done > $DEV88_OUT/E0/smoke.out 2>&1
   SIGTERM. The launcher does not forward it to the engine: signal both.
 - `$MODEL` and llama.cpp are in the main checkout only; without `REDLITE_MODELS` a worktree's launcher finds nothing.
 - macOS `/bin/bash` is 3.2 and BSD `seq 1 0` prints `1 0`: hence the `while` loop.
+- `gpu_job.sh` traps EXIT only: signalling it frees the lock while the job goes on, and a second Metal job can start.
 
 **Result page:** section "E0": the command, what it writes, the smoke's date, commit and two lines of output.
 Entries for shared files: `CLAUDE.md` commands:
 `scripts/dev/xhard_run.sh native|llama RUN [serve args]   # dev88: the ten xhard tasks with the worker, run through $GPU; files under $REDLITE_EVAL_OUT (.deps/eval)`;
-`CHANGELOG.md`: "Added `scripts/dev/xhard_run.sh`, one command for a full agent run per engine."
+`CHANGELOG.md`: "Added `scripts/dev/xhard_run.sh`, one command for a full agent run per engine. `agent_eval.py`
+records nothing for a task whose server stopped answering (exit 69)."; `docs/ROADMAP.md`: "`scripts/dev/gpu_job.sh`
+frees the lock when it is signalled while its job goes on: it needs a TERM trap that forwards the signal."
 
 ---
 
 ## E1. Delegate report and skill fixes
 
-**Outcome:** the planner reads a short report that names every file the worker changed, says when it wrote no closing
-message and shows the commands it ran.
+**Outcome:** the planner reads a short report that names every file the worker changed (committed or not), says when
+it wrote no closing message and shows the commands it ran.
 
 **Files**
 
@@ -250,14 +319,16 @@ message and shows the commands it ran.
 - Modify `integrations/claude-code/redlite-worker/SKILL.md`: line 16, the bullet at 21, the section at 68.
 - Modify `scripts/dev/agent_eval.py`: `SUPERVISOR_PROMPT` (357), `drive_delegate` (386, `events = {k: report.get`),
   `drive_claude` (396; tools at 404, the event loop at 416).
-- Test: `tests/test_worker.py`; create `tests/test_agent_eval.py`.
+- Test: `tests/test_worker.py`, `tests/test_agent_eval.py` (E0's).
 
 **Interfaces**
 
 - Produces in `redlite/worker.py`:
   `dirty_stats(cwd: Path, lines: list[str]) -> dict` (porcelain path to `(mtime_ns, size)` or `None`);
-  `file_state(cwd: Path) -> tuple[list[str] | None, dict]`; `changed_files(cwd, before_git, before)` unchanged in
-  signature; `capped(text: str, log: str) -> str`; `REPORT_CHARS = 2000`; `COMMANDS_KEPT = 5`; `read_pi_events`
+  `git_head(cwd: Path) -> str | None`; `EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"`;
+  `file_state(cwd: Path) -> tuple[list[str] | None, dict, str | None]` (porcelain lines, stats, HEAD);
+  `changed_files(cwd, before_git, before, head: str | None = None)`; the report key `commits` (`"OLD..NEW"`, only
+  when HEAD moved); `capped(text: str, log: str) -> str`; `REPORT_CHARS = 2000`; `COMMANDS_KEPT = 5`; `read_pi_events`
   also returns `"closed": bool` and `"commands": [{"command": str, "status": str}]`, and so does `delegate`'s report.
 - Produces in `agent_eval.py` (E2 and E3 use them): `PLANNER_TOOLS = "Bash,Read,Grep,Glob,Edit,Write"`;
   `new_planner_events() -> dict` with `planner_shell: 0, delegations: 0, redlite_commands: 0, planner_writes: [],
@@ -272,7 +343,8 @@ message and shows the commands it ran.
 
 ```python
 def git_changes(cwd):
-    r = subprocess.run(["git", "-C", str(cwd), "status", "--porcelain", "-z", "--untracked-files=all"], ...)
+    r = subprocess.run(["git", "-C", str(cwd), "status", "--porcelain", "-z", "--untracked-files=all"],
+                       capture_output=True, encoding="utf-8", errors="replace")     # -z gives the raw bytes of a name
     if r.returncode != 0:
         return None
     fields, out = iter(r.stdout.split("\0")), []
@@ -293,7 +365,22 @@ def git_changes(cwd):
     return sorted(changed)
 ```
 
-  `file_state` returns `(lines, snapshot(cwd) if lines is None else dirty_stats(cwd, lines))`; `delegate` calls it.
+  `file_state` returns `(lines, snapshot(cwd) if lines is None else dirty_stats(cwd, lines), git_head(cwd))`;
+  `delegate` calls it. Every `git` call that reads names uses the same `encoding` and `errors` as above.
+- Commits. A worker that commits leaves a clean tree, so HEAD is compared too. `git_head` runs
+  `git -C cwd rev-parse -q --verify HEAD`: the hash on exit 0, `EMPTY_TREE` on exit 1 (no commit yet), else None (not
+  a work tree). In `changed_files`, in the git branch before its `return`:
+
+```python
+    now = git_head(cwd) if head else None
+    if now and now != head:
+        d = subprocess.run(["git", "-C", str(cwd), "diff", "--name-status", "--no-renames", "-z", head, now], ...)
+        f, seen = d.stdout.split("\0"), {line[3:] for line in changed}
+        changed |= {f"{status}  {path}" for status, path in zip(f[::2], f[1::2]) if path not in seen}
+```
+
+  `delegate` sets `report["commits"] = f"{head[:7]}..{now[:7]}"` in that case, and `format_report` then adds, under
+  the file list, `HEAD moved during the run: OLD..NEW`.
 - Cap: `capped(text, log)` returns `text` up to 2000 characters, otherwise `text[:1400]`, a line
   `[... N characters left out: the whole text is the last assistant message in LOG ...]` (N = length - 2000), then
   `text[-600:]`. LOG is `r["logs"][-1]`, or `the run's event log` when there is none. The `--json` output keeps the
@@ -309,17 +396,20 @@ def git_changes(cwd):
   attempt's. Report section, after "Files changed":
   `## Last commands`, then `- STATUS: COMMAND` lines, or `(the worker ran no command)`; left out when the dict has no
   `commands` key.
-- `delegate_reviewed` copies `closed` and `commands` from the fix round, in the tuple at line 483.
+- `delegate_reviewed` copies `closed`, `commands` and `commits` from the fix round, in the tuple at line 483.
 - `drive_delegate` also records `closed`.
 - Skill text, exact. Line 16 becomes
   `redlite delegate --cwd /path/to/project --session NAME --quiet --task-file - <<'TASK'`. The bullet at line 21
-  becomes: "One task at a time: the server has one slot. A task usually takes 1 to 15 minutes. Run the command in the
-  foreground with a tool timeout long enough for it (20 minutes); if your tool cannot wait that long, run it in the
-  background and wait to be told it has finished. Do not poll it with `sleep`, and do not start a second one
-  meanwhile. `--quiet` leaves out the progress lines, which you do not need." Under "## After every run", after "The
-  worker's summary is a claim.", add: "The report lists the worker's last commands with their exit status: a claim
-  that something passes with no such command there is unverified. `(no closing report: ...)` means the run ended
-  without a final message."
+  becomes: "One task at a time: the server has one slot. A task usually takes 1 to 15 minutes, and Claude Code stops a
+  foreground command after 10 minutes unless `BASH_MAX_TIMEOUT_MS` raises that: run the command in the background and
+  wait to be told it has finished. Where your session has no background tasks, run it in the foreground with the
+  longest tool timeout you are allowed and pass `--timeout` about a minute below it (540 for 10 minutes). Do not poll
+  it with `sleep`, and do not start a second one meanwhile. `--quiet` leaves out the progress lines, which you do not
+  need." Under "## After every run", as its own paragraph after the bullet list (after line 74, `check each
+  acceptance criterion`), add: "The report lists the worker's last commands with their exit status: a claim that
+  something passes with no such command there is unverified. `(no closing report: ...)` means the run ended without a
+  final message."
+
 - Who may edit: the skill's rule stays (the planner fixes a point the worker failed to correct twice), and the
   evaluation follows it. So the planner gets `Edit` and `Write` (`PLANNER_TOOLS` in `--tools` and `--allowedTools`),
   and its own edits are counted. New prompt, exact:
@@ -355,28 +445,38 @@ def git(cwd, *a):
                    capture_output=True)
 # top: git init; a.py, b.py, sub/c.py, sub/d.py contain "1\n"; add -A; commit; write "22\n" into all four;
 # write "u\n" into "my file.py"
-before_git, before = worker.file_state(top / "sub")
+before_git, before, head = worker.file_state(top / "sub")
 # a.py <- "333\n"; sub/c.py <- "1\n" (reverted); sub/d.py unlinked; "my file.py" <- "uu\n"; new.py <- "n\n"
-self.assertEqual(worker.changed_files(top / "sub", before_git, before),
+self.assertEqual(worker.changed_files(top / "sub", before_git, before, head),
                  [" D sub/d.py", " M a.py", " M sub/c.py", "?? my file.py", "?? new.py"])
 
+# test_changed_files_includes_what_the_worker_committed     (git init; a.py "1\n"; add -A; commit)
+before_git, before, head = worker.file_state(top)
+# a.py <- "22\n"; n.py <- "n\n"; add -A; commit
+self.assertEqual(worker.changed_files(top, before_git, before, head), ["A  n.py", "M  a.py"])
+# in a second repository with no commit yet: head == worker.EMPTY_TREE; write n.py, add, commit -> ["A  n.py"]
+self.assertIn("HEAD moved during the run: aaaaaaa..bbbbbbb",
+              worker.format_report({**REPORT_BASE, "final": "f", "commits": "aaaaaaa..bbbbbbb"}))
+
+# module level, used by several tests
+REPORT_BASE = {"ok": True, "exit": 0, "changed": [], "wall_s": 1, "turns": 1, "tool_calls": 0, "tool_errors": 0,
+               "pi_output_tokens": 1, "thinking_chars": 0, "session": "", "stopped": "", "logs": ["/s/run.jsonl"]}
+
 # test_the_report_is_capped_and_points_at_the_log
-base = {"ok": True, "exit": 0, "changed": [], "wall_s": 1, "turns": 1, "tool_calls": 0, "tool_errors": 0,
-        "pi_output_tokens": 1, "thinking_chars": 0, "session": "", "stopped": "", "logs": ["/s/run.jsonl"]}
-text = worker.format_report({**base, "final": "A" * 1400 + "B" * 3000 + "C" * 600})
+text = worker.format_report({**REPORT_BASE, "final": "A" * 1400 + "B" * 3000 + "C" * 600})
 self.assertIn("A" * 1400 + "\n[... 3000 characters left out", text)
 self.assertIn("in /s/run.jsonl ...]\n" + "C" * 600, text)
 self.assertNotIn("BB", text)
-self.assertIn("A" * 2000, worker.format_report({**base, "final": "A" * 2000}))
+self.assertIn("A" * 2000, worker.format_report({**REPORT_BASE, "final": "A" * 2000}))
 
 # test_a_run_without_a_closing_message_is_marked
 narrate = assistant({"type": "text", "text": "Now I run the tests."}, {"type": "toolCall", "name": "bash"})
 r = worker.read_pi_events(narrate)
 self.assertEqual((r["closed"], r["final"]), (False, "Now I run the tests."))
-text = worker.format_report({**base, "final": r["final"], "closed": False})
+text = worker.format_report({**REPORT_BASE, "final": r["final"], "closed": False})
 self.assertIn("(no closing report: the run ended without a final message", text)
 self.assertIn("Now I run the tests.", text)
-self.assertIn("the model wrote no text", worker.format_report({**base, "final": "", "closed": False}))
+self.assertIn("the model wrote no text", worker.format_report({**REPORT_BASE, "final": "", "closed": False}))
 self.assertTrue(worker.read_pi_events(narrate + "\n" + assistant({"type": "text", "text": "Done."}))["closed"])
 self.assertFalse(worker.read_pi_events(assistant({"type": "thinking", "thinking": "hm"}))["closed"])
 
@@ -392,8 +492,8 @@ self.assertEqual(r["commands"], [{"command": "a", "status": "ok"}, {"command": "
                                  {"command": "sleep 999", "status": "did not finish"}])
 many = [x for i in range(7) for x in (start(str(i), f"c{i}"), end(str(i), "", False))]
 self.assertEqual([c["command"] for c in worker.read_pi_events("\n".join(many))["commands"]], ["c2", "c3", "c4", "c5", "c6"])
-self.assertIn("- exit 1: python3 t.py echo", worker.format_report({**base, "final": "f", "commands": r["commands"]}))
-self.assertIn("(the worker ran no command)", worker.format_report({**base, "final": "f", "commands": []}))
+self.assertIn("- exit 1: python3 t.py echo", worker.format_report({**REPORT_BASE, "final": "f", "commands": r["commands"]}))
+self.assertIn("(the worker ran no command)", worker.format_report({**REPORT_BASE, "final": "f", "commands": []}))
 
 # test_a_fix_round_brings_its_own_commands: mock.patch.object(worker, "delegate", side_effect=[first, review, fix])
 # first and fix: {"ok": True, "exit": 0, "final": ..., "changed": [], "wall_s": 1, "closed": ..., "commands": [...]};
@@ -403,13 +503,13 @@ self.assertEqual((r["closed"], r["commands"]), (fix["closed"], fix["commands"]))
 
 # test_the_skill_asks_for_quiet_and_no_sleep_polling
 skill = (Path(worker.__file__).resolve().parents[1] / "integrations/claude-code/redlite-worker/SKILL.md").read_text()
+skill = " ".join(skill.split())                                   # the file wraps its lines
 self.assertIn("--session NAME --quiet --task-file -", skill)
 self.assertIn("Do not poll it with `sleep`", skill)
 self.assertIn("fix that point", skill)
 ```
 
-- [ ] Create `tests/test_agent_eval.py`, loading the script as `tests/test_polyglot_eval.py:6-9` loads its own
-      (module name `agent_eval`, path `scripts/dev/agent_eval.py`, bound to `ae`), with:
+- [ ] Add to `tests/test_agent_eval.py`:
 
 ```python
 # test_the_supervisor_prompt_follows_the_skill
@@ -431,8 +531,9 @@ self.assertEqual(events, {"planner_shell": 2, "delegations": 1, "redlite_command
 - [ ] Implement the `worker.py` changes (add `import re`); run
       `PYTHONPATH=. python3 -m unittest tests.test_worker -v`: `OK`, the old tests included.
 - [ ] Edit the skill; change `SUPERVISOR_PROMPT`, add the two functions and `PLANNER_TOOLS`, use them in
-      `drive_claude` (its `events` becomes `new_planner_events()`); in the `--driver` help and the `drive_claude`
-      docstring replace "Edit and Write are withheld" by "the supervisor's own edits are counted".
+      `drive_claude` (its `events` becomes `new_planner_events()`); in the `drive_claude` docstring replace "Edit and
+      Write are withheld" by "the supervisor's own edits are counted", and add that sentence to the `--driver` help
+      after its `claude` part (the help does not have the old phrase).
 - [ ] `PYTHONPATH=. python3 -m unittest tests.test_agent_eval tests.test_worker tests.test_qwen4 -v`: `OK`.
 - [ ] Commit: `dev88: delegate report lists what changed and what ran; skill and eval agree on edits`.
 
@@ -447,9 +548,9 @@ self.assertEqual(events, {"planner_shell": 2, "delegations": 1, "redlite_command
   must keep passing unchanged.
 - A hand-built report dict (several existing tests) has no `closed`, `commands` or `logs`.
 
-**Result page:** section "E1": the four report faults and what each now does, tested without a model. Entries for
-shared files: `CHANGELOG.md`: "`redlite delegate`'s report lists files that were already modified, is capped with a
-pointer to the event log, marks a run without a closing message and shows the last commands with their exit status.
+**Result page:** section "E1": the five report faults and what each now does, tested without a model. Entries for
+shared files: `CHANGELOG.md`: "`redlite delegate`'s report lists files that were already modified or that the worker
+committed, is capped with a pointer to the event log, marks a run without a closing message and shows the last commands with their exit status.
 The `redlite-worker` skill passes `--quiet` (run `redlite setup-claude-code` again to update an installed copy)."
 
 ---
@@ -469,8 +570,9 @@ into failed tasks.
 
 **Interfaces**
 
-- Consumes: E1's `PLANNER_TOOLS`, `SUPERVISOR_PROMPT`, `new_planner_events`, `note_tool_use`, `read_pi_events`'
-  `closed`; `redlite.worker.server_ok(port)` and `kill_descendants(pid)`.
+- Consumes: E0's `RunAbort`, `server_answers`, `main(argv)` and lost-server rule; E1's `PLANNER_TOOLS`,
+  `SUPERVISOR_PROMPT`, `new_planner_events`, `note_tool_use`, `read_pi_events`' `closed`;
+  `redlite.worker.kill_descendants(pid)`.
 - New flags: `--claude-config DIR`, `--supervisor-effort {low,medium,high,xhigh,max}`, `--resume`.
   `--supervisor-model` loses its default.
 - Produces (all in `agent_eval.py`):
@@ -478,8 +580,7 @@ into failed tasks.
 ```python
 PLANNER_ENV_PASS = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM",
                     "CLAUDE_CODE_OAUTH_TOKEN")
-class PlannerAbort(Exception):              # .code is 75 or 1
-    def __init__(self, code: int, message: str): ...
+def redact(text: str) -> str                # the value of CLAUDE_CODE_OAUTH_TOKEN, when set, becomes [redacted]
 def planner_env(args, state_dir: Path) -> dict
 def planner_command(prompt: str, args) -> list[str]
 def abort_reason(ev: dict) -> tuple[int, str] | None
@@ -488,7 +589,6 @@ def worker_record(state_dir: Path) -> dict
 def drive_claude(prompts: list, work: Path, args, name: str) -> tuple   # (answer, rc, err, record keys), as
                                                                         # today; name = f"{task id}.r{run}"
 def run_task(task: dict, args, run: int = 0) -> dict
-def main(argv: list | None = None) -> int
 ```
 
 - Keys added to a `claude` record: `planner_model`, `planner_effort`, `claude_version`, `planner_plugins` (names),
@@ -496,7 +596,7 @@ def main(argv: list | None = None) -> int
   `planner_turns`, `planner_input_tokens`, `planner_cache_write_tokens`, `planner_cache_read_tokens`,
   `planner_output_tokens`, `planner_cost_usd` (number or null), `planner_usage_partial`, `planner_api_retries`, the
   six keys of `new_planner_events()`, `worker_runs`, `worker_turns`, `worker_output_tokens`, `worker_tool_errors`,
-  `worker_unclosed`, `transcript` (file name). Every record of every driver gets `driver`. The dev86 keys
+  `worker_unclosed`, `worker_partial`, `transcript` (file name). Every record of every driver gets `driver`. The dev86 keys
   `supervisor_*` are gone (`planner_input_tokens` is uncached input only, `supervisor_input_tokens` was not).
 
 **Decisions**
@@ -505,8 +605,15 @@ def main(argv: list | None = None) -> int
   `ROOT/bin` and then gets `ROOT/bin` in front; plus `CLAUDE_CONFIG_DIR` (resolved `--claude-config`),
   `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`,
   `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, `DISABLE_AUTOUPDATER=1`, `BASH_DEFAULT_TIMEOUT_MS` and
-  `BASH_MAX_TIMEOUT_MS` (both `args.timeout * 1000`), `REDLITE_PORT`, `REDLITE_STATE_DIR`. `ANTHROPIC_API_KEY` is
-  never passed: it would change who is billed.
+  `BASH_MAX_TIMEOUT_MS` (both `args.timeout * 1000`), `REDLITE_PORT`, `REDLITE_STATE_DIR` and
+  `REDLITE_MODELS=<state_dir>/no-models` (never created). `ANTHROPIC_API_KEY` is never passed: it would change who is
+  billed.
+- Why `REDLITE_MODELS`: when nothing answers on the port, the planner's `redlite delegate` starts a server itself,
+  with the default build and not the measured one, and leaves it running for the next tasks. With no model to find,
+  that start fails at once.
+- The token: the planner has a shell, and so has the worker under it, so either can print the variable. Every stdout
+  line goes through `redact` before it is written or parsed, as does the stderr message; after the planner process
+  has ended (also on an abort) every file under the task's state directory is rewritten through it.
 - `planner_command`: `claude -p PROMPT --model ID --effort E --append-system-prompt SKILL --tools PLANNER_TOOLS
   --allowedTools Bash Read Grep Glob Edit Write --permission-mode dontAsk --strict-mcp-config --setting-sources ""
   --disable-slash-commands --no-session-persistence --output-format stream-json --verbose
@@ -517,20 +624,20 @@ def main(argv: list | None = None) -> int
 - Records of one task: `KEEP/NAME.claude.jsonl` (every stdout line, written and flushed as it arrives) and the state
   directory `KEEP/state/NAME/`, removed first if present. Both paths are resolved: the planner runs in another
   directory.
-- Before a task, when `server_ok(args.port)` is false: `PlannerAbort(1, "no server on port P: start it before the
-  run")`. Otherwise the planner's `redlite delegate` would start a server of its own.
 - The process: `Popen(..., stdin=DEVNULL, stdout=PIPE, stderr=<a temporary file>, text=True,
   start_new_session=True)`; a `threading.Timer(args.timeout, ...)` kills the tree. Killing the tree is
   `kill_descendants(proc.pid)` first (it needs the parent alive to find them), then `os.killpg(proc.pid, SIGKILL)`.
-  A `finally` does it too when `proc.poll()` is None. `main` turns SIGTERM into `sys.exit(143)` so that it runs.
+  A `finally` does it too when `proc.poll()` is None (E0's SIGTERM handler ends in `sys.exit`, so it runs then too),
+  and cancels the timer: a `Timer` is not a daemon thread and would keep the process alive after `sys.exit`.
   A timeout gives `rc = -1`, `err = "timeout"` as today and is recorded.
-- `abort_reason`, applied to every event as it arrives (kill the tree, raise):
+- `abort_reason`, applied to every event as it arrives (kill the tree, raise `RunAbort`):
   `rate_limit_event` with `rate_limit_info.status == "rejected"` gives 75 (any other status, `allowed_warning`
   included, does not); `result` with `api_error_status == 429` or `api_error == "usage_limit_reached"` gives 75;
-  any other `result` with a non-null `api_error_status` or `terminal_reason == "api_error"` gives 1. Never look at
-  `result.subtype`: it says `success` on a 429. A 75 message ends `(resets at YYYY-MM-DD HH:MM)` when `resetsAt`
+  any other `result` with a non-null `api_error_status` or `terminal_reason == "api_error"` gives 70. Never look at
+  `result.subtype`: it says `success` on a 429. A `result` with `is_error` true that is not an abort reason gives
+  `rc = rc or 1` and is recorded, as today (line 438). A 75 message ends `(resets at YYYY-MM-DD HH:MM)` when `resetsAt`
   (epoch seconds) is there.
-- Also code 1: the init event's `model` differs from `--supervisor-model`; the init event lists an MCP server; the
+- Also code 70: the init event's `model` differs from `--supervisor-model`; the init event lists an MCP server; the
   stream ends without a `result` event and the task did not time out (message: the exit code and the last stderr
   line).
 - Usage. `messages` maps a message id to `{input_tokens, cache_creation_input_tokens, cache_read_input_tokens,
@@ -544,12 +651,14 @@ def main(argv: list | None = None) -> int
   `api_retry`; `answer` is `result.result`.
 - `worker_record`: `read_pi_events` over `state_dir/delegate-logs/*.jsonl`; `worker_runs` is the number of files,
   `worker_unclosed` the number with `closed` false, the other three are sums.
+- `worker_partial` (set by `drive_claude`): the task timed out, or `worker_runs < delegations`. `redlite delegate`
+  writes its log only when `pi` has returned, so a run killed in progress leaves none and the `worker_*` counts miss
+  it. The local tokens of the supervised arm are therefore read from `completion_tokens` (the server's `/metrics`).
 - `main`: an existing `--json` without `--resume` is `ap.error("FILE exists: --resume continues it")`, for every
   driver. With `--resume` load it (a missing file starts empty), refuse it (`ap.error`) when a record's `(driver, planner_model, planner_effort)`
   differs from this call's (a missing key compares as None), skip `(id, run)` pairs present and append. Write to `FILE.tmp`, then `os.replace`.
-- On `PlannerAbort`: nothing is appended for that task; print the message and how many tasks the file holds; with
-  code 75 and `--json`, also append `TASK run R: MESSAGE` to the marker `FILE.limit`; return the code. A later
-  `--resume` does not remove the marker.
+- On a `RunAbort` with code 75 and `--json`, `main` also appends `TASK run R: MESSAGE` to the marker `FILE.limit`
+  (the rest is E0's rule: nothing appended, the message, the code). A later `--resume` does not remove the marker.
 - The `--qwen4` requirement stays for `claude`. The problem text at line 509 says `claude exit N` instead of
   `pi exit N` for this driver.
 - `xhard_report.py` (each cell of a run is the sum over that run's tasks): a file `F` for which `F.limit` exists is left out, with the line
@@ -557,19 +666,21 @@ def main(argv: list | None = None) -> int
   has `planner_output_tokens`, one row per (name, effort, driver), values per run joined by `, `, `-` for a run
   without planner keys:
   `| file | effort | driver | planner model, effort, claude | passed per run | input K | cache write K | cache read K | output K | cost USD | planner edits | partial |`.
-  Tokens `%.1f` of thousands, cost `%.2f` over the non-null values, edits the number of paths, partial the number of
-  records with partial usage; the fourth column lists the distinct values.
+  Tokens `%.1f` of thousands, cost `%.2f` over the non-null values with `>= ` in front when a record of that run has
+  partial usage (a timed-out task has no cost, and those are the longest ones), edits the number of paths, partial the
+  number of records with partial usage; the fourth column lists the distinct values.
+- In the summary table that is already there, "GPU kJ" (line 31, `kj.append`) is `-` for a run none of whose records
+  has `gpu_j`.
 
 **Steps**
 
-- [ ] Add the harness to `tests/test_agent_eval.py`. `setUp`: a temporary tree with `bin/claude` (below, mode 755),
-      `config/`, `keep/`; `ae.SUITES["t"]` set to tasks `a`, `b`, `c`, each
-      `{"id": X, "prompt": "do X", "files": {"a.txt": "x\n"}, "check": "print('SCORE 1/1')\n"}` (remove it in a
-      cleanup); `PATH` with `bin` in front; `mock.patch.object(ae, "server_ok", return_value=True)`. A helper runs
-      `ae.main(["--driver", "claude", "--qwen4", "--server-log", os.devnull, "--port", "1", "--suite", "t",
+- [ ] Add the harness to `tests/test_agent_eval.py`, in a test class of its own that inherits E0's `setUp` (suite
+      `t`). It adds a temporary tree with `bin/claude` (below, mode 755), `config/`, `keep/`; `PATH` with `bin` in
+      front; `server_ok` and `server_answers` patched to return True. A helper `run(*extra, drop=())` calls
+      `ae.main` with `["--driver", "claude", "--qwen4", "--server-log", os.devnull, "--port", "1", "--suite", "t",
       "--supervisor-model", "claude-test-1", "--supervisor-effort", "high", "--claude-config", config, "--keep", keep,
-      "--json", out, *extra])`, captures stdout and stderr, and returns the code, the records (`[]` when the file
-      does not exist) and that text.
+      "--json", out]` minus each flag of `drop` with its value (`--qwen4` has none), plus `extra`; it captures stdout and stderr and returns
+      the code, the records (`[]` when the file does not exist) and that text.
 
 ```python
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
@@ -585,7 +696,10 @@ for line in (here / f"stream{n}.jsonl").read_text().splitlines():
     if "do_sleep" in op:
         time.sleep(op["do_sleep"])
     elif "do_write" in op:
-        p = Path(os.path.expandvars(op["do_write"])); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(op["text"])
+        p = Path(os.path.expandvars(op["do_write"])); p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(os.path.expandvars(op["text"]))
+    elif "do_echo" in op:
+        print(os.path.expandvars(json.dumps(op["do_echo"])), flush=True)
     elif "do_spawn" in op:
         c = subprocess.Popen(["sleep", "60"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         (here / "grandchild.pid").write_text(str(c.pid))
@@ -613,21 +727,31 @@ for line in (here / f"stream{n}.jsonl").read_text().splitlines():
 ```python
 # test_the_planner_gets_only_the_whitelisted_environment
 # os.environ patched with CLAUDECODE=1, CLAUDE_EFFORT=low, ANTHROPIC_BASE_URL=http://x, ANTHROPIC_API_KEY=fake-key,
-# CLAUDE_CODE_OAUTH_TOKEN=fake-token-123, REDLITE_UNRELATED=1; --tasks a; stream0 = INIT, OK_RESULT
+# CLAUDE_CODE_OAUTH_TOKEN=fake-token-123, REDLITE_UNRELATED=1; --tasks a
+# stream0 = INIT,
+#   {"do_echo":{"type":"user","message":{"content":[{"type":"tool_result","content":"$CLAUDE_CODE_OAUTH_TOKEN"}]}}},
+#   {"do_write":"$REDLITE_STATE_DIR/delegate-logs/r.jsonl","text":"$CLAUDE_CODE_OAUTH_TOKEN"}, OK_RESULT
 env, argv = calls[0]["env"], calls[0]["argv"]
 for k in ("CLAUDECODE", "CLAUDE_EFFORT", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "REDLITE_UNRELATED"):
     self.assertNotIn(k, env)
 self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(config.resolve()))
 self.assertEqual(env["REDLITE_STATE_DIR"], str(keep.resolve() / "state" / "a.r0"))
 self.assertEqual(env["CLAUDE_CODE_OAUTH_TOKEN"], "fake-token-123")
-self.assertEqual(env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1")
+for k in ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
+          "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"):
+    self.assertEqual(env[k], "1")
+self.assertEqual((env["BASH_DEFAULT_TIMEOUT_MS"], env["BASH_MAX_TIMEOUT_MS"]), ("900000", "900000"))  # --timeout 900
+self.assertEqual(env["REDLITE_MODELS"], str(keep.resolve() / "state" / "a.r0" / "no-models"))
+self.assertFalse(Path(env["REDLITE_MODELS"]).exists())
 self.assertEqual(env["PATH"].split(os.pathsep)[0], str(ae.ROOT / "bin"))
-for flag, value in (("--model", "claude-test-1"), ("--effort", "high"), ("--tools", ae.PLANNER_TOOLS)):
+for flag, value in (("--model", "claude-test-1"), ("--effort", "high"), ("--tools", ae.PLANNER_TOOLS),
+                    ("--permission-mode", "dontAsk"), ("--setting-sources", "")):
     self.assertEqual(argv[argv.index(flag) + 1], value)
-self.assertIn("--include-partial-messages", argv)
-self.assertIn("--append-system-prompt", argv)
-written = out.read_text() + "".join(p.read_text() for p in keep.rglob("*.jsonl")) + stdout
+for flag in ("--strict-mcp-config", "--include-partial-messages", "--append-system-prompt"):
+    self.assertIn(flag, argv)
+written = out.read_text() + "".join(p.read_text() for p in keep.rglob("*") if p.is_file()) + stdout
 self.assertNotIn("fake-token-123", written)
+self.assertIn("[redacted]", (keep / "a.r0.claude.jsonl").read_text())
 
 # test_planner_usage_and_worker_runs_are_recorded     (--tasks a)
 # stream0 = INIT, START, DELTA,
@@ -640,7 +764,8 @@ self.assertEqual((r["driver"], r["pass"], r["delegations"], r["planner_edits"]),
 self.assertEqual((r["planner_input_tokens"], r["planner_cache_write_tokens"], r["planner_cache_read_tokens"],
                   r["planner_output_tokens"], r["planner_cost_usd"], r["planner_usage_partial"], r["planner_turns"]),
                  (9, 200, 3000, 500, 0.25, False, 3))
-self.assertEqual((r["worker_runs"], r["worker_output_tokens"], r["worker_unclosed"]), (1, 11, 0))
+self.assertEqual((r["worker_runs"], r["worker_output_tokens"], r["worker_unclosed"], r["worker_partial"]),
+                 (1, 11, 0, False))
 self.assertEqual((r["planner_model"], r["planner_effort"], r["claude_version"]), ("claude-test-1", "high", "0.0.0-test"))
 self.assertTrue((keep / "a.r0.claude.jsonl").read_text().startswith('{"type":"system"'))
 
@@ -667,8 +792,8 @@ for status in ("allowed", "allowed_warning"):
     self.assertIsNone(ae.abort_reason({"type": "rate_limit_event", "rate_limit_info": {"status": status}}))
 
 # test_another_api_error_records_nothing    (--tasks a; stream0 = INIT, LIMIT_RESULT with 401 and "authentication_failed")
-self.assertEqual((code, records, Path(str(out) + ".limit").exists()), (1, [], False))
-# the same code 1 and no record for: an init line with model "claude-other-2"; a stream holding only INIT
+self.assertEqual((code, records, Path(str(out) + ".limit").exists()), (70, [], False))
+# the same code 70 and no record for: an init line with model "claude-other-2"; a stream holding only INIT
 
 # test_resume_skips_done_tasks_and_an_existing_json_is_refused
 # first call: as the usage-limit test (one record). Then:
@@ -685,11 +810,15 @@ with self.assertRaises(SystemExit): run("--resume", "--supervisor-effort", "low"
 r = records[0]
 self.assertEqual(r["problems"], ["timed out"])
 self.assertEqual((r["planner_input_tokens"], r["planner_output_tokens"], r["planner_usage_partial"]), (7, 40, True))
+self.assertTrue(r["worker_partial"])
 self.assert_dead(int((bin_dir / "grandchild.pid").read_text()))      # poll os.kill(pid, 0) for up to 5 s
 
-# test_the_planner_flags_are_required: each of these exits 2 with no call of the fake: without --supervisor-model,
-# with "--supervisor-model sonnet", without --supervisor-effort, without --keep, and (HOME patched to a temporary
-# directory that holds .claude/) with --claude-config naming that .claude
+# test_the_planner_flags_are_required: each of these exits 2 with no call of the fake:
+# run(drop=("--supervisor-model",)), run("--supervisor-model", "sonnet"), run(drop=("--supervisor-effort",)),
+# run(drop=("--keep",)), and (HOME patched to a temporary directory that holds .claude/) run("--claude-config", that)
+# The message for absent flags lists all of them: "--driver claude needs: --supervisor-model, --supervisor-effort,
+# --keep, --claude-config" (only the absent ones); for an alias:
+# "--supervisor-model needs a full model id (claude-...), not 'sonnet'"
 ```
 
 - [ ] Create `tests/test_xhard_report.py` (load `scripts/dev/xhard_report.py` as `xr`, same way):
@@ -699,8 +828,9 @@ self.assert_dead(int((bin_dir / "grandchild.pid").read_text()))      # poll os.k
 # "claude-test-1", planner_effort "high", claude_version "1.0"
 #   a: pass, wall_s 10, input 1500, write 20000, read 100000, output 4000, cost 0.12, partial False, edits ["x.py"]
 #   b: fail, wall_s 20, input 500, write 0, read 0, output 1000, cost None, partial True, edits []
-self.assertIn("| e4-abc | high | claude | claude-test-1, high, 1.0 | 1/2 | 2.0 | 20.0 | 100.0 | 5.0 | 0.12 | 1 | 1 |",
+self.assertIn("| e4-abc | high | claude | claude-test-1, high, 1.0 | 1/2 | 2.0 | 20.0 | 100.0 | 5.0 | >= 0.12 | 1 | 1 |",
               output)
+self.assertRegex(output, r"\| e4-abc \| high \| claude \| 1/2 \|[^\n]*\| - \| none \|")     # no gpu_j: GPU kJ is -
 # and records without planner keys print no "input K" anywhere
 # test_a_run_stopped_by_a_usage_limit_is_not_aggregated: the same file plus xhard_e4-abc_high_claude_r2.json and its
 # ".limit" marker -> "1/2, 1/2" appears nowhere in the output, stderr names r2
@@ -711,10 +841,10 @@ for stem, key in (("xhard_ISTA-IQ3_S-native-ee851cb_high_delegate_r1", ("ISTA-IQ
     ...  # write "[]" to tmp/stem.json; xr.parse(path)[0] == key and [1] == int(stem[-1])
 ```
 
-- [ ] Implement `planner_env`, `planner_command`, `abort_reason`, `usage_totals`, `worker_record`, `PlannerAbort`;
+- [ ] Implement `redact`, `planner_env`, `planner_command`, `abort_reason`, `usage_totals`, `worker_record`;
       rewrite `drive_claude` on them.
-- [ ] Change `run_task` (pass `run`, the name `f"{task['id']}.r{run}"`, add `driver`) and `main` (argv, flags,
-      resume, abort, atomic write, SIGTERM). Update the `--driver` help and the module docstring.
+- [ ] Change `run_task` (pass `run`, the name `f"{task['id']}.r{run}"`, add `driver`) and `main` (flags, resume,
+      the limit marker, atomic write). Update the `--driver` help and the module docstring.
 - [ ] `PYTHONPATH=. python3 -m unittest tests.test_agent_eval -v`: `OK`.
 - [ ] Add the planner table and the marker rule to `xhard_report.py`;
       `PYTHONPATH=. python3 -m unittest tests.test_xhard_report -v`: `OK`.
@@ -735,6 +865,8 @@ and starts nothing.
 - `subprocess.run(timeout=...)` (today, line 408) kills `claude` only; `pi` leads its own group and keeps the
   server's one slot busy. Even after a kill the server may finish the answer it was writing: the next task waits.
 - A relative `REDLITE_STATE_DIR` would be created inside the task's temporary directory and lost with it.
+- The evaluation raises Claude Code's Bash limit from 10 minutes to the task limit and turns background tasks off; a
+  user's Claude Code has neither setting. Say so wherever the supervised arm is reported.
 - `redlite.worker.STATE_DIR` is read at import, so the environment variable works for the planner's `redlite`
   process, not for the `delegate` driver inside the harness.
 - `Popen` finds `claude` on the `PATH` of the `env` it is given: the tests rely on that.
@@ -743,7 +875,8 @@ and starts nothing.
 `claude`", nothing measured. Entries for shared files: `CLAUDE.md`:
 `python3 scripts/dev/agent_eval.py --qwen4 --driver claude --supervisor-model ID --supervisor-effort E --claude-config DIR --keep DIR [--resume] ...   # dev88: isolated planner; exit 75 on a usage limit`;
 `CHANGELOG.md`: "`agent_eval.py`'s `claude` driver runs in an isolated environment with a pinned model and effort,
-records the planner's usage and the worker's runs, aborts on a usage limit and resumes."
+records the planner's usage and the worker's runs, aborts on a usage limit and resumes."  The result page also says
+that the Bash tool limit is raised to the task limit and background tasks are off, unlike a default Claude Code.
 
 ---
 
@@ -765,7 +898,8 @@ records the planner's usage and the worker's runs, aborts on a usage limit and r
 **Decisions**
 
 - The same as `claude` in every flag, model, effort, tool list, environment, limit, record and abort rule, except:
-  no `--append-system-prompt` (no skill); `PATH` keeps `ROOT/bin` out and `REDLITE_PORT` is not set; no server check;
+  no `--append-system-prompt` (no skill); `PATH` keeps `ROOT/bin` out and `REDLITE_PORT` is not set
+  (`REDLITE_MODELS` stays, so an installed `redlite` cannot start a server); no server check, before or after;
   no `--qwen4` requirement (run it with `--server-log /dev/null`); no `worker_*` keys.
 - `ALONE_PROMPT`, exact:
 
@@ -786,8 +920,8 @@ The task:
 
 ```python
 # test_alone_has_no_skill_no_repo_bin_and_needs_no_server
-# server_ok patched to False; PATH given to the harness starts with str(ae.ROOT / "bin"); the helper's argument list
-# without --qwen4, with --driver alone and --tasks a; stream0 = INIT, OK_RESULT
+# server_ok patched to False; PATH given to the harness starts with str(ae.ROOT / "bin"); stream0 = INIT, OK_RESULT
+# code, records, _ = run("--driver", "alone", "--tasks", "a", drop=("--qwen4",))
 argv, env = calls[0]["argv"], calls[0]["env"]
 self.assertEqual(code, 0)
 self.assertNotIn("--append-system-prompt", argv)
@@ -798,6 +932,12 @@ for flag, value in (("--model", "claude-test-1"), ("--effort", "high"), ("--tool
     self.assertEqual(argv[argv.index(flag) + 1], value)
 self.assertEqual((records[0]["driver"], records[0]["redlite_commands"]), ("alone", 0))
 self.assertNotIn("worker_runs", records[0])
+# test_sigterm_kills_the_planner_tree
+# Popen([sys.executable, ae.__file__, "--driver", "alone", "--suite", "xhard", "--tasks", "stale_report",
+#        "--server-log", os.devnull, "--port", "1", the four planner flags of the helper, "--json", out]) with the fake
+# on PATH; stream0 = INIT, {"do_spawn":1}, {"do_sleep":60}; wait up to 30 s for grandchild.pid, then p.terminate()
+self.assertEqual(p.wait(timeout=20), 143)
+self.assert_dead(int((bin_dir / "grandchild.pid").read_text()))
 ```
 
 - [ ] Implement (the required-flags rule of E2 applies to `alone` too); add `alone` to the choices and its help:
@@ -852,74 +992,110 @@ task by task, 1200 s per task, one frozen commit, one Claude Code version.
   > saving of planner tokens may be zero or negative. Tasks passed supports one statement only: whether an arm with
   > the worker passes not worse than the planner alone by two tasks. It does if its mean tasks passed per run is
   > less than 2 below the planner-alone mean. 28 earlier full runs of the worker average 8.1 of 10, and runs of one
-  > configuration differ by a standard deviation of about 1.25 tasks, so with three runs this is a weak check and
-  > nothing finer can be said.
+  > configuration differ by a standard deviation of about 1.25 tasks. This rule compares two means of three runs and
+  > is not a statistical bound: with that spread (the planner's own is unknown), an arm truly two tasks worse would
+  > still meet it about half the time, and one truly three worse about one time in six. The statement is never
+  > written without both means, "over three runs each" and "an arm truly two tasks worse would meet this rule half
+  > the time".
 
   The 28 runs and the 1.25 are section 1 of `REDLITE_DEV88_PLAN.md` (computed 2026-12-24 from the result files
   behind `docs/REDLITE_DEV86_SUBAGENT.md` sections 8 to 10 and the dev87 records; the 1.25 is pooled within a
-  configuration).
+  configuration). The half and the one in six follow from 1.25 times the square root of 2/3, about 1.02 tasks of
+  standard error on the difference of the two means.
+- Arm order rotates with the round, so that no arm always runs on a warm GPU after the same neighbour: round 1
+  `alone claude delegate`, round 2 `claude delegate alone`, round 3 `delegate alone claude`.
+- File names: the effort field is `PLANNER_EFFORT` for `alone` (no local model runs) and `high`, the worker's level,
+  for `claude` and `delegate`.
+- Battery: a round is about two hours of generation and the lock looks at the battery once, so the script looks
+  before every task and waits below 50 % until 70 % (`docs/WHAT_DID_NOT_WORK.md`: on a 100 W charger one run lost 17
+  points in 56 minutes).
 - A run that hits a usage limit is not aggregated. The script stops (exit 75) and E2 leaves the `.limit` marker; move
   the three JSON files of that round and the marker to `$DEV88_OUT/E4/aborted/` and run the round again under the
   next unused number, after the limit of the planner's account has reset.
-- `--resume` is for other interruptions (a reboot, a failed request, exit 1): run the same round again.
-- One lock job per round, so that the lock's battery check runs between rounds.
+- `--resume` is for other interruptions (a reboot, exit 1, 69 or 70 once the cause is fixed): run the same round
+  again. A resumed round is listed in the result page as not fully interleaved.
+- One lock job per round. To stop one: `kill <pid of its start line>`.
 
 **Steps**
 
 - [ ] Check: E0 to E3 merged or on `dev88/eval`; `git status --porcelain --untracked-files=no` empty;
       `python3 scripts/dev/agent_tasks_xhard.py --selftest` ends `SELFTEST OK`; `pi --version` and
-      `claude --version` print (write both down); the energy tool exists at `.deps/redmetal/redlite-energy` (else
-      compile it with E0's `cc` line).
-- [ ] Smoke, one task per planner arm, in `$DEV88_OUT/E4/smoke/` (`--tasks stale_report`, the commands of the script
-      below). Read both records: `planner_model` is `PLANNER_MODEL`, `planner_mcp_servers` 0, `planner_skills` 0,
-      `redlite_commands` 0 for `alone`, `delegations` at least 1 for `claude`. Note `planner_memory` and
-      `planner_plugins` in the result page; if the transcript's init event shows auto memory of a directory that is
-      not under `PLANNER_CONFIG`, stop and report. Smoke records are not aggregated.
-- [ ] Write the claim with its date, model and effort into the result page; commit `dev88: E4 claim before the runs`
-      (on `dev88/eval`, or on the branch the integrator names if that one is merged). That commit is the frozen one.
+      `claude --version` print (write both down).
 - [ ] Write `$DEV88_OUT/E4/arms.sh`:
 
 ```bash
 #!/bin/bash
 # arms.sh ROUND...: a round is the ten xhard tasks through the three arms, interleaved task by task. Run from the
-# frozen checkout through $GPU. Needs PLANNER_MODEL PLANNER_EFFORT PLANNER_CONFIG REDLITE_MAIN DEV88_OUT.
+# checkout under measurement, through $GPU. Needs PLANNER_MODEL PLANNER_EFFORT PLANNER_CONFIG REDLITE_MAIN DEV88_OUT.
+# For the smoke: E4_TASKS (default all ten) and E4_DIR (default $DEV88_OUT/E4).
 export REDLITE_MODELS="${REDLITE_MODELS:-$REDLITE_MAIN/models}"
 export REDLITE_QWEN4_LLAMA_SERVER="${REDLITE_QWEN4_LLAMA_SERVER:-$REDLITE_MAIN/.deps/llama.cpp-qwen4/build/bin/llama-server}"
-O=$DEV88_OUT/E4; mkdir -p "$O"; commit=$(git rev-parse --short HEAD); log=$O/server_$commit.log
+O=${E4_DIR:-$DEV88_OUT/E4}; mkdir -p "$O"; commit=$(git rev-parse --short HEAD); log=$O/server_$commit.log
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "the checkout has changes"; exit 2; }
 curl -s -m 2 http://127.0.0.1:8091/health >/dev/null && { echo "port 8091 already answers"; exit 2; }
-power() { echo "== $(date '+%F %T') $(pmset -g batt | grep -o '[0-9]*%') $(pmset -g ac | grep -i wattage) $commit $(claude --version)"; }
+[ -x .deps/redmetal/redlite-energy ] || { mkdir -p .deps/redmetal &&
+  cc -O2 -o .deps/redmetal/redlite-energy scripts/dev/energy.c -framework CoreFoundation -lIOReport; } || exit 2
+batt() { pmset -g batt 2>/dev/null | grep -o '[0-9]*%' | head -1 | tr -d '%'; }
+note() { echo "== $(date '+%F %T') battery $(batt)% $(pmset -g ac | grep -i wattage) $commit $*"; }
+charge() {
+  b=$(batt); [ -n "$b" ] && [ "$b" -lt 50 ] || return 0
+  note "waiting for the battery"
+  while b=$(batt); [ -n "$b" ] && [ "$b" -lt 70 ]; do sleep 60; done
+}
 ./bin/redlite serve --qwen4 ISTA-IQ3_S --port 8091 --context 131072 --engine-args --metrics >> "$log" 2>&1 &
-srv=$!
-stop() { kids=$(pgrep -P "$srv"); kill $kids "$srv" 2>/dev/null; wait "$srv" 2>/dev/null; }
+srv=$!; ev=
+# here: E0's stop() function, copied unchanged (it ends the running evaluator first, then the server and its engine)
 trap stop EXIT; trap 'exit 130' INT TERM
 for i in $(seq 1 600); do curl -s -m 2 http://127.0.0.1:8091/health | grep -q '"ok"' && break; sleep 1; done
 curl -s -m 2 http://127.0.0.1:8091/health | grep -q '"ok"' || { echo "server did not start"; tail -5 "$log"; exit 1; }
-tasks=$(python3 -c "import sys; sys.path.insert(0,'scripts/dev'); from agent_tasks_xhard import XHARD_TASKS as T; print(*[t['id'] for t in T])")
+tasks=$E4_TASKS
+[ -n "$tasks" ] || tasks=$(python3 -c "import sys; sys.path.insert(0,'scripts/dev'); from agent_tasks_xhard import XHARD_TASKS as T; print(*[t['id'] for t in T])")
 planner=(--supervisor-model "$PLANNER_MODEL" --supervisor-effort "$PLANNER_EFFORT" --claude-config "$PLANNER_CONFIG")
 local_gpu=(--qwen4 --server-log "$log" --energy .deps/redmetal/redlite-energy)
-power
+note "start, $(claude --version), pid $$"
 for run in "$@"; do
+  case $(( (run + 2) % 3 )) in
+    0) arms="alone claude delegate" ;;
+    1) arms="claude delegate alone" ;;
+    2) arms="delegate alone claude" ;;
+  esac
   for task in $tasks; do
-    for arm in alone claude delegate; do
+    for arm in $arms; do
+      charge
+      effort=high; [ "$arm" = alone ] && effort=$PLANNER_EFFORT
+      json=$O/xhard_e4-${commit}_${effort}_${arm}_r$run.json
       a=(python3 scripts/dev/agent_eval.py --suite xhard --tasks "$task" --driver "$arm" --port 8091 --context 131072
-         --timeout 1200 --resume --json "$O/xhard_e4-${commit}_high_${arm}_r$run.json" --keep "$O/transcripts/${arm}_r$run")
+         --timeout 1200 --resume --json "$json" --keep "$O/transcripts/${arm}_r$run")
+      note "$arm round $run task $task"
       case $arm in
-        alone)    "${a[@]}" "${planner[@]}" --server-log /dev/null ;;
-        claude)   "${a[@]}" "${planner[@]}" "${local_gpu[@]}" ;;
-        delegate) "${a[@]}" "${local_gpu[@]}" --thinking high --retries 1 ;;
+        alone)    "${a[@]}" "${planner[@]}" --server-log /dev/null & ;;
+        claude)   "${a[@]}" "${planner[@]}" "${local_gpu[@]}" & ;;
+        delegate) "${a[@]}" "${local_gpu[@]}" --thinking high --retries 1 & ;;
       esac
-      rc=$?
-      [ $rc -le 1 ] || { echo "stopped at $arm round $run task $task: exit $rc"; power; exit $rc; }
+      ev=$!; wait "$ev"; rc=$?; ev=
+      { [ $rc -le 1 ] && grep -qs "\"id\": \"$task\"" "$json"; } ||
+        { note "stopped at $arm round $run task $task: exit $rc"; [ $rc -gt 1 ] || rc=1; exit $rc; }
     done
   done
 done
-power
+note "end"
 ```
 
-- [ ] Run each round in the background: `$GPU bash $DEV88_OUT/E4/arms.sh 1 >> $DEV88_OUT/E4/arms.out 2>&1`, then 2,
-      then 3. A worker-alone run of ten tasks took 55 to 81 minutes (`docs/REDLITE_DEV87_ENGINES.md`); the planner
-      arms are not measured.
+- [ ] Smoke, from the root of the branch's clean checkout: a short and a long task through every arm.
+      `E4_TASKS="stale_report refactor_split" E4_DIR=$DEV88_OUT/E4/smoke $GPU bash $DEV88_OUT/E4/arms.sh 0`.
+      Read the records: `planner_model` is `PLANNER_MODEL`, `planner_mcp_servers` 0, `planner_skills` 0,
+      `redlite_commands` 0 for `alone`, `delegations` at least 1 for `claude`. Note `planner_memory` and
+      `planner_plugins` in the result page; if the transcript's init event shows auto memory of a directory that is
+      not under `PLANNER_CONFIG`, stop and report. Smoke records are not aggregated.
+- [ ] Ask the owner to confirm that one round (twenty planner tasks) fits the planner's account in one go; write no
+      figure about it anywhere. A round that cannot fit is discarded every time it is tried: then report `blocked`.
+- [ ] Write the claim with its date, model and effort into the result page; commit `dev88: E4 claim before the runs`
+      (on `dev88/eval`, or on the branch the integrator names if that one is merged). That commit is the frozen one:
+      `git worktree add --detach $DEV88_OUT/E4/checkout HEAD`. The rounds run from there and nobody edits it.
+- [ ] Run each round in the background:
+      `cd $DEV88_OUT/E4/checkout && $GPU bash $DEV88_OUT/E4/arms.sh 1 >> $DEV88_OUT/E4/arms.out 2>&1`, then 2, then 3.
+      A worker-alone run of ten tasks took 55 to 81 minutes (`docs/REDLITE_DEV87_ENGINES.md`); the planner arms are
+      not measured.
 - [ ] After each round, check the files:
 
 ```bash
@@ -938,7 +1114,10 @@ EOF
       0 (otherwise the round is not aggregated: set it aside and report). A supervised task without a delegation is
       reported and kept.
 - [ ] `python3 scripts/dev/xhard_report.py $DEV88_OUT/E4/xhard_e4-*.json > $DEV88_OUT/E4/tables.md`.
-- [ ] Write the record and the result section; commit `dev88: E4, the three arms measured`.
+- [ ] Write the record and the result section; commit `dev88: E4, the three arms measured` (same branch as the claim).
+      Record keys: `id`, `machine`, `macos`, `date`, `commit`, `claude_version`, `pi_version`, `planner_model`,
+      `planner_effort`, `engine`, `model_file`, `command`, `claim`, `runs` (per arm and round: result file name,
+      tasks passed, hidden tests, wall, planner tokens and cost, GPU kJ) and `aborted` (round, reason).
 
 **Acceptance:** nine files of ten records each, passing the check above; `xhard_report.py` prints the three tables
 with no "not aggregated" line.
@@ -947,16 +1126,21 @@ with no "not aggregated" line.
 passed per run and mean; hidden tests; wall time; planner input, cache write, cache read, output tokens and cost;
 planner edits; local GPU kJ (none for `alone`: nothing runs locally, and the cloud side's energy is unknown). Tokens,
 time and energy are per-arm sums and medians of the runs; no direction is claimed for them beyond what was measured.
+Cost is compared between `alone` and `claude` only over the tasks whose usage is complete (`planner_usage_partial`
+false) in both. A failure at the time limit with every hidden test passing is counted apart from a failed test.
 
 **Traps**
 
 - One run is worth about two tasks either way: no sentence from a single run or a single task.
 - A planner arm's `total_cost_usd` is a list price, not what the account paid.
 - Wall time of `claude` and `delegate` contains local decode; `alone` has none. Say so next to the table.
+- `xhard_report.py` prints the file's effort field: for `claude` it is the worker's level, the planner's is in the
+  planner column.
 
 **Result page:** "E4": claim (already there), date, commit, Claude Code and pi versions, model and effort, engine and
-file, the tables, the decision rule applied, what was aborted and set aside, and the Scope boundary (one Mac, ten
-self-contained tasks, three runs, nothing about 24 GiB). Entries for shared files: `docs/FINDINGS.md` and `README.md`
+file, the tables, the decision rule applied, what was aborted, set aside or resumed, and the Scope boundary (one Mac,
+ten self-contained tasks, three runs, nothing about 24 GiB; the planner had a 20-minute Bash limit and no background
+tasks, unlike a default Claude Code). Entries for shared files: `docs/FINDINGS.md` and `README.md`
 lines with the three-arm table (the integrator decides the wording), `CHANGELOG.md`: "Measured the local worker
 against the planner alone on the xhard suite (M4 Max 48 GiB)."
 
@@ -977,28 +1161,38 @@ against the planner alone on the xhard suite (M4 Max 48 GiB)."
 - No sentence compares the engines on tasks passed before both have five.
 - With five runs each: "X passes more tasks than Y" only when the difference of the means is 2 or more; otherwise
   "within two tasks of each other over N runs each". Never "equal" or "as good as".
-- A run is valid with ten records. A run cut short (a crash, a GPU error: stop and report first) is moved to
-  `$DEV88_OUT/E5/aborted/` and repeated under the same number.
+- A run is valid with ten records. A run cut short (exit 69, a crash, a GPU error: stop and report first) is moved
+  to `$DEV88_OUT/E5/aborted/` and repeated under the same number.
+- The runs take 10 to 12 hours: they run from a checkout of their own that nobody edits, and the lock waits for a
+  fuller battery than its default.
 
 **Steps**
 
-- [ ] `git status --porcelain --untracked-files=no` is empty; `bash scripts/build_qwen4_server.sh`; note the commit.
+- [ ] With `git status --porcelain --untracked-files=no` empty:
+      `git worktree add --detach $DEV88_OUT/E5/checkout HEAD`, then `bash scripts/build_qwen4_server.sh` in it; note
+      the commit.
 - [ ] Run in the background, checking the file every few minutes:
 
 ```bash
-export REDLITE_EVAL_OUT=$DEV88_OUT/E5; mkdir -p $DEV88_OUT/E5
+cd $DEV88_OUT/E5/checkout
+export REDLITE_EVAL_OUT=$DEV88_OUT/E5 REDLITE_GPU_BATT_LOW=60 REDLITE_GPU_BATT_OK=80
 for n in 1 2 3 4 5; do
-  for e in native llama; do $GPU scripts/dev/xhard_run.sh $e $n > $DEV88_OUT/E5/${e}_r$n.out 2>&1; done
+  for e in native llama; do
+    out=$DEV88_OUT/E5/${e}_r$n.out
+    $GPU scripts/dev/xhard_run.sh $e $n > $out 2>&1
+    grep -q '/10 tasks passed' $out || { echo "stopped at $e run $n"; break 2; }
+  done
 done
 ```
 
-      Exit code 1 (not every task passed) is normal; 2, or `server did not start`, is not. Estimate: 10 to 12 hours
-      of GPU time (55 to 81 minutes per run in `docs/REDLITE_DEV87_ENGINES.md`).
+      The line `N/10 tasks passed` is printed only when all ten tasks were recorded; exit code 1 (not every task
+      passed) is normal. Estimate: 10 to 12 hours of GPU time (55 to 81 minutes per run in
+      `docs/REDLITE_DEV87_ENGINES.md`).
 - [ ] Every JSON holds 10 records;
       `python3 scripts/dev/xhard_report.py $DEV88_OUT/E5/xhard_*.json > $DEV88_OUT/E5/tables.md`.
 - [ ] Write the record (date, commit, machine, file, commands, per run: tasks passed, hidden tests, wall, tokens,
       GPU kJ, charger wattage and battery at start and end) and the result section; commit
-      `dev88: E5, five agent runs per engine`.
+      `dev88: E5, five agent runs per engine` on `dev88/eval`, or on the branch the integrator names.
 
 **Acceptance:** ten files, ten records each, one commit in all their names.
 
@@ -1011,8 +1205,8 @@ show one charger and no battery limit, and then still say so.
 - The two engines differ in draft settings by default: the comparison is of the products, say it.
 - A record taken on a weak charger is no speed or power baseline (`docs/REDLITE_DEV87_ENGINES.md`, "What the
   comparison corrected").
-- `interp` and `refactor_split` fail at the time limit with every hidden test passing when the model runs long stress
-  loops; report time-limit failures separately from failed tests.
+- Any task can fail at the time limit with every hidden test passing (recorded: `c_port`, `worker_pool`,
+  `config_parser`, `interp`, `refactor_split`): report time-limit failures with a full score apart from failed tests.
 
 **Result page:** "E5": the table per run, the sentence the rule allows, and whether it meets the "agent runs not worse
 by two tasks over at least five runs per engine" criterion of section 6 of the master page. Entries for shared files:

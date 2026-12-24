@@ -11,7 +11,8 @@ wrong idea of the context window.
 **Architecture:** all protocol code is in one portable C file, `native/redlite_native_server.c`: the accepting thread
 parses requests and answers the cheap ones, a worker thread runs generations and writes through `sink_emit`. Models sit
 behind the callbacks of `rl_server_backend`. A third backend, `redlite-server-fake`, echoes text in 3-byte "tokens", so
-everything here is tested without a model; the two real servers change in a few lines each.
+everything here is tested without a model, except the two real servers' own lines (messages, limits, callbacks, and in A7
+how the Qwen4 server stops reading a prompt): those are checked on a model by the integrator.
 
 Short names on this page: **S.c** = `native/redlite_native_server.c`, **S.h** = `native/redlite_native_server.h`,
 **Q4** = `native/redlite_native_qwen4_server_cli.c`, **Q3** = `native/redlite_native_server_cli.c`, **FAKE** =
@@ -24,7 +25,7 @@ Short names on this page: **S.c** = `native/redlite_native_server.c`, **S.h** = 
 | `native/redlite_native_server.c` | modify, A1 to A7 | HTTP, SSE, both request parsers, prompt rendering, queue |
 | `native/redlite_native_server.h` | modify, A3 to A7 | the core's interface: request, backend, config |
 | `native/redlite_native_server_fake.c` | modify, A3, A5, A6, A7 | echo backend and its options |
-| `native/redlite_native_qwen4_server_cli.c` | modify, A3, A4, A5, A6 | Qwen4 backend |
+| `native/redlite_native_qwen4_server_cli.c` | modify, A3 to A7 | Qwen4 backend |
 | `native/redlite_native_server_cli.c` | modify, A1, A3, A5, A6 | Qwen3-Next backend |
 | `tests/test_native_server_clients.py` | create in A1, grows to A7 | every new test of A1 to A7 |
 | `tests/test_native_server.py` | modify, A5 | two exact `/health` comparisons |
@@ -32,12 +33,17 @@ Short names on this page: **S.c** = `native/redlite_native_server.c`, **S.h** = 
 | `tests/test_native_server_qwen4.py` | modify, A3 | the unknown-effort test |
 | `tests/test_native_server_sdk.py` | create in A8 | the official SDKs against the fake backend |
 | `scripts/dev/sdk_venv.sh` | create in A8 | a virtual environment with the two SDKs |
+| `scripts/dev/qwen4_server_check.py` | modify, A7 | `--disconnect`: the real-model check of A7 (B1, C2 and C3 add options too) |
 | `docs/REDLITE_DEV87_SERVER.md` | modify, A8 | endpoint mapping and the Claude Code recipe |
+| `docs/REDLITE_DEV87_CONTEXT.md` | modify, A7 | one sentence on a client that disconnects |
+| `docs/REDLITE_DEV25_PRODUCT.md` | modify, A2 | one number, the body limit |
 | `docs/REDLITE_DEV88_CLIENTS.md` | create in A1, one section per package | the result page |
 
 ## Track constraints
 
-- Branch `dev88/server-clients`. CPU only: no model file, no Metal. A8's last part (real model) is the integrator's.
+- Branch `dev88/server-clients`. CPU only: no model file, no Metal. The last section (real model) is the integrator's.
+- One request must not be able to poison a conversation: whatever a client keeps in its history and sends again (an image, a
+  strange block, a NUL) is read as text, and what is refused leaves a line in the log.
 - Qwen3-Next's prompt rendering and prefix reuse do not change. For both models, what the server returns (thinking,
   text, tool calls) must render back to exactly what the model wrote, or the next turn reads its whole prompt again.
 - `GET /health` starts with `{"status":"ok"`; the unknown-effort 400 contains `supported levels: low, high, xhigh`.
@@ -47,8 +53,16 @@ Short names on this page: **S.c** = `native/redlite_native_server.c`, **S.h** = 
 
 ## Commands of this track
 
-Run them from the root of the worktree. The edit, build, test loop needs no build step: the tests compile the fake
-server themselves (some seconds).
+The worktree is made once, from the main checkout. The base is `main` once it holds this plan, `dev88/plan` until then
+(the code is the same; `main` at `ee851cb` has neither these pages nor `scripts/dev/gpu_job.sh`):
+
+```bash
+BASE=$(git cat-file -e main:docs/REDLITE_DEV88_PLAN_A_CLIENTS.md 2>/dev/null && echo main || echo dev88/plan)
+git worktree add .deps/dev88/wt/server-clients -b dev88/server-clients "$BASE"
+```
+
+Run everything else from the root of the worktree. The edit, build, test loop needs no build step: the tests compile the
+fake server themselves (some seconds).
 
 ```bash
 # one test (CPU)
@@ -58,8 +72,13 @@ PYTHONPATH=. python3 -m unittest discover -s tests -p 'test_native_server*.py'
 # the two real servers still compile (CPU: these two scripts end with --selftest and --help, no Metal test)
 bash scripts/build_server.sh && bash scripts/build_qwen4_server.sh
 # once, before handing the branch over (Metal: through the lock, in the background, output to a file)
-mkdir -p "$DEV88_OUT/A8" && $GPU scripts/dev/local_ci.sh > "$DEV88_OUT/A8/local_ci.log" 2>&1
+. "$(git worktree list --porcelain | sed -n '1s/^worktree //p')/.deps/dev88/env.sh" && mkdir -p "$DEV88_OUT/A8" \
+  && "${GPU:?}" scripts/dev/local_ci.sh > "$DEV88_OUT/A8/local_ci.log" 2>&1
 ```
+
+The last command first reads the variables of the master's section 4 from `.deps/dev88/env.sh` of the main checkout (the
+first entry of `git worktree list`). Keep that in the same command line: variables do not survive from one command of an
+agent to the next, and with `GPU` empty the job would run outside the lock.
 
 "All server tests" passes when the last line is `OK` or `OK (skipped=N)`; the skips are tests that need `jinja2` and,
 from A8 on, the SDKs. The two build scripts print `Built ...` lines and must print no `warning:`. A failed compile
@@ -75,14 +94,15 @@ cc -O1 -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Wpedantic -Werror -Inat
 The five inputs most likely to hurt a real user, and the test that pins each:
 
 1. A long file written through a tool call, minutes of silence on the wire: `test_pings_while_a_tool_call_is_written` (A1).
-2. A screenshot or PDF returned by a tool: it stays in the history, so one 400 makes every later request fail:
-   `test_tool_result_with_only_non_text_parts` (A2).
+2. A screenshot or PDF returned by a tool, of any size: it stays in the history, so one refusal makes every later request
+   fail: `test_tool_result_with_only_non_text_parts`, `test_large_bodies` (A2).
 3. A conversation that outgrows the context, where the client must recognize the error and compact:
-   `test_overflow_wording_on_both_apis` (A3).
+   `test_overflow_wording_on_both_apis` (A3), and part 2 of `real.sh` (integrator).
 4. A client that adds up usage to know how full the context is, on a turn that reused the state:
    `test_anthropic_usage_splits_the_reused_tokens` (A4).
-5. A client that gives up while a long answer or tool call is generated: the only worker must be free for its retry:
-   `test_a_client_that_leaves_frees_the_worker` (A7).
+5. A client that gives up while its prompt is read or a long answer is generated: the only worker must be free for its
+   retry, and the retry must not start over: `test_a_client_that_leaves_while_the_prompt_is_read`,
+   `test_a_client_that_leaves_frees_the_worker` (A7), and `--disconnect` on the model (integrator).
 
 ---
 
@@ -271,19 +291,26 @@ call; the Qwen3-Next server now pings too (every 10 s of silence)." To `docs/WHA
 
 ## WP A2: Non-text content becomes a placeholder, not an error
 
-**Outcome.** An image or document in the conversation (typically a tool that returned a screenshot) no longer fails the
-request and every request after it; the model reads a line saying that something was left out.
+**Outcome.** An image or document in the conversation (typically a tool that returned a screenshot), small or large, no
+longer fails the request and every request after it; the model reads a line saying that something was left out. What the
+server does refuse shows in its log.
 
 **Files**
 - Modify S.c: `content_part_member` (580, `"only text content parts are supported"`), the content array loop of
   `message_member` (612 to 627), `am_join` (948), `am_result_text` (972), `am_message` (1020, `"images are not supported"`),
   the section comment at 936, the self-test at 2718 (`image block accepted`) and 2740 (`\"image_url\"`).
-- Modify `tests/test_native_server_anthropic.py` 172 to 178 (`test_image_block_is_a_400`).
+- Modify S.c, second commit: `RL_SERVER_MAX_BODY` (30), `jstring` (268, `NUL characters are not supported`),
+  `send_anthropic_error` (1521), `read_request` (1631 to 1649), `handle_connection` (2401), the self-test at 2737 (`"NUL"`).
+- Modify `tests/test_native_server_anthropic.py` 172 to 178 (`test_image_block_is_a_400`), `docs/REDLITE_DEV25_PRODUCT.md`
+  131 (`bodies (8 MiB)`).
 - Test: `tests/test_native_server_clients.py`.
 
 **Interfaces**
 - Consumes: `am_join(sb *b, const char *s)` (starts a new line unless the text so far is empty or ends in one).
-- Produces: `static void put_omitted(sb *b, const char *type)` in S.c.
+- Produces, in S.c: `static void put_omitted(sb *b, const char *type)`;
+  `static void drain_body(int fd, char *buf, size_t have, long long content_length)`;
+  `static void refuse(int fd, const http_request *req, int status, const char *message, int anthropic)`, the only way
+  `handle_connection` answers an error from here on (A5 and A6 use it too).
 
 **Decisions**
 
@@ -298,12 +325,22 @@ request and every request after it; the model reads a line saying that something
 - A `tool_result` with only non-text parts becomes a tool message made of placeholders.
 - These stay a 400: a part without a `type` (Anthropic), a `type` that is not a string, a text block without `text`
   (Anthropic), a `tool_result` without `tool_use_id`, and the protocol blocks in the wrong role: `tool_use` outside an
-  assistant message, `tool_result` outside a user message, `thinking` outside an assistant message.
+  assistant message, `tool_result` outside a user message, `thinking` outside an assistant message. Also unchanged: a
+  non-text block in the top-level `system` array (Anthropic) is a 400, since no client has a reason to send one.
 - `defer_loading` on an Anthropic tool is ignored: the tool is rendered as usual. It already is (the parser keeps only
   name, description and input_schema), so this gets a test and no code. The OpenAI route prints tool objects as sent,
   as the Qwen3 template does, and is not touched.
+- The body limit goes from 8 to 32 MiB (Anthropic's API takes 32 MB): a few screenshots in base64 pass 8 MiB, and they are
+  sent again with every request. A larger body is a 413 the client can read: up to 64 MiB the server reads and drops the rest
+  before it answers; above that it answers and closes. On the Anthropic route its error type is `request_too_large`.
+- `\u0000` in a JSON string becomes U+FFFD, as invalid UTF-8 does, instead of a 400: a tool that printed a binary file puts
+  one in the history. A raw NUL byte in the body stays a 400 (it is not valid JSON).
+- Every refusal of `handle_connection` prints one line, `[redlite-server] refused METHOD PATH STATUS: MESSAGE`: no header, no
+  key, no query string, control characters escaped. Today a client that gets a 400 leaves no trace in the log.
 
 **Steps**
+
+The content parts first, with their own commit.
 
 - [ ] 1. Add the helper `prompt_of` and these tests to `ClientTests`.
 
@@ -374,8 +411,9 @@ request and every request after it; the model reads a line saying that something
                          self.prompt_of(srv, MESSAGES, tools=[WEATHER]))
 ```
 
-- [ ] 2. Run `-k image -k non_text -k malformed -k defer`. Expected: the image tests and the tool-result test fail with
-  `400 != 200` or a missing string; the malformed and `defer_loading` tests pass.
+- [ ] 2. Run `-k image -k non_text -k malformed -k defer`. Expected: `test_images_in_a_user_message_...` and the tool-result
+  test fail with `400 != 200`, `test_a_turn_after_an_image_...` with `IndexError` (both requests were refused, so the log has
+  no `cached=`); the malformed and `defer_loading` tests pass.
 - [ ] 3. S.c: move `am_join` (unchanged) above `content_part_member` and add below it:
 
 ```c
@@ -409,28 +447,120 @@ static void put_omitted(sb *b, const char *type) {
   `[mystery content omitted]`. `test_system_message_inside_the_conversation` must pass unchanged.
 - [ ] 8. All server tests, then commit: `dev88: images and other non-text content become a line of text`.
 
-**Acceptance.** All server tests `OK`, `test_selftest` included.
+Then what a request may weigh and what the log shows.
+
+- [ ] 9. Add the tests.
+
+```python
+    def test_large_bodies(self):
+        srv = self.server()
+        for path, image in ((CHAT, self.IMAGE_URL), (MESSAGES, self.IMAGE)):
+            image = json.loads(json.dumps(image).replace("AA==", "A" * (9 << 20)))   # more than the 8 MiB of before
+            resp, data = self.post(srv, path, [image])
+            self.assertEqual(resp.status, 200, data[:200])
+            self.assertIn(f"Echo: {self.NO_IMAGE}", data.decode())
+            resp, data = srv.request("POST", path, raw=b" " * (33 << 20))
+            self.assertEqual(resp.status, 413)   # readable, not a reset connection
+            self.assertEqual(json.loads(data)["error"]["type"], "request_too_large" if path == MESSAGES else "invalid_request_error")
+
+    def test_nul_in_a_string_becomes_a_replacement_character(self):
+        srv = self.server()
+        turns = [{"role": "user", "content": "a\x00b"}, {"role": "assistant", "content": "ok"}]
+        for path in (CHAT, MESSAGES):
+            self.assertIn("a\ufffdb<|im_end|>", self.prompt_of(srv, path, turns))
+
+    def test_refused_requests_are_in_the_log_without_the_key(self):
+        key = Path(self.tmp.name) / "key"
+        key.write_text("sk-test-key\n")
+        srv = self.server("--api-key-file", str(key))
+        auth = {"x-api-key": "sk-test-key"}
+        for path in (CHAT, MESSAGES):
+            self.post(srv, path, 5, headers=auth)   # content is neither a string nor an array
+        srv.request("GET", "/nowhere?q=private", headers=auth)
+        self.post(srv, CHAT, "hi", headers={"Authorization": "Bearer sk-wrong"})
+        log = self.log(srv)
+        for line in (f"POST {CHAT} 400: ", f"POST {MESSAGES} 400: ", "GET /nowhere 404: unknown endpoint", f"POST {CHAT} 401: invalid API key"):
+            self.assertIn("[redlite-server] refused " + line, log)
+        for word in ("sk-test-key", "sk-wrong", "private"):
+            self.assertNotIn(word, log)
+```
+
+- [ ] 10. Run `-k large -k nul -k refused_requests`. Expected: three failures (the first with 413, or with `BrokenPipeError` or
+  `ConnectionResetError` while it sends).
+- [ ] 11. S.c, `read_request`: `RL_SERVER_MAX_BODY` is `(32u * 1024u * 1024u)`. Move the receive loop of the 401 branch into
+  this helper above the function:
+
+```c
+/* dev88: reads and drops the body of a refused request (have bytes of it came with the headers), so that the client reads the
+ * answer and not a reset. A body of more than twice the limit is not waited for. */
+static void drain_body(int fd, char *buf, size_t have, long long content_length) {
+    if (content_length > 2ll * (long long)RL_SERVER_MAX_BODY) return;
+    size_t left = content_length > (long long)have ? (size_t)content_length - have : 0u;
+    while (left) {
+        const ssize_t r = recv(fd, buf, left < RL_SERVER_MAX_HEADER ? left : RL_SERVER_MAX_HEADER, 0);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        left -= (size_t)r;
+    }
+}
+```
+
+  The 401 branch calls `drain_body(fd, buf, len - header_len, content_length)` when the request is neither `chunked` nor
+  `bad_length`; the `request body too large` line calls it before `free(buf)`. `send_anthropic_error` gives status 413 the
+  type `request_too_large`.
+- [ ] 12. S.c, `jstring`: the `cp == 0` line becomes `if (cp == 0) cp = 0xFFFD;   /* dev88: the prompt is a C string */`. In the
+  self-test delete the `"NUL"` line of the `expect_parse_error` list and check instead that the body
+  `{"messages":[{"role":"user","content":"a\u0000b"}]}` parses with the content `"a\xEF\xBF\xBD" "b"`.
+- [ ] 13. S.c: add this above `handle_connection` and use it there in place of every `send_json_error`, `send_anthropic_error`
+  and `send_api_error` (`anth` as the last argument; 0 where `send_json_error` was called). The errors a worker sends are
+  logged already (`request N failed`) and stay as they are.
+
+```c
+/* dev88: the answer to a request that starts no generation, with one line in the log (the path has no query string) */
+static void refuse(int fd, const http_request *req, int status, const char *message, int anthropic) {
+    sb b = {0};
+    json_escape(&b, req->method, strlen(req->method));
+    sb_puts(&b, " ");
+    json_escape(&b, req->path, strlen(req->path));
+    sb_printf(&b, " %d: ", status);
+    json_escape(&b, message, strlen(message));
+    if (!b.oom) fprintf(stderr, "[redlite-server] refused %s\n", b.data);
+    sb_free(&b);
+    send_api_error(fd, status, message, anthropic);
+}
+```
+
+- [ ] 14. `docs/REDLITE_DEV25_PRODUCT.md` 131: `bodies (8 MiB)` becomes `bodies (8 MiB; 32 MiB since dev88)`.
+- [ ] 15. All server tests, the two build scripts, commit:
+  `dev88: request bodies up to 32 MiB, a NUL is not an error, refused requests are logged`.
+
+**Acceptance.** All server tests `OK`, `test_selftest` included; both builds without a warning.
+`sed -n '/^static void handle_connection/,/^}/p' native/redlite_native_server.c | grep -c 'send_.*error'` prints 0.
 
 **Traps**
 - The mutation test in `test_native_server.py` drops and repeats keys: `"type"` can appear twice in one part (free the
   first value) and `"text"` can come before `"type"`. Decide only after the whole object has been read.
 - Do not put anything that changes between requests (a size, a counter) in a placeholder: the prompt must render to the
   same bytes next turn, or the state is not reused.
+- `FakeServer` gives the server's stderr a pipe that nobody reads before the end. It holds 64 KiB: a test that makes one
+  server refuse many hundreds of requests would block it. The mutation tests stay at 300 requests per server.
 
-**Result page.** Section "A2. Images and documents": the table above and the blocks that are still a 400. CHANGELOG:
-"Images, documents and unknown content blocks no longer fail a request on the native servers: the model reads a line
-saying that they were left out."
+**Result page.** Section "A2. Images, documents and refused requests": the table above, the blocks that are still a 400, the
+body limit, the log line. CHANGELOG: "Images, documents and unknown content blocks no longer fail a request on the native
+servers: the model reads a line saying that they were left out. Bodies may have 32 MiB (8 before), `\u0000` in a string is read
+as U+FFFD, and a refused request leaves a line in the server's log."
 
 ---
 
 ## WP A3: Context overflow wording and code; reasoning effort mapping
 
-**Outcome.** When a conversation is too long, Claude Code recognizes the error and compacts instead of stopping; an
-effort level of another vendor's scale does not fail a request.
+**Outcome.** When a conversation is too long, the error has the wording Claude Code's documentation says it recognizes and
+compacts on (whether it does is observed by the integrator); an effort level of another vendor's scale does not fail a
+request.
 
 **Files**
-- Modify Q4 236 (`does not fit the server context`), Q3 195 (`exceed the server context`), FAKE 83
-  (`exceed the context`) and the top of `fake_generate`.
+- Modify Q4 236 (`does not fit the server context`); Q3 192 to 198 (`exceed the server context`), 299 and 365
+  (`generated >= req->max_tokens`); FAKE 83 (`exceed the context`) and the top of `fake_generate`.
 - Modify S.c: `rl_server_qwen4_effort` (1294), the effort line of `rl_messages_request_parse` (1116, `strcmp(ef, "xhigh")`).
 - Modify S.h: the comment above `rl_server_qwen4_effort` (173).
 - Modify `tests/test_native_server_anthropic.py` (191 and 297, `exceed the context`),
@@ -443,11 +573,15 @@ effort level of another vendor's scale does not fail a request.
   greater than the second. C3 must keep this wording for its own refusals.
 
 **Decisions**
-- Q4 message, maximum = `context - 1` (the code refuses `needed >= context`, so one token of room is needed):
+- One rule on both servers, today's of Q4: a prompt is refused only when `needed >= context` (one token of room is needed), and
+  the answer stops at the context's end with finish reason `length`. Q3 refuses `needed + max_tokens > context` today: agent
+  clients send `max_tokens` 32000, so with a context of 4096 or 32768 every request would fail, and compacting cannot help.
+- Message of both, maximum = `context - 1`:
   `"prompt is too long: %d tokens > %u maximum; start the server with a larger --context"`.
-- Q3 message, maximum = `max_tokens < context ? context - max_tokens : 0` (it refuses `needed + max_tokens > context`):
-  `"prompt is too long: %d tokens > %u maximum; the context of %u holds the prompt and max_tokens (%u): start the server with a larger --context"`.
-- FAKE message, maximum = `prompt_tokens - 1`: `"prompt is too long: %u tokens > %u maximum; start the server with a larger --context"`.
+- FAKE message, maximum = `prompt_tokens - 1`: the same text with `%u` for both numbers.
+- A streaming request that waited in the queue longer than `ping_ms` already has its 200 and its headers: it gets the same
+  error as an `error` event on the open stream (`sse_error`, no change). The prompt is not counted before the request is
+  queued: that would tokenize it twice, the first time on the accepting thread.
 - Effort on the Qwen4 template: `minimal` is `low`, `max` is `xhigh`, `medium` is as if no effort was sent (so `high`,
   or off when `enable_thinking` is false). `none`, `off`, `low`, `high`, `xhigh` as today. Any other value keeps
   today's 400, word for word.
@@ -475,9 +609,27 @@ effort level of another vendor's scale does not fail a request.
             if path == CHAT:
                 self.assertEqual(err["code"], "context_length_exceeded")
 
-    def test_both_servers_use_the_overflow_wording(self):
+    def test_overflow_of_a_queued_stream_is_an_error_event(self):
+        srv = self.server("--prefill-ms", "600", "--ping-ms", "100")
+        for path in (CHAT, MESSAGES):
+            self.open(srv, path, "ahead")
+            resp, data = self.post(srv, path, "__too_long__", stream=True)
+            self.assertEqual(resp.status, 200)
+            last = data.decode().replace(PINGS[path], "").rstrip("\n").split("\n\n")[-1]
+            self.assertEqual(last.startswith("event: error\n"), path == MESSAGES, last)
+            err = json.loads(last.split("data: ", 1)[1])["error"]
+            self.assertEqual(err["type"], "invalid_request_error")
+            self.assertRegex(err["message"], r"^prompt is too long: \d+ tokens > \d+ maximum; ")
+            if path == CHAT:
+                self.assertEqual(err["code"], "context_length_exceeded")
+
+    def test_both_servers_have_the_same_overflow_rule(self):
         for name in ("redlite_native_server_cli.c", "redlite_native_qwen4_server_cli.c"):
-            self.assertIn('"prompt is too long: %d tokens > %u maximum; ', (NATIVE / name).read_text(), name)
+            text = (NATIVE / name).read_text()
+            for line in ("if ((uint32_t)needed >= context) {",
+                         '"prompt is too long: %d tokens > %u maximum; start the server with a larger --context", needed, context - 1u);',
+                         "const uint32_t max_tokens = req->max_tokens < context - (uint32_t)needed ? req->max_tokens : context - (uint32_t)needed;"):
+                self.assertIn(line, text, name)
 
     def test_effort_levels_of_other_scales(self):
         srv = self.server("--tool-format", "qwen4")
@@ -497,8 +649,13 @@ effort level of another vendor's scale does not fail a request.
         self.assertIn("supported levels: low, high, xhigh", json.loads(data)["error"]["message"])
 ```
 
-- [ ] 2. Run `-k overflow -k effort`. Expected: all four fail.
-- [ ] 3. Change the three messages (exact strings above).
+- [ ] 2. Run `-k overflow -k effort`. Expected: all five fail.
+- [ ] 3. The messages of Q4 and FAKE (exact strings above; in Q4 the call ends in `needed, context - 1u);` on the same line).
+  Q3, `engine_generate`: after `result->prompt_tokens = ...` declare `const uint32_t context = c->info->context;`, make the
+  condition and the message those of Q4, and after that block add Q4's line `const uint32_t max_tokens = ...` (240, with the
+  comment above it). Then use `max_tokens` in place of `req->max_tokens` in the two
+  `generated >=` comparisons: `SRV_EMIT` and the plain loop. No other `req->max_tokens` is left in the function
+  (`grep -n 'req->max_tokens' native/redlite_native_server_cli.c` shows the new line only).
 - [ ] 4. S.c, `rl_server_qwen4_effort`, right after the line that declares `e` and before the one that declares `effort`:
   `if (strcmp(e, "minimal") == 0) e = "low"; else if (strcmp(e, "max") == 0) e = "xhigh"; else if (strcmp(e, "medium") == 0) e = "";`
   (`e` is a `const char *`; the request is not modified). Update S.h's comment. In the Anthropic parser add `minimal`
@@ -513,15 +670,18 @@ effort level of another vendor's scale does not fail a request.
 **Acceptance.** All server tests `OK`; both builds without a warning.
 
 **Traps**
-- Claude Code compacts on an error it recognizes, and "Prompt is too long" is the wording it lists
-  (<https://code.claude.com/docs/en/errors>, read 2026-12-24). Nothing may stand before `prompt is too long` in the
-  message.
+- Claude Code's documentation says it compacts on a too-long error it recognizes, and lists "Prompt is too long"
+  (<https://code.claude.com/docs/en/errors>, <https://code.claude.com/docs/en/model-config>, read 2026-12-25). Nothing may
+  stand before `prompt is too long` in the message. That it recognizes this server's message is not known until the
+  integrator's step: do not write that it does.
 - `rl_server_qwen4_effort` is called in three places of S.c (sampling preset, thinking state of the sink, renderer).
   Map inside it, never in a caller, or the prompt and the sink disagree about thinking.
 
-**Result page.** Section "A3. Overflow error and effort levels": the message, the effort table. CHANGELOG: "A prompt
-that does not fit now answers `prompt is too long: N tokens > M maximum`, the wording Claude Code compacts on; the
-Qwen4 server accepts the efforts minimal, medium and max."
+**Result page.** Section "A3. Overflow error and effort levels": the message, the error event of a queued stream, the rule
+for `max_tokens`, the effort table. CHANGELOG: "A prompt that does not fit now answers `prompt is too long: N tokens > M
+maximum`, the wording Claude Code's documentation lists for compaction; `redlite-server` no longer refuses a request whose
+`max_tokens` goes past the context: the answer stops at its end, as on the Qwen4 server; the Qwen4 server accepts the
+efforts minimal, medium and max."
 
 ---
 
@@ -601,7 +761,7 @@ get the usage chunk they asked for.
             self.assertEqual(events[-1]["choices"][0]["finish_reason"], "stop", options)
 ```
 
-- [ ] 2. Run `-k usage -k queued`. Expected: the two usage tests fail. The queued one passes already and must keep
+- [ ] 2. Run `-k usage -k queued_stream_has`. Expected: the two usage tests fail. The queued one passes already and must keep
   passing: with a wrong step 4 it would read a result that is not there yet.
 - [ ] 3. S.h and S.c request side: add the field (comment: `dev88: stream_options.include_usage`). In
   `request_member`, before the final `jskip`: `stream_options` followed by `{` goes to
@@ -641,7 +801,7 @@ whole prompt; `stream_options.include_usage` is honoured."
 **Outcome.** A client can ask the server which model it runs, with what context, and whether it is busy.
 
 **Files**
-- Modify S.h: `rl_server_backend` (110, `int tool_format;`), the "Endpoints" comment (12).
+- Modify S.h: `rl_server_backend` (106, `int tool_format;`), the "Endpoints" comment (12).
 - Modify S.c: `http_request` (1537), the header loop of `read_request` (1614, `"Transfer-Encoding"`),
   `handle_connection` (2401 to 2425).
 - Modify the backend initialisers: Q4 595, Q3 596, FAKE 175 (`rl_server_backend backend = {`), and the "Endpoints" line
@@ -661,9 +821,10 @@ whole prompt; `stream_options.include_usage` is honoured."
 
 **Decisions**
 - One entry of `/v1/models`, and the whole body of `GET /v1/models/{id}`:
-  `{"id":ID,"object":"model","created":0,"owned_by":"redlite","type":"model","display_name":ID,"created_at":"1970-01-01T00:00:00Z","context_length":N,"max_completion_tokens":M}`.
-  M is `rl_server_config.default_max_tokens`: the answer length used when a request names none, not a hard limit
-  (say so in the result page).
+  `{"id":ID,"object":"model","created":0,"owned_by":"redlite","type":"model","display_name":ID,"created_at":"1970-01-01T00:00:00Z","context_length":N,"max_completion_tokens":N,"default_max_tokens":M}`.
+  `max_completion_tokens` is the context length: since A3 the only limit on an answer is the room the prompt leaves, and a
+  client that takes the field as a ceiling must not cut its requests to the default. M is
+  `rl_server_config.default_max_tokens`, the answer length used when a request names none.
 - The list: `{"object":"list","data":[ENTRY],"first_id":ID,"last_id":ID,"has_more":false}`.
 - `GET /v1/models/{id}`: exact comparison with the model id, no URL decoding. Anything else, the empty id included, is a
   404 with the message `model "X" not found`. Other methods are a 405 `use GET`.
@@ -684,7 +845,13 @@ whole prompt; `stream_options.include_usage` is honoured."
 
     MODEL = {"id": "redlite-fake-echo", "object": "model", "created": 0, "owned_by": "redlite", "type": "model",
              "display_name": "redlite-fake-echo", "created_at": "1970-01-01T00:00:00Z", "context_length": 32768,
-             "max_completion_tokens": 256}
+             "max_completion_tokens": 32768, "default_max_tokens": 256}
+
+    def test_both_servers_describe_themselves(self):
+        for name in ("redlite_native_server_cli.c", "redlite_native_qwen4_server_cli.c"):
+            fields = re.search(r"rl_server_backend backend = \{(.*?)\};", (NATIVE / name).read_text(), re.S)[1]
+            for field in (".ctx = ", ".model_id = ", ".generate = ", ".tool_format = ", ".context = ", ".version = REDLITE_VERSION"):
+                self.assertIn(field, fields, name)
 
     def test_models_list_and_one_model(self):
         srv = self.server()
@@ -726,17 +893,23 @@ whole prompt; `stream_options.include_usage` is honoured."
         self.assertEqual((health["queued"], health["running"]), (1, True))
 ```
 
-- [ ] 2. Run `-k model -k health`. Expected: three failures.
-- [ ] 3. S.h: add the two fields. Rewrite the three initialisers with **named** fields, for example in Q4:
-  `rl_server_backend backend = {.ctx = &c, .model_id = "qwen4-35b-a3b", .generate = q4_generate, .tool_format = RL_TOOLS_QWEN4, .context = context, .version = REDLITE_VERSION};`.
-  Q3: `.model_id = "qwen3-next-80b-a3b-redlite"`, `.tool_format = ctx.tool_format`, `.context = ctx.info->context`. FAKE:
-  add `#ifndef REDLITE_VERSION` / `#define REDLITE_VERSION "dev"` / `#endif` after its includes.
+- [ ] 2. Run `-k model -k health -k describe`. Expected: four failures.
+- [ ] 3. S.h: add the two fields. Rewrite the three initialisers with **named** fields:
+
+```c
+rl_server_backend backend = {.ctx = &c, .model_id = "qwen4-35b-a3b", .generate = q4_generate, .tool_format = RL_TOOLS_QWEN4, .context = context, .version = REDLITE_VERSION};   /* Q4 */
+rl_server_backend backend = {.ctx = &ctx, .model_id = "qwen3-next-80b-a3b-redlite", .generate = engine_generate, .tool_format = ctx.tool_format, .context = ctx.info->context, .version = REDLITE_VERSION};   /* Q3 */
+rl_server_backend backend = {.ctx = &ctx, .model_id = "redlite-fake-echo", .generate = fake_generate, .tool_format = ctx.tool_format, .context = 32768u, .version = REDLITE_VERSION};   /* FAKE */
+```
+
+  FAKE also needs `#ifndef REDLITE_VERSION` / `#define REDLITE_VERSION "dev"` / `#endif` after its includes.
 - [ ] 4. S.c `read_request`: a branch after the `Transfer-Encoding` one:
   `else if (name_len == 17 && strncasecmp(h, "anthropic-version", 17) == 0) req->anthropic_version = 1;`.
 - [ ] 5. S.c `handle_connection`: `const int models = strncmp(req.path, "/v1/models", 10) == 0 && (!req.path[10] || req.path[10] == '/');`
   and extend `anth` with `|| (models && req.anthropic_version)`. `anth` still picks the parser further down; that stays
   right because a chat path never sets `models`. Answer the list, the single model and `/health` as decided, with
-  `json_str` for the id and the version. Update the "Endpoints" comment and both `usage()` lines to
+  `json_str` for the id and the version, and every error with `refuse(fd, &req, status, message, anth)`.
+  Update the "Endpoints" comment and both `usage()` lines to
   `Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false), GET /v1/models[/ID], GET /health`.
 - [ ] 6. `tests/test_native_server.py` 127 and 505: compare `json.loads(data)["status"]` with `"ok"` and, at 505, assert
   that `KEY` and `"/"` are not in `data.decode()` (no key and no file path).
@@ -745,15 +918,18 @@ whole prompt; `stream_options.include_usage` is honoured."
 **Acceptance.** All server tests `OK`; both builds without a warning.
 
 **Traps**
-- With positional initialisers a new field gives `missing-field-initializers`, an error under `-Werror`.
+- With positional initialisers a new field gives `missing-field-initializers`, an error under `-Werror`. With named ones a
+  forgotten field compiles silently as 0 or NULL, and `json_str` of a NULL version crashes the server at the first
+  `/health`: only `test_both_servers_describe_themselves` sees that in Q3 and Q4.
 - `Transfer-Encoding` and `anthropic-version` are both 17 characters: compare the name, not only the length.
 - `redlite/worker.py` (`server_ok`) finds a server by looking for `"ok"` in `/health`: keep it a JSON string.
-- `max_completion_tokens` in the tests is 256 because that is the core's default; Q4 sets 4096.
+- `default_max_tokens` in the tests is 256 because that is the core's default; Q3 keeps it, Q4 sets 4096.
 
-**Result page.** Section "A5. Model information and health": the JSON bodies, what `max_completion_tokens` means.
-CHANGELOG: "`/v1/models` reports `context_length`, `GET /v1/models/ID` exists, `/health` reports version, model,
-context, queue length and whether a request runs (still without a key)." CLAUDE.md: `curl -s localhost:8080/health   #
-dev88: status, version, model, context, loaded, queued, running`.
+**Result page.** Section "A5. Model information and health": the JSON bodies, what the two token fields mean, and the known
+limit that a request without `max_tokens` is cut at the default (4096 on Qwen4, the thinking included).
+CHANGELOG: "`/v1/models` reports `context_length`, `max_completion_tokens` (the context) and `default_max_tokens`,
+`GET /v1/models/ID` exists, `/health` reports version, model, context, queue length and whether a request runs (still
+without a key)." CLAUDE.md: `curl -s localhost:8080/health   # dev88: status, version, model, context, loaded, queued, running`.
 
 ---
 
@@ -842,6 +1018,14 @@ dev88: status, version, model, context, loaded, queued, running`.
         resp, data = self.post(srv, self.COUNT, messages=[])
         self.assertEqual((resp.status, json.loads(data)["error"]["type"]), (400, "invalid_request_error"))
 
+    def test_both_servers_count(self):
+        for name, spans in (("redlite_native_server_cli.c", False), ("redlite_native_qwen4_server_cli.c", True)):
+            text = (NATIVE / name).read_text()
+            self.assertIn(".count_tokens = ", text, name)
+            body = re.search(r"\nstatic int \w+_count_tokens\(.*?\n}\n", text, re.S)[0]
+            self.assertEqual("rl_tokenizer_encode_spans(" in body, spans, name)
+            self.assertNotRegex(body, r"c->(m|info)\b")
+
     def test_mutated_anthropic_bodies_get_200_or_400(self):
         import random
         rng = random.Random(88)
@@ -863,14 +1047,16 @@ dev88: status, version, model, context, loaded, queued, running`.
             json.loads(data)
 ```
 
-- [ ] 2. Run `-k test_count -k mutated`. Expected: the four count tests and the mutation test fail with 404.
+- [ ] 2. Run `-k count -k mutated`. Expected: the four `test_count_...` tests and the mutation test fail with 404,
+  `test_both_servers_count` on the missing field.
 - [ ] 3. S.c: rename the body of `rl_messages_request_parse` to
   `static int messages_parse(const char *body, size_t len, rl_chat_request *out, int last_assistant_ok, char *error, size_t cap)`,
   skip the "last message must not be from the assistant" check when the flag is set, and keep the public function as a
   call with 0. Its signature does not change.
 - [ ] 4. S.c `handle_connection`, the count route: `backend->count_tokens` NULL keeps today's 404; then the method, then
   `messages_parse(..., 1, ...)` (400), then the callback with `int st = 500;` and a zeroed `char error[512]` (its error goes
-  out as 400 when it set 400, else 500), then `{"input_tokens":%u}`. Free the request and the body on every path.
+  out as 400 when it set 400, else 500), then `{"input_tokens":%u}`. Errors through `refuse` with `anth`. Free the request and
+  the body on every path.
 - [ ] 5. The callbacks. Q4:
 
 ```c
@@ -900,7 +1086,6 @@ static int q4_count_tokens(void *user, const rl_chat_request *req, uint32_t *tok
 - [ ] 7. All server tests, the two build scripts, commit: `dev88: POST /v1/messages/count_tokens`.
 
 **Acceptance.** All server tests `OK`; both builds without a warning.
-`grep -n 'c->m\b\|c->info' native/redlite_native_qwen4_server_cli.c` shows no line inside `q4_count_tokens`.
 
 **Traps**
 - Count with the same encoder as `generate` (spans on Q4, plain on Q3): the ids of request text that looks like a
@@ -915,17 +1100,22 @@ static int q4_count_tokens(void *user, const rl_chat_request *req, uint32_t *tok
 
 ## WP A7: Send timeout and disconnect detection
 
-**Outcome.** A client that crashed, was closed or stopped reading no longer keeps the only worker busy.
+**Outcome.** A client that crashed, was closed or stopped reading no longer keeps the only worker busy, not even while its
+prompt is read; a client that gave up on a long prompt and sends it again goes on where the server stopped.
 
 **Files**
-- Modify S.h: `rl_server_config` (`int read_timeout_s;`).
-- Modify S.c: `sink_state`, `client_closed` (2342), `sink_emit` (1872), `rl_server_config_default` (2525),
-  `rl_server_run` (2599, `SO_RCVTIMEO`).
+- Modify S.h: `rl_server_config` (126, `int read_timeout_s;`).
+- Modify S.c: `sink_state`, `client_closed` (2342), `sink_emit` (1872), the failure branch of `run_chat` (2262,
+  `sse_error(&s, status, error)`), `rl_server_config_default` (2525), `rl_server_run` (2599, `SO_RCVTIMEO`).
 - Modify FAKE: option `--write-timeout S` (and its help line).
+- Modify Q4: `q4srv`, `prefill` (110), `prefill_stored` (201), `q4_generate` (262 to 303, and `fed` at 374).
+- Modify `scripts/dev/qwen4_server_check.py` (option `--disconnect`), `docs/REDLITE_DEV87_CONTEXT.md` 153 (`does not stop it`).
 
 **Interfaces**
 - Produces: `int write_timeout_s;   /* dev88: per-send timeout, a client that stops reading is dropped (default 30) */`
-  after `read_timeout_s`; `double checked_ms;` in `sink_state`.
+  after `read_timeout_s`; `double checked_ms;` in `sink_state`; `int partial;` in `q4srv`.
+- Produces: Q4's `prefill` and `prefill_stored` return 1 (done), 0 (error, `error` set) or 2 (stopped between two chunks, the
+  state holds every id up to `rl_qwen4_metal_position`). B1 relies on `history_len` being that position after a request.
 
 **Decisions**
 - One rule for every path (text, thinking, tool-call capture, non-streaming, prefill): `sink_emit` asks
@@ -934,8 +1124,15 @@ static int q4_count_tokens(void *user, const rl_chat_request *req, uint32_t *tok
   `EWOULDBLOCK` or `EINTR`.
 - A client that shuts down its sending side and waits for the answer counts as gone. That is already so for every job
   when it leaves the queue; the rule only becomes the same during generation.
-- The prefill of the Qwen4 server still runs to its end when the client leaves (Q4 113 discards the result of the
-  empty emit on purpose: the retry reuses the state). Do not change it.
+- **Prompt reading on Qwen4.** Today Q4 113 ignores the result of the empty emit and reads the prompt to its end "for the
+  retry". But the retry of the same request reuses nothing: `rl_prefix_reuse` and the mark both need a prompt longer than
+  what the state holds. So a client with a timeout keeps the server busy for minutes and then starts from zero again, for
+  ever. From now on the prefill stops at the next chunk boundary (2048 tokens, some 2 s on the M4 Max 48 GiB) when the emit
+  returns 0, and the ids read so far stay as the history: the same request extends them.
+- The resumed prefill cuts its chunks as the cold one would (`partial` sends it through `prefill_stored` again), so its
+  answer is that of a cold run and `--state-dir` still stores its checkpoints.
+- Not covered: a client that leaves during the last chunk (the state then holds the whole prompt and its retry starts over,
+  from a `--state-dir` checkpoint when there is one), and the Qwen3-Next server, which asks nothing while it reads a prompt.
 - No new option on the real servers. The timeout is 30 s, set with `SO_SNDTIMEO` next to `SO_RCVTIMEO`, with the same
   "0 or less means 30".
 
@@ -963,17 +1160,32 @@ static int q4_count_tokens(void *user, const rl_chat_request *req, uint32_t *tok
             self.assert_answers_soon(srv, 4)
         self.assertEqual(self.log(srv).count("client disconnected after"), 3)
 
+    def test_a_client_that_leaves_while_the_prompt_is_read(self):
+        srv = self.server("--prefill-ms", "8000")   # no pings: the backend's empty emits must notice it
+        def running():
+            return json.loads(srv.request("GET", "/health")[1])["running"]
+        for path, extra in ((CHAT, {}), (MESSAGES, {"stream": True})):
+            sock = self.open(srv, path, "hi", **extra)
+            time.sleep(0.4)
+            self.assertTrue(running())
+            sock.close()
+            deadline = time.monotonic() + 3
+            while running() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(running(), path)
+        self.assertEqual(self.log(srv).count("client disconnected after"), 2)
+
     def test_a_client_that_stops_reading_is_dropped(self):
-        srv = self.server("--write-timeout", "1")
+        srv = self.server("--write-timeout", "3")
         self.open(srv, CHAT, "__emit__:" + "x" * 150000, rcvbuf=4096, stream=True)   # about 11 MB of events, never read
-        self.assert_answers_soon(srv, 9)
+        self.assert_answers_soon(srv, 5.5)   # one timeout, not one per write
         self.assertIn("client disconnected after", self.log(srv))
 ```
 
-- [ ] 2. Run `-k client_that`. Expected: the first fails (`TimeoutError`, or more than 4 seconds), the second
-  with `server did not start`, because the option is unknown.
-- [ ] 3. S.h, `rl_server_config_default` (30), `rl_server_run`, FAKE's option (`cfg.write_timeout_s`). Run the second
-  test: it passes.
+- [ ] 2. Run `-k client_that`. Expected: three failures: `TimeoutError` (or more than 4 seconds), `True is not false`, `server
+  did not start` (the option is unknown).
+- [ ] 3. S.h, `rl_server_config_default` (30), `rl_server_run`, FAKE's option (`cfg.write_timeout_s`). Run
+  `-k stops_reading`: it passes.
 - [ ] 4. S.c: move `client_closed` above `sink_emit` and return
   `r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)`. In `sink_emit`, after the
   `stop_matched` line:
@@ -985,21 +1197,126 @@ static int q4_count_tokens(void *user, const rl_chat_request *req, uint32_t *tok
     }
 ```
 
-- [ ] 5. All server tests three times in a row (these two tests depend on time), the two build scripts, commit:
+  In `run_chat`, when `!ok`: `if (s.stream && s.headers_sent) { if (!s.client_gone) sse_error(&s, status, error); }`, the
+  `else if` after it as it is. (A second write to a client that stopped reading would block for another timeout. The fake
+  never fails after its client left, so no test reaches this line.)
+- [ ] 5. All server tests three times in a row (these tests depend on time), then commit:
   `dev88: a client that leaves or stops reading frees the worker`.
+- [ ] 6. Q4, the two prefill functions. First a test on the source, the only one possible without a model; it fails:
 
-**Acceptance.** All server tests `OK` three times.
+```python
+    def test_the_qwen4_prefill_asks_whether_the_client_is_there(self):
+        text = (NATIVE / "redlite_native_qwen4_server_cli.c").read_text()
+        self.assertIn('if (i && !c->emit(c->sink, "", 0)) return 2;', text)
+        self.assertNotIn("(void)c->emit(", text)
+```
+
+  In `prefill` the emit line becomes
+  `if (i && !c->emit(c->sink, "", 0)) return 2;   /* dev88: the client left (or Ctrl-C): the state holds the chunks before this one */`,
+  and the function's comment names the three results. In `prefill_stored` the call in the loop becomes
+  `const int r = prefill(c, ids + at, cps[k] - at, error, cap);` / `if (r != 1) return r;`.
+- [ ] 7. Q4, `q4_generate`. Add `int partial;   /* dev88: the state is a cold prompt read in part (its client left): the retry cuts
+  the same chunks */` to `q4srv`. The line that declares `cold` becomes
+
+```c
+    const int partial = c->partial, stored = c->states.dir && !reused;   /* dev87: the disk store takes over where the in-memory state does not apply */
+    const int cold = !reused || partial;   /* dev88: a prompt read in part goes on as the cold run would */
+    c->partial = 0;
+```
+
+  and from the prefill to `free(ids);` (which stays, as does A4's line before `t_prefill`):
+
+```c
+    const int pre = cold ? prefill_stored(c, ids, (uint32_t)needed, reused, error, cap) : prefill(c, ids + reused, (uint32_t)needed - reused, error, cap);
+    int ok = pre != 0;
+    const uint32_t at = pre == 2 ? rl_qwen4_metal_position(c->m) : (uint32_t)needed;   /* the ids the state holds now */
+    const double prefill_ms = now_ms() - t_prefill;
+    if (ok) {
+        memcpy(c->history, ids, (size_t)at * sizeof(uint32_t));
+        c->history_len = at;
+        c->partial = pre == 2 && cold;
+        if (pre == 1 && c->reuse && rl_qwen4_metal_mark(c->m, error, cap)) {
+            c->mark_len = (uint32_t)needed;
+            if (c->mtp) memcpy(c->mark_h, c->h_prev, c->W * sizeof(float));
+        }
+        error[0] = '\0';
+    }
+```
+
+  Then `int fin = pre == 2;` in place of `int fin = 0;`, `if (ok && !fin) { u = ...` in place of `if (ok) { u = ...` before the
+  loop (there are no logits to sample from), and `const uint32_t fed = at - reused;` in the log line.
+- [ ] 8. `scripts/dev/qwen4_server_check.py`: `import http.client` and `import socket`, the function below after `state_check`, the
+  option `--disconnect` (`action="store_true"`, help `dev88: only the check of a client that leaves while its prompt is read`) and,
+  after the `--state` line of `main`, `if args.disconnect: return 0 if disconnect_check(args) else 1`. Add two lines to the
+  module's docstring. `python3 scripts/dev/qwen4_server_check.py --help` must show the option; running it is the integrator's.
+
+```python
+def disconnect_check(args) -> bool:
+    """dev88: a client leaves while its prompt (about 14,000 tokens, seven chunks) is read. The server stops within a chunk, and
+    the same request again reuses what was read and answers as a server that starts cold."""
+    para = (ROOT / "tests" / "fixtures" / "long_context_prompt.txt").read_text()
+    body = {"temperature": 0, "max_tokens": args.max_tokens, "reasoning_effort": "off",
+            "messages": [{"role": "user", "content": para * 11 + "\nSummarize the text above in two sentences."}]}
+    data = json.dumps(body).encode()
+
+    def running(port):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        conn.request("GET", "/health")
+        out = json.loads(conn.getresponse().read())
+        conn.close()
+        return out["running"]
+
+    srv, port = start(args.model, args, "--context", "16384")
+    try:
+        with socket.create_connection(("127.0.0.1", port)) as sock:
+            sock.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s" % (len(data), data))
+            time.sleep(4)   # one to three chunks of 2048 tokens at the 650 to 950 tok/s this Mac reads
+        t0 = time.monotonic()
+        while running(port) and time.monotonic() - t0 < 60:
+            time.sleep(0.05)
+        freed = time.monotonic() - t0
+        again, usage, _ = stream_chat(port, body)
+    finally:
+        rc, err = stop(srv)
+    cold_srv, cold_port = start(args.model, args, "--context", "16384")
+    try:
+        cold, _, _ = stream_chat(cold_port, body)
+    finally:
+        cold_rc, _ = stop(cold_srv)
+    cached, total = usage["prompt_tokens_details"]["cached_tokens"], usage["prompt_tokens"]
+    print(f"left after 4 s: worker free {freed:.1f} s later; again: cached {cached}/{total}, {'identical' if again == cold else 'DIFFERENT'}: {again!r}")
+    ok = "client disconnected after 0 tokens" in err and freed < 6 and 0 < cached < total and cached % 2048 == 0 \
+        and again == cold and bool(cold) and rc == 0 and cold_rc == 0
+    print(f"QWEN4 DISCONNECT CHECK: {'YES' if ok else 'NO'}{mtp_tag(args)}")
+    return ok
+```
+
+- [ ] 9. `docs/REDLITE_DEV87_CONTEXT.md` 153: the sentence "A client that disconnects during the prefill does not stop it: its
+  retry finds the state." becomes "A client that disconnected during the prefill did not stop it, and an identical retry
+  started over; since dev88 the prefill stops at the next chunk and the retry goes on from there
+  (REDLITE_DEV88_CLIENTS.md)." Write the page name in that sentence as a Markdown link, `[REDLITE_DEV88_CLIENTS.md](REDLITE_DEV88_CLIENTS.md)`.
+- [ ] 10. All server tests, the two build scripts, `PYTHONPATH=. python3 -m unittest tests.test_site`, commit:
+  `dev88: the Qwen4 server stops reading a prompt nobody waits for, and the retry goes on from there`.
+
+**Acceptance.** All server tests `OK` three times; both builds without a warning. The Q4 half is **implemented**, not tested,
+until the integrator's `QWEN4 DISCONNECT CHECK: YES`.
 
 **Traps**
 - Do not use a non-blocking socket for the worker's writes: `ping_queued` switches the flag on and off around its own
   write, and a full buffer would drop a client that is only slow.
 - `client_gone` must be set before the generation is stopped: `run_chat` uses it to skip the answer.
+- `pre == 2` is not a failure: with `ok = 0` the end of `q4_generate` would throw the state away. And no mark there: a mark in
+  the middle of a prompt would later be taken for the end of one.
+- `history_len` must equal `rl_qwen4_metal_position` after a stop, or the next request finds no state (that is the first
+  condition of the reuse). Copy `at` ids, not `needed`.
 - A client that sent bytes after its body and then left is not noticed this way (the peek returns those bytes). It is
   noticed at the next write.
 
-**Result page.** Section "A7. Clients that leave": the rule, the two times (250 ms, 30 s), the prefill exception.
-CHANGELOG: "A client that disconnects is noticed within 250 ms of generation on every path, and one that stops reading
-is dropped after 30 s."
+**Result page.** Section "A7. Clients that leave": the rule, the two times (250 ms, 30 s), what the Qwen4 server keeps of a
+prompt it stopped reading, the two cases not covered. CHANGELOG: "A client that disconnects is noticed within 250 ms of
+generation on every path, and one that stops reading is dropped after 30 s. The Qwen4 server stops reading a prompt when its
+client leaves, and the same request again goes on from there." CLAUDE.md: `python3 scripts/dev/qwen4_server_check.py MODEL
+--ple TABLE --disconnect [--mtp]   # dev88: a client leaves while its prompt is read, the retry reuses it`.
 
 ---
 
@@ -1021,7 +1338,7 @@ how to start Claude Code so that it knows the real context window.
   a requirement; without them the suite is skipped (so `make test`, `make sanitize` and hosted CI skip it).
 - Every client is made with `max_retries=0`, so a failure is not hidden by a retry, and the environment variables that
   redirect an SDK (`OPENAI_*`, `ANTHROPIC_*`, proxies) are removed for the run.
-- The recipe's variables, each checked on 2026-12-24 in the official documentation:
+- The recipe's variables, each checked on 2026-12-24 in the official documentation (`export NAME=value` in the document):
 
 | Variable | Value | Why | Source |
 | --- | --- | --- | --- |
@@ -1267,20 +1584,29 @@ if __name__ == "__main__":
   `test_native_server_clients.py` first. Never loosen an assertion on an answer to get past it.
 - [ ] 5. Run all server tests with the system `python3`. Expected: `OK (skipped=N)`, the SDK tests among the skips
   (unless that Python has the SDKs).
-- [ ] 6. Edit `docs/REDLITE_DEV87_SERVER.md`. At the top add: `Changed in dev88:
-  [REDLITE_DEV88_CLIENTS.md](REDLITE_DEV88_CLIENTS.md).` Then:
-  - section 3: the message is now `prompt is too long: N tokens > M maximum`;
+- [ ] 6. Edit `docs/REDLITE_DEV87_SERVER.md`. At the top add: "Changed in dev88:
+  REDLITE_DEV88_CLIENTS.md." (the page name as a Markdown link, `[REDLITE_DEV88_CLIENTS.md](REDLITE_DEV88_CLIENTS.md)`). Then:
+  - section 3 (43 to 46): after "on both native servers." add "Since dev88 the message starts with `prompt is too long: N
+    tokens > M maximum`, and `max_tokens` no longer counts: the answer stops at the context's end.";
+  - section 4, the parenthesis at the end of its first paragraph becomes "(the context overflow is a 400
+    `invalid_request_error` whose message starts with `prompt is too long: N tokens > M maximum`; a body over 32 MiB is a 413
+    `request_too_large`)";
   - section 4, "Mapped": images, documents and unknown blocks become a line of text; `minimal` and `max` efforts; `usage`
     has the four fields; `message_start` carries the prompt's count when it is known; `GET /v1/models` in Anthropic form;
   - "Not mapped": remove images, documents and `count_tokens`;
-  - the Claude Code recipe: keep the paragraph and add the new variables of the table above as a shell block (`export NAME=value`),
-    one line of reason each, and "checked against Claude Code's documentation on 2026-12-24" with the links;
-  - "Scope boundary": replace "No images, no `count_tokens`" with "Images are not read".
+  - the Claude Code recipe: keep the paragraph and add the new variables of the table above as a shell block, one per line with
+    its reason, the first being `export CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072   # the server's context_length`, and "checked
+    against Claude Code's documentation on 2026-12-24" with the links;
+  - "Scope boundary", the last bullet (116 and 117, "The Anthropic endpoint is in the native servers only ... sub-agents
+    queue.") becomes: "The Anthropic endpoint described here is the native servers' own. The pinned llama-server behind
+    `redlite serve --qwen4` registers `/v1/messages` and `/v1/messages/count_tokens` too; this project has not tested them.
+    Images are not read; one connection is served at a time, so Claude Code's parallel sub-agents queue."
   The paragraph "Tried once, on the Apple M4 Max" is a dated observation: leave it.
 - [ ] 7. `PYTHONPATH=. python3 -m unittest tests.test_site` (links between documents resolve), then commit:
   `dev88: official SDKs against the native server core, the Claude Code recipe tells the context window`.
 - [ ] 8. The checks before handing the branch over: `ruff check redlite tests --select E9,F63,F7,F82`, `make test`, and
-  `$GPU scripts/dev/local_ci.sh` (command above). Expected: `All checks passed!`, `OK`, `LOCAL CI: PASS`.
+  `scripts/dev/local_ci.sh` through the lock (the last command of "Commands of this track", the whole line).
+  Expected: `All checks passed!`, `OK`, `LOCAL CI: PASS`.
 
 **Acceptance**
 - `PYTHONPATH=. .deps/venv-sdk/bin/python -m unittest discover -s tests -p 'test_native_server_sdk.py' -v 2>&1 | tail -3`
@@ -1294,52 +1620,97 @@ if __name__ == "__main__":
 
 **Result page.** Section "A8. SDK suite and Claude Code": the versions `sdk_venv.sh` printed, the date, the number of
 tests, the cases left out. "Scope boundary": implemented and tested without a model on both servers' shared core; the
-real servers' own lines (messages, count callbacks, backend fields) compile and are checked on the model only by the
-integrator's step below; the Qwen3-Next server says nothing while it reads a prompt; images are not read; Claude Code's
-limit of about 600 s remains; nothing measured on 24 GiB. CLAUDE.md entry: the two commands of the test file's
-docstring. `docs/README.md` entry: one row for `REDLITE_DEV88_CLIENTS.md`. CHANGELOG: "`tests/test_native_server_sdk.py`
+real servers' own lines (messages, the `max_tokens` rule, count callbacks, backend fields, the interrupted prefill) compile
+and are checked on the model only by the integrator's steps below; the Qwen3-Next server says nothing while it reads a
+prompt and does not notice there that its client left; images are not read; Claude Code's limit of about 600 s remains;
+whether Claude Code compacts on the overflow message is open until the integrator's run; nothing measured on 24 GiB.
+CLAUDE.md entry: the two commands of the test file's docstring. `docs/README.md` entry: one row for `REDLITE_DEV88_CLIENTS.md`. CHANGELOG: "`tests/test_native_server_sdk.py`
 runs the official OpenAI and Anthropic SDKs against the server core."
 
 ---
 
-## Integrator: two real tasks (outcome O1)
+## Integrator: the real model (outcome O1)
 
-Not a step for the implementer. After the branch passed review, on the machine of section 4 of the master page.
+Not a step for the implementer. After the branch passed review, on the machine of section 4 of the master page, with its
+variables set in the same shell, from the worktree (`scripts/build_server.sh` and `scripts/build_qwen4_server.sh` first).
 
-- [ ] 1. `$GPU python3 scripts/dev/qwen4_server_check.py "$MODEL" --ple "$PLE" --mtp`. Expected last line:
-  `QWEN4 SERVER CHECK: YES` (a suffix names MTP).
-- [ ] 2. Save this as `$DEV88_OUT/A8/real.sh` and run it from the worktree with `$GPU bash "$DEV88_OUT/A8/real.sh"`, in the
-  background. It stops only the server it started.
+- [ ] 1. The Qwen4 server. Expected last lines `QWEN4 SERVER CHECK: YES`, `QWEN4 DISCONNECT CHECK: YES` twice (a suffix names
+  MTP) and `QWEN4 STATE CHECK: YES` (the interrupted prefill shares its code with the checkpoints).
+
+```bash
+$GPU python3 scripts/dev/qwen4_server_check.py "$MODEL" --ple "$PLE" --mtp
+$GPU python3 scripts/dev/qwen4_server_check.py "$MODEL" --ple "$PLE" --disconnect
+$GPU python3 scripts/dev/qwen4_server_check.py "$MODEL" --ple "$PLE" --disconnect --mtp --mtp-depth 2
+$GPU python3 scripts/dev/qwen4_server_check.py "$MODEL" --ple "$PLE" --state --mtp
+```
+
+- [ ] 2. The Qwen3-Next server, `QWEN3` being the reference GGUF of `CLAUDE.md` (`models/` of the main checkout; skip and say so
+  if it is not on disk): `$GPU python3 scripts/dev/server_check.py "$QWEN3"` ends with `SERVER CHECK: YES`. Then a server with
+  `--context 4096 --cache-mib 4096` answers a short chat with `"max_tokens": 32000` with a 200, not a 400.
+- [ ] 3. Two real tasks and a conversation that outgrows its context. Save this as `$DEV88_OUT/A8/real.sh` and run it from the
+  worktree with `$GPU bash "$DEV88_OUT/A8/real.sh"`, in the background. It stops only the servers it started.
 
 ```bash
 #!/usr/bin/env bash
 set -uo pipefail
-OUT="$DEV88_OUT/A8"; PORT=8091; URL="http://127.0.0.1:$PORT"
-.deps/redmetal/redlite-qwen4-server "$MODEL" --ple "$PLE" --port $PORT --context 131072 --cache-mib 18432 \
-  --mtp --mtp-depth 2 --mtp-pmin1 0.7 > "$OUT/server.log" 2>&1 &
-SRV=$!
-trap 'kill -INT $SRV; wait $SRV' EXIT
-until curl -sf "$URL/health"; do kill -0 $SRV || exit 1; sleep 2; done
+OUT="$DEV88_OUT/A8"; PORT=8091; URL="http://127.0.0.1:$PORT"; SRV=
+WORK="$(mktemp -d)"   # outside every checkout: both agents read the CLAUDE.md or AGENTS.md of the folders above their own
+stop() { if [ -n "$SRV" ]; then kill -INT "$SRV"; wait "$SRV"; SRV=; fi; }
+trap stop EXIT
+serve() {   # serve CONTEXT LOG
+  .deps/redmetal/redlite-qwen4-server "$MODEL" --ple "$PLE" --port $PORT --context "$1" --cache-mib 18432 \
+    --mtp --mtp-depth 2 --mtp-pmin1 0.7 > "$OUT/$2" 2>&1 &
+  SRV=$!
+  until curl -sf "$URL/health"; do kill -0 "$SRV" || exit 1; sleep 2; done
+}
+claude_task() {   # claude_task DIR CONTEXT TOOLS TASK [NAME=VALUE...]
+  local dir="$1" context="$2" tools="$3" task="$4"; shift 4
+  ( cd "$dir" && env -u ANTHROPIC_API_KEY CLAUDE_CONFIG_DIR="$(mktemp -d)" ANTHROPIC_BASE_URL="$URL" ANTHROPIC_AUTH_TOKEN=none \
+    ANTHROPIC_DEFAULT_OPUS_MODEL=qwen4-35b-a3b ANTHROPIC_DEFAULT_SONNET_MODEL=qwen4-35b-a3b \
+    ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen4-35b-a3b ANTHROPIC_MODEL=qwen4-35b-a3b CLAUDE_CODE_SUBAGENT_MODEL=qwen4-35b-a3b \
+    CLAUDE_CODE_MAX_CONTEXT_TOKENS="$context" CLAUDE_CODE_MAX_OUTPUT_TOKENS=16000 ENABLE_TOOL_SEARCH=false \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 \
+    CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_ENABLE_AWAY_SUMMARY=0 "$@" \
+    claude -p "$task" --allowedTools "$tools" < /dev/null )
+}
+refusals() { grep -E 'refused|failed:' "$OUT/$1" | grep -v 'refused HEAD /api/hello 404'; }   # Claude Code's start-up probe
+
+# 1. a small fix, by both agents
+serve 131072 server.log
 curl -s "$URL/v1/models"
 TASK="test_calc.py fails. Fix calc.py so that every test passes, then run: python3 -m unittest"
 for who in pi claude; do
-  D="$OUT/$who"; rm -rf "$D"; mkdir -p "$D"
-  printf 'def mean(xs):\n    return sum(xs) / (len(xs) + 1)\n' > "$D/calc.py"
-  printf 'import unittest\nfrom calc import mean\n\nclass T(unittest.TestCase):\n    def test_mean(self):\n        self.assertEqual(mean([1, 2, 3]), 2)\n' > "$D/test_calc.py"
+  mkdir -p "$WORK/$who"
+  printf 'def mean(xs):\n    return sum(xs) / (len(xs) + 1)\n' > "$WORK/$who/calc.py"
+  printf 'import unittest\nfrom calc import mean\n\nclass T(unittest.TestCase):\n    def test_mean(self):\n        self.assertEqual(mean([1, 2, 3]), 2)\n' > "$WORK/$who/test_calc.py"
 done
-./bin/redlite delegate --no-start --port $PORT --context 131072 --cwd "$OUT/pi" "$TASK" > "$OUT/pi.log" 2>&1
-( cd "$OUT/claude" && env -u ANTHROPIC_API_KEY CLAUDE_CONFIG_DIR="$(mktemp -d)" ANTHROPIC_BASE_URL="$URL" ANTHROPIC_AUTH_TOKEN=none \
-  ANTHROPIC_DEFAULT_OPUS_MODEL=qwen4-35b-a3b ANTHROPIC_DEFAULT_SONNET_MODEL=qwen4-35b-a3b \
-  ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen4-35b-a3b ANTHROPIC_MODEL=qwen4-35b-a3b CLAUDE_CODE_SUBAGENT_MODEL=qwen4-35b-a3b \
-  CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072 CLAUDE_CODE_MAX_OUTPUT_TOKENS=16000 ENABLE_TOOL_SEARCH=false \
-  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 \
-  CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_ENABLE_AWAY_SUMMARY=0 \
-  claude -p "$TASK" --allowedTools "Read,Edit,Glob,Grep,Bash(python3 -m unittest)" < /dev/null ) > "$OUT/claude.log" 2>&1
-for who in pi claude; do echo "== $who"; ( cd "$OUT/$who" && python3 -m unittest 2>&1 | tail -1 ); done
-echo "failed requests: $(grep -c "failed:" "$OUT/server.log")"
+./bin/redlite delegate --no-start --port $PORT --context 131072 --cwd "$WORK/pi" "$TASK" > "$OUT/pi.log" 2>&1
+claude_task "$WORK/claude" 131072 "Read,Edit,Glob,Grep,Bash(python3 -m unittest)" "$TASK" > "$OUT/claude.log" 2>&1
+for who in pi claude; do echo "== $who"; ( cd "$WORK/$who" && python3 -m unittest 2>&1 | tail -1 ); done
+echo "== refused or failed requests"; refusals server.log
+stop
+
+# 2. more text than the context holds; Claude Code told to compact only when the server says so
+serve 32768 compact_server.log
+mkdir -p "$WORK/notes"
+for n in 1 2 3 4 5; do
+  { for i in $(seq 1 400); do echo "Line $i of note $n: the quick brown fox jumps over the lazy dog."; done; echo "The word of note $n is w$((n * 7))."; } > "$WORK/notes/note$n.txt"
+done
+claude_task "$WORK/notes" 32768 "Read" "Read note1.txt, note2.txt, note3.txt, note4.txt and note5.txt, one at a time, each whole. Then list the word given on the last line of each." \
+  CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1 CLAUDE_CODE_MAX_OUTPUT_TOKENS=4000 > "$OUT/compact.log" 2>&1
+echo "== compaction"; refusals compact_server.log; tail -5 "$OUT/compact.log"
+cp -R "$WORK" "$OUT/work"
 ```
 
-  Expected: `/health` with `"context":131072`, `== pi` / `OK`, `== claude` / `OK`, and `failed requests: 0`. The `prompt=`
-  and `cached=` values in `server.log` must show later turns of each client reusing most of the prompt.
-- [ ] 3. Add the outcome to the result page as one field observation per client: machine, date, model file, Claude Code and
-  pi versions, turns, seconds. One task each proves that the route works, nothing about quality or speed.
+  Expected of part 1: `/health` with `"context":131072`, `== pi` / `OK`, `== claude` / `OK`, and nothing under "refused or failed
+  requests": each line there is something a client sends that this track missed; read it before going on. The `prompt=` and
+  `cached=` values in `server.log` must show later turns of each client reusing most of the prompt.
+
+  Expected of part 2: at least one `failed: prompt is too long: N tokens > 32767 maximum` with N above 32767, after it a
+  `request` line with a much smaller `prompt=`, and an answer in `compact.log`. The variable is documented to make Claude Code
+  compact only after a too-long error it recognizes (model-config, read 2026-12-25), so this is what tells whether it
+  recognizes ours. If it stops with the error instead, A3's outcome is not reached: correct the CHANGELOG sentence, record it in
+  `docs/WHAT_DID_NOT_WORK.md` and tell the owner. If the task never overflows, add notes and run part 2 again.
+- [ ] 4. Add the outcome to the result page: which of the checks above passed, and one field observation per client: machine,
+  date, model file, Claude Code and pi versions, turns, seconds. One task each proves that the route works, nothing about
+  quality or speed.

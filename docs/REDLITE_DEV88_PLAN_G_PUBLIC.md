@@ -60,7 +60,8 @@ Without `markdown-it-py`, `tests/test_site.py` is silently skipped: in the `-v` 
 
 1. An old sentence survives in a second copy (a `<meta>` tag, a JSON-LD block, a script string, a wrapped line). Pinned by `test_stale_claims_are_gone` and `test_structured_data_parses` (G1).
 2. A documented command block downloads one file and then uses another, or no longer parses. Pinned by `test_launcher_quick_start_uses_the_file_it_downloads` and `test_every_documented_redlite_command_parses` (G1).
-3. A 24 GiB speed reads as current. Pinned by `test_24gib_speeds_are_dated` (G2).
+3. A 24 GiB speed reads as current, also where the unit is in a table header or the machine is named in the paragraph
+   before. Pinned by `test_24gib_speeds_are_dated` (G2).
 4. A moved or renamed heading breaks an anchor without any error. Pinned by `test_readme_keeps_the_nav_anchors` and the fragment check in `tests/test_site.py` (G1).
 5. The Qwen4 quick start works only on a Mac that already has the default build: `serve --qwen4` without a build name looks for UD-Q4_K_XL, which the quick start does not download. Pinned by `test_the_two_quick_starts_are_marked_and_complete` (G4) and the clean-shell run.
 
@@ -92,14 +93,16 @@ Each is: where (line at `ee851cb`), **now**, **source** that settles it, **new**
    - site:44 "Red Lite applies its idea to Qwen3-Next and Qwen4 and to smaller Macs: a few Qwen models, hardware-specific code, ..." (rest unchanged)
    - site:344-345 "DwarfStar Red Lite is a narrow C, Objective-C and Metal engine for a few Qwen models: Qwen3-Next-80B-A3B, Qwen3-Coder-Next and, from release 0.10.0, Qwen4-35B-A3B."
    - site:402 "Narrow on purpose: a few Qwen models, checked end to end."
+   - site:641-642 (the visible copy of the site:44 answer) "Red Lite applies its idea to Qwen3-Next and Qwen4 and to
+     smaller Macs."
 3. README:45, README:387-388, site:656. **Now** "checked against llama.cpp on every change". **Source** `.github/workflows/ci.yml` runs without a model; `CLAUDE.md`, "Working conventions". **New** "... before a native change is merged, on a Mac that has the model". The same in `docs/FINDINGS.md:249`: "Each change is checked" becomes "Each native change is checked".
 4. README:109. **Now** "**Faster answers with MTP (48 GiB Macs).**" **Source** README:118-125 and `docs/FINDINGS.md:88-90` (24 GiB with a raised GPU limit uses MTP). **New** "**Faster answers with MTP (every expert resident).**"
 5. README:176. **Now** "is a stronger coding agent than Qwen3-Coder-Next." **Source** `docs/REDLITE_DEV86_QWEN4_PLAN.md:43-44`: both passed 12 of 12; no record shows more. **New** "passed the same 12 of 12 tasks of the hard agent suite as Red Lite CG2 in less than half the time (286 and 291 s a run on llama.cpp against 710 and 984 s, M4 Max, December 2026); no measurement shows it stronger on harder work."
 6. README:365 and README:368. **Now** "the only one measured here" and "**Ollama, LM Studio and MLX** were not measured." **Source** `benchmarks/m4-dev76-mlx-sameday.json`, `docs/REDLITE_DEV76_MLX_SAMEDAY.md`. **New**:
    - "- **llama.cpp,** at pinned commits, on the same files:"
-   - "- **MLX** was measured once, the same day on the same Mac (M4 Max 48 GiB, 8 October 2026): Qwen3-Coder-Next CF2 decoded 99.3 tok/s and mlx-lm 0.32.0 with its 3-bit file 87–90, while MLX read the prompt faster (about 1,435 against 1,070 tok/s) and used about twice the memory."
+   - "- **MLX** was measured on Qwen3-Coder-Next. The latest run (M4 Max 48 GiB, 8 October 2026): CF2 decoded 99.3 tok/s against 87–90 for mlx-lm 0.32.0 with its 3-bit file, while MLX read the prompt faster (about 1,435 against 1,070 tok/s) and used about twice the memory."
    - "- **Ollama and LM Studio** were not measured."
-7. site:46 and site:645-646. **Now** "Ollama, LM Studio and MLX were not measured." **Source** as item 6. **New** "MLX was measured once (M4 Max 48 GiB, 8 October 2026): Red Lite CF2 decoded 99.3 tok/s and mlx-lm 0.32.0 with its 3-bit file 87 to 90, while MLX read the prompt faster. Ollama and LM Studio were not measured."
+7. site:46 and site:645-646. **Now** "Ollama, LM Studio and MLX were not measured." **Source** as item 6. **New** "MLX was measured on Qwen3-Coder-Next; in the latest run (M4 Max 48 GiB, 8 October 2026) Red Lite CF2 decoded 99.3 tok/s and mlx-lm 0.32.0 with its 3-bit file 87 to 90, while MLX read the prompt faster. Ollama and LM Studio were not measured."
 8. README:370. **Now** "all for this one model." **New** "all written for the Qwen models it runs."
 9. README:375. **Now** "- **Never tried:** 16 GiB." **Source** README:558-560 (a user measured on 16 GB). **New** `- **Not measured by the project:** 16 GiB (one user report is under [Limits](#limits)).`
 10. README:515. **Now** "Nothing has been measured on a 16 GiB Mac." **New** `The project has measured nothing on a 16 GiB Mac (one user report is under [Limits](#limits)).`
@@ -126,8 +129,12 @@ Each is: where (line at `ee851cb`), **now**, **source** that settles it, **new**
 21. site:652. **Now** "30 GB of memory". **Source** `docs/REDLITE_DEV65_LONG_CONTEXT_AGENTS.md:64` (30.0 GiB). **New** "30 GiB of memory".
 22. `docs/MEMORY.md:40-41`. **Now** "Red Lite now starts at 2048 context." **Source** `redlite/planner.py:47-57` (`_default_context`). **New** "For a resident model of 17 GiB or more on a 24 GiB Mac, the launcher starts at 4096 context on the field-validated M4 Pro profile and at 2048 on any other. Use a longer context only after running `redlite sweep` and inspecting swap and Memory Pressure."
 23. `docs/MEMORY.md:55-57`. **Now** "... until native Metal expert streaming is implemented and validated." **Source** README:541-545 (native streaming exists; Q4_K experts are not among its types). **New** "The Q4_K_M path is the launcher's: bounded SSD-backed expert residency on CPU/Accelerate. The native Metal runtime streams experts from the SSD only for the expert types listed under Limits in the README, which do not include that file's."
-24. `docs/FINDINGS.md:179-180`. **Now** "the 24 GiB numbers rose to 46–53 tok/s decode and about 360 tok/s ingestion." **Source** `benchmarks/m4pro-dev77-093.json`. **New** "the 24 GiB numbers rose to 53–59 tok/s decode and up to 447 tok/s ingestion with every expert resident (release 0.9.3, M4 Pro, 8 October 2026)."
+24. `docs/FINDINGS.md:179-180`. **Now** "the 24 GiB numbers rose to 46–53 tok/s decode and about 360 tok/s ingestion." **Source** `benchmarks/m4pro-dev77-093.json`. **New** "the 24 GiB numbers rose to 53.3 tok/s decode on the same IQ2_XXS file (59.1 with Qwen3-Coder-Next CF2, which read a 1,405-token prompt at 447 tok/s), every expert resident (release 0.9.3, M4 Pro, 8 October 2026)."
 25. `docs/FINDINGS.md:260`. **Now** "llama.cpp itself runs out of GPU memory there with the whole model resident." **Source** `docs/WHAT_DID_NOT_WORK.md:274` (that was the oracle tool; the launcher runs llama.cpp on 24 GiB). **New** "The llama.cpp oracle (`redlite-ref-llama`) runs out of GPU memory there with the whole model resident."
+26. README:392 and README:414 (search `- **Model:** Qwen3-Next` and `implementation of the Qwen3-Next graph`). **Now**
+    the list of what runs and the runtime table name Qwen3 only. **Source** README:175-275. **New**
+    `- **Model:** Qwen3-Next-80B-A3B-Instruct (Qwen4-35B-A3B has its own paragraph under [Install](#install)).` and
+    "implementation of the Qwen3-Next graph and, from 0.10.0, of the Qwen4 graph".
 
 **Needs the owner or a measurement** (copy this list into the result page; change nothing):
 - README:809, "a separately validated 48.41 GB Qwen3-Next run on a 16 GB M1": the repository does not say whose run it was.
@@ -136,10 +143,17 @@ Each is: where (line at `ee851cb`), **now**, **source** that settles it, **new**
 - `NOTICE.md` lists the Qwen3 pins only; whether the Qwen4 llama.cpp, pi and the model licences belong there.
 - The GitHub repository description (outside the repository).
 - README:825, what hosted CI runs: track F owns the CI text.
+- site:592-595, `delegate`'s loop guard, tool-call timeout and retries: true, but tested with a fake pi only
+  (`docs/REDLITE_DEV86_SUBAGENT.md`, its last section). Whether the site says so.
+- site, search `matches its CPU reference`: the strict expert-set check failed on a second long text until its
+  tolerance was raised to 2e-04 (`CHANGELOG.md:57-65`). Whether the site gives the lengths checked, as README:247-248 does.
 
 ### Steps
 
-- [ ] Create the worktree on `dev88/public-text`, install the virtual environment above, run the three test modules once: `test_internal_links_resolve ... ok`.
+- [ ] Create the worktree on `dev88/public-text`, install the virtual environment above, run `tests.test_site` and
+  `tests.test_charts` once: `test_internal_links_resolve ... ok`. If it fails only on links inside
+  `docs/REDLITE_DEV88_PLAN_*.html`, those are the plan's own pages, which you may not edit: list them under "Open" and
+  read "OK" for this test, here and in every later step of this track, as "no other broken link".
 - [ ] In `tests/test_site.py`, make links with a path also check their fragment. Before the loop over pages add
 
   ```python
@@ -169,7 +183,8 @@ Each is: where (line at `ee851cb`), **now**, **source** that settles it, **new**
             "docs/USAGE.md", "docs/CODING_AGENTS.md", "docs/QWEN4.md", "docs/PERFORMANCE_RECORDS.md",
             "docs/CORRECTNESS.md", "docs/LAUNCHER.md", "docs/DEVELOPMENT.md", "docs/DS4_ADAPTATION.md")
   STALE = (
-      "this one model", "one model family", "on every change", "MTP (48 GiB Macs)", "is a stronger coding agent",
+      "this one model", "one model family", "another model, Qwen3-Next", "on every change", "MTP (48 GiB Macs)",
+      "is a stronger coding agent",
       "LM Studio and MLX", "only one measured here", "The `24gb` alias selects the IQ2_XXS build",
       "download [24gb|balanced|quality]", "Never tried:** 16 GiB", "nobody has tried it",
       "Nothing has been measured on a 16 GiB Mac", "49 checks", "**Two files.**",
@@ -196,7 +211,11 @@ Each is: where (line at `ee851cb`), **now**, **source** that settles it, **new**
 
   def documented_commands():
       for page in public_pages():
-          for block in re.findall(r"^```(?:bash|sh)?\n(.*?)^```", read(page), re.M | re.S):
+          # pair every fence, then pick the language: a regex for shell openers only takes the closing fence of a
+          # ```text block for an opener and skips the block after it
+          for lang, block in re.findall(r"^```(\w*)[^\n]*\n(.*?)^```", read(page), re.M | re.S):
+              if lang not in ("", "bash", "sh"):
+                  continue
               for line in block.replace("\\\n", " ").split("\n"):
                   for part in re.split(r"&&|;|\|", line.split(" #")[0]):
                       m = re.match(r"^(?:[A-Z_]+=\S+ +)*(?:sudo +)?(?:\./bin/)?redlite +(.*)$", part.strip())
@@ -222,7 +241,7 @@ Each is: where (line at `ee851cb`), **now**, **source** that settles it, **new**
 
       def test_every_documented_redlite_command_parses(self):
           commands = list(documented_commands())
-          self.assertGreater(len(commands), 20)
+          self.assertGreater(len(commands), 30)   # 32 on the three Markdown pages at ee851cb
           for page, args in commands:
               with self.subTest(page=page, args=args), contextlib.redirect_stderr(io.StringIO()):
                   ns = build_parser().parse_args(shlex.split(args, comments=True))
@@ -241,7 +260,7 @@ Each is: where (line at `ee851cb`), **now**, **source** that settles it, **new**
       unittest.main()
   ```
 - [ ] Run it: `test_stale_claims_are_gone` FAILS and lists the old phrases, `test_launcher_quick_start_uses_the_file_it_downloads` FAILS (`RedLite-F2` against `IQ2_XXS`), the other three pass.
-- [ ] Apply items 1 to 25. Run again: all five pass, and `tests.test_site` and `tests.test_charts` pass.
+- [ ] Apply items 1 to 26. Run again: all five pass, and `tests.test_site` and `tests.test_charts` pass.
 - [ ] Write the G1 section of `docs/REDLITE_DEV88_PUBLIC.md` (see Result page).
 - [ ] Commit: `dev88: correct false and stale statements in the public pages`.
 
@@ -254,7 +273,7 @@ Each is: where (line at `ee851cb`), **now**, **source** that settles it, **new**
 - `tests/fixtures/perplexity_corpus.txt` contains README sentences. It is frozen: do not "fix" it.
 - Old release tables that say what a past release passed (59 checks, `docs/FINDINGS.md:227`) are history, not stale.
 
-**Result page.** `docs/REDLITE_DEV88_PUBLIC.md`, title "Red Lite dev88: the public text", a section "G1" with the 25
+**Result page.** `docs/REDLITE_DEV88_PUBLIC.md`, title "Red Lite dev88: the public text", a section "G1" with the 26
 items (where, source), the "needs the owner or a measurement" list, and a "Scope boundary": text only, checked against
 repository records, nothing measured. "Entries for shared files": CHANGELOG, under Unreleased, "Docs: README and site
 corrected (see `docs/REDLITE_DEV88_PUBLIC.md`)".
@@ -267,10 +286,10 @@ corrected (see `docs/REDLITE_DEV88_PUBLIC.md`)".
 against which llama.cpp commit, and whether it needs `sudo`.
 
 **Files**
-- Modify: `README.md` (41-44, 54-55, 244, 347-352, 364-367, 428-439), `site/index.html` (42, 46, 54, 543-553, 590-591, 638, 645-646, 906-907), `docs/FINDINGS.md` (8-10), `docs/MEMORY.md` (heading "24 GiB default"), `tests/test_public_text.py`.
+- Modify: `README.md` (41-44, 54-55, 244, 347-352, 364-367, 428-439, 631, 807), `site/index.html` (42, 46, 54, 543-553, 590-591, 638, 645-646, 658-660, 906-907), `docs/FINDINGS.md` (8-10), `docs/MEMORY.md` (heading "24 GiB default"), `tests/test_public_text.py`.
 
 **Interfaces**
-- Produces: in the test module `NOTE`, `HEADLINES`, `blocks(name)`; G3 edits one `HEADLINES` entry.
+- Produces: in the test module `NOTE`, `HEADLINES`, `DATED_PLACES`, `blocks(name)`; G3 edits one `HEADLINES` entry.
 
 **Decisions**
 - The note, exact, once in every public page that uses the mark: `† Measured on an M4 Pro 24 GiB before 2026-12-20. That machine is no longer available, so these are dated observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.`
@@ -315,7 +334,11 @@ Other places:
 | site:46 (JSON-LD answer) | "On Bartowski's IQ2_XXS, Red Lite 0.5.0 decoded 86.2 tokens per second on an M4 Max 48 GiB against 72.5 for llama.cpp at commit 7798007a2 (3 October and 30 September 2026). On an M4 Pro 24 GiB, a Mac no longer available, it gave 46.0 with every expert resident and 32.5 at the default GPU limit, against 36 to 38 for the same llama.cpp. llama.cpp's own expert cache, added since, is not used in these numbers." followed by the MLX sentences of G1 item 7 |
 | site:645-646 | "Against llama.cpp 7798007a2 (pinned, 2 September 2026) on Bartowski's IQ2_XXS: 86.2 vs 72.5 tok/s on an M4 Max 48 GiB (release 0.5.0, 3 October 2026), and 46.0 (every expert resident) or 32.5 (default limit) vs 36–38 on an M4 Pro 24 GiB.† llama.cpp's own expert cache, added since, is not used in these numbers." then the MLX sentences |
 | site:42 (JSON-LD) | "... 34 tokens per second on an M4 Pro 24 GiB with nothing to configure (file F2, 4 October 2026; that Mac is no longer available). With a GPU limit raised with sudo every expert stays on the GPU: ..." (rest unchanged) |
-| site:54 (JSON-LD), site:590-591 | after "about 105 tok/s on code" / "about 105 tokens per second on code": name "llama.cpp 3a4d304, December 2026" |
+| site:54 (JSON-LD) | "(about 105 tokens per second on code ..." becomes "(llama.cpp 3a4d304, December 2026: about 105 tokens per second on code on an M4 Max 48 GB, with its default file, Unsloth's UD-Q4_K_XL)" |
+| site:590-591 | "... thinking on, the MTP draft, a 262K context; llama.cpp 3a4d304, December 2026: about 105 tok/s on code on an M4 Max 48 GB with its default file, Unsloth's UD-Q4_K_XL." |
+| site:658-660 (the visible FAQ "Does it run Qwen4?") | "(llama.cpp 3a4d304, December 2026: about 105 tok/s on code on an M4 Max 48 GB, with its default file, Unsloth's UD-Q4_K_XL)" |
+| README:631 (search `controlled sweep completed all three`) | "... with zero observed swap growth†:" |
+| README:807 (search `Interactive Metal inference succeeded`) | "†" after "**30.7–40.7 tok/s**" |
 | site:638 | add "†" after "M4 Pro 24 GiB" |
 | site:543-547 | "M4 Pro, 24 GB†" in the three M4 Pro rows; MODE cells end "· 4 Oct 2026" (rows 1 to 3) and "· 0.5.0" (the two M4 Max rows); row 2 prefill "not recorded" |
 | site:551-553 | "Prefill at 1,100 · 8,192 tokens where two numbers are given, else at 8,192. Against llama.cpp 7798007a2 (pinned, 2 September 2026) on Bartowski's IQ2_XXS, generation on the M4 Max was 19% faster (86.2 in release 0.5.0, 3 October 2026, against 72.5 on 30 September)." then `<br>` and `NOTE`, then the existing link |
@@ -324,7 +347,7 @@ Other places:
 
 ### Steps
 
-- [ ] Add to `tests/test_public_text.py`: the four phrases below at the end of `STALE`, and
+- [ ] Add to `tests/test_public_text.py`: the five phrases below at the end of `STALE`, and
 
   ```python
   # in STALE: "reaches 36–38 on the same Mac", "45 to 46 against", "45–46 vs", "45–46 tok/s", "~360<"
@@ -334,7 +357,10 @@ Other places:
   DATED = re.compile(r"†|no longer available")
   HEADLINES = (("README.md", "An 80B model on a 24 GiB MacBook Pro"), ("README.md", "llama.cpp,** at pinned"),
                ("README.md", "48 GiB, every expert resident"), ("site/index.html", "Red Lite 0.5.0 decoded"),
-               ("site/index.html", "Against llama.cpp 7798007a2"), ("site/index.html", "Prefill at 1,100"))
+               ("site/index.html", "Against llama.cpp 7798007a2"), ("site/index.html", "Prefill at 1,100"),
+               ("site/index.html", "about 105 tok"))
+  # 24 GiB speeds whose block does not name the machine: found by these words, in whichever public page holds them
+  DATED_PLACES = ("controlled sweep completed all three depths", "Interactive Metal inference succeeded")
 
 
   def blocks(name):
@@ -349,7 +375,8 @@ Other places:
   ```python
       def test_24gib_speeds_are_dated(self):
           for page in public_pages():
-              hits = [b for b in blocks(page) if MEM24.search(b) and SPEED.search(b)]
+              # the site's benchmark table has its unit in the header only: a row with numbers counts too
+              hits = [b for b in blocks(page) if MEM24.search(b) and (SPEED.search(b) or 'class="num"' in b)]
               if not hits:
                   continue
               if page in ("README.md", "site/index.html"):
@@ -358,6 +385,12 @@ Other places:
               else:
                   self.assertIn(NOTE, read(page), page)
                   self.assertLess(read(page).index(NOTE), read(page).index(hits[0]) + len(hits[0]), page)
+          for marker in DATED_PLACES:
+              found = [(page, b) for page in public_pages() for b in blocks(page) if marker in b]
+              self.assertTrue(found, marker)
+              for page, block in found:
+                  self.assertIn("†", block, marker)
+                  self.assertIn(NOTE, flat(page), marker)
 
       def test_llama_cpp_headlines_name_the_commit_and_date(self):
           for page, marker in HEADLINES:
@@ -409,7 +442,8 @@ worker on a 48 GB Mac as equals, with a table that says which Mac runs what.
   Native Metal runtimes written for these models.<br>
 ```
 
-**README, replacing lines 33-55** (the intro, the bullets and G2's `NOTE` paragraph; the G1 and G2 sentences about the 80B case move into the first bullet):
+**README, replacing lines 33-55** (the intro, the bullets and G2's `NOTE` paragraph). The block below is the whole new
+text: G2's llama.cpp comparison of the 80B case is not repeated here, it stays in the FAQ.
 
 ```
 Red Lite runs large Qwen mixture-of-experts models locally on Apple Silicon Macs: a native engine in C, Objective-C
@@ -432,9 +466,9 @@ observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.
 | --- | --- | --- | --- |
 | 16 GiB | runs from the SSD, not validated | not tried | one user report (release 0.9.4) |
 | 24 GiB | yes | not measured | M4 Pro 24 GiB, until 2026-12-20 |
-| 32–36 GiB | should work, not measured | should work, not measured | none |
+| 32–36 GiB | should work, not measured | not measured | none |
 | 48 GiB | yes, every expert resident | yes | M4 Max 48 GiB |
-| 64 GiB or more | should work, not measured | should work, not measured | none |
+| 64 GiB or more | should work, not measured | not measured | none |
 
 The project has only tested M4 chips. M1, M2 and M3 have never run it.
 
@@ -479,9 +513,9 @@ Append to each fit entry's `d`:
 | --- | --- |
 | `"16"` | ` Qwen4 has not been tried on 16 GB.` |
 | `"24"` | ` Qwen4 has not been measured on 24 GB.` |
-| `"32"` | ` Qwen4 would start with a 4 GiB expert cache and a 65,536-token context (not measured).` |
+| `"32"` | ` With --native, Qwen4 would start with a 4 GiB expert cache and a 65,536-token context (not measured).` |
 | `"48"` | ` For Qwen4 as a coding worker: redlite download qwen4-ista-iq3s, redlite download qwen4-table, then redlite delegate --native --build ista-iq3s.` |
-| `"64"` | ` Qwen4 should run as on 48 GB (not measured).` |
+| `"64"` | ` Qwen4 has not been measured on 64 GB.` |
 
 **Social card.** `docs/img/social-preview.svg`, `viewBox="0 0 1280 640"`, `width="1280" height="640"`: background
 `#0A0D18`; `<image href="logo.svg" x="80" y="170" width="300" height="300"/>`; text from x=440, font
@@ -499,7 +533,7 @@ written for these models." (y=460, 30px, `#9AA1B9`); "github.com/alfofire2/dwarf
 ### Steps
 
 - [ ] Create `dev88/first-screen` from `main` with G1 and G2 in it.
-- [ ] Add to `tests/test_public_text.py`, and replace the first `HEADLINES` entry with `("README.md", "A local coding worker on a 48 GiB Mac")`:
+- [ ] Add to `tests/test_public_text.py` (with `import hashlib` among the imports), and replace the first `HEADLINES` entry with `("README.md", "A local coding worker on a 48 GiB Mac")`:
 
   ```python
   class FirstScreenTests(unittest.TestCase):
@@ -523,14 +557,30 @@ written for these models." (y=460, 30px, `#9AA1B9`); "github.com/alfofire2/dwarf
           self.assertIn("on 48 GB", read("docs/img/social-preview.svg"))
           png = (ROOT / "docs/img/social-preview.png").read_bytes()
           self.assertEqual((int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")), (1280, 640))
+          # the card of release 0.11.0 has the same size: a card that was not rendered again must not pass
+          self.assertNotEqual(hashlib.sha256(png).hexdigest(),
+                              "c36c40370470d8d880ada53bea6de3b5492867386445d256a77b1bd2cdf0ba44")
   ```
 - [ ] Run: the three tests FAIL.
 - [ ] Make the README changes, then the site changes, then the card. Run: `OK`.
-- [ ] Open the PNG and look: no clipped or overlapping text. Build the site, then screenshot `$DEV88_OUT/G/_site/index.html` with the command above at `--window-size=1280,900` and `500,900` into `$DEV88_OUT/G3/`: the headline and the table must not overflow sideways. If headless Chrome is not available, say so in the report and leave the PNG as it is (the third test then stays failing and the package is `partial`).
+- [ ] Open the PNG and look: no clipped or overlapping text. If headless Chrome is not available, leave the PNG as it
+  is and report `partial` (the third test then fails, as it must).
+- [ ] Build the site and take two tall screenshots of the whole page (the hardware table is far below the first screen):
+
+  ```bash
+  mkdir -p "$DEV88_OUT/G3" && cp docs/img/social-preview.png "$DEV88_OUT/G3/"
+  "$PY" scripts/dev/build_site.py "$DEV88_OUT/G/_site"
+  for size in 1280,9000 500,12000; do
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --disable-gpu --hide-scrollbars \
+      --force-device-scale-factor=1 --window-size=$size \
+      --screenshot="$DEV88_OUT/G3/site-${size%,*}.png" "file://$DEV88_OUT/G/_site/index.html"
+  done
+  ```
+  Neither the headline nor the hardware table may be cut off or widen the page.
 - [ ] Add the G3 section to the result page; commit: `dev88: first screen shows the 24 GiB model and the 48 GiB coding worker`.
 
-**Acceptance:** loop command `OK`; `test_readme_keeps_the_nav_anchors` `ok`; the three screenshots and the PNG in
-`$DEV88_OUT/G3/` (copy the PNG there).
+**Acceptance:** loop command `OK`; `test_readme_keeps_the_nav_anchors` `ok`; `site-1280.png`, `site-500.png` and
+`social-preview.png` in `$DEV88_OUT/G3/`.
 
 **Traps**
 - `--force-device-scale-factor=1` matters: without it a Retina Mac writes 2560x1280.
@@ -545,14 +595,17 @@ nothing measured; the owner decides the merge.
 
 ## G4. Tested shortest quick starts
 
-**Outcome:** the two command blocks at the top of "Install" have each been run once from a clean shell, and the output
-is kept.
+**Outcome:** the two command blocks at the top of "Install" have each been run once from a clean shell, the output is
+kept, and the site's quick commands say the same about MTP.
 
 **Files**
-- Modify: `README.md` (the Homebrew block at 63-71 and its following paragraph; the tarball block at 84-91), `tests/test_public_text.py`.
+- Modify: `README.md` (the Homebrew block at 63-71 and its following paragraph; the tarball block at 84-91), `site/index.html` (495, search `redlite download mtp`; the fit entry `"24"`, 906), `tests/test_public_text.py`.
 - Create (outside git): `$DEV88_OUT/G4/quickstart-a.sh`, `quickstart-b.sh` and their logs.
 
 **Decisions**
+- Order under `## Install`: the sentence "Both quick starts use Homebrew (from release 0.5.5; no compiler, no source
+  checkout)." (it replaces the old lead "**With Homebrew** ..."), lead A, block A, the MTP and doctor sentences, lead B,
+  block B, the line about stopping the server, the Command Line Tools paragraph (unchanged), the tarball, the source.
 - Block A, preceded by the line `<!-- quickstart:a -->` directly above its fence, under a bold lead "**Qwen3-Next 80B, one chat** (24 GiB or more):"
 
   ```bash
@@ -573,7 +626,9 @@ is kept.
   redlite download qwen4-table              # 11.5 GB, the n-gram table that build does not carry
   redlite delegate --native --build ista-iq3s --cwd PATH/TO/PROJECT "the task, and how to verify it"
   ```
-- The MTP download that was in the old block stays, as one sentence after block A: "`redlite download mtp` adds speculative decoding (see *Faster answers with MTP*)." `redlite doctor` moves into the sentence "If something fails, `redlite doctor` says what is missing."
+- The MTP download leaves the block and becomes one sentence after block A: "`redlite download mtp` adds speculative decoding when every expert is resident (on 24 GiB, after raising the GPU limit; see *Faster answers with MTP*)." (README:110-111.) `redlite doctor` moves into the sentence "If something fails, `redlite doctor` says what is missing."
+- The line under block B, exact: "The server `delegate` starts stays loaded (26.2 GiB at the 131,072-token context, M4 Max) until you stop it: `kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)`." (`docs/REDLITE_DEV87_CONTEXT.md`; the native server has no idle unload in 0.11.0.)
+- Site, same rule for MTP: in step 2 the comment of `redlite download mtp` becomes `# 2.4 GB, used only with every expert resident`; in the fit entry `"24"` the command `c` becomes `redlite download 24gb && redlite chat`, and in its `d` "with MTP." becomes "with MTP (redlite download mtp).".
 - The tarball block gains, before `redlite doctor`, the Hugging Face CLI that `redlite download` needs and that Homebrew would have installed:
 
   ```bash
@@ -584,8 +639,20 @@ is kept.
 - The only downloads are `redlite-0.11.0-macos-arm64.tar.gz` and its `.sha256` from the v0.11.0 release of this repository, into `$DEV88_OUT/G4/`, and the `huggingface_hub` package into a temporary venv. No model is downloaded and nothing is installed globally (`npm install -g` is not run: record `pi --version`).
 - Files: `$MODEL` and `$PLE` are on disk. The F2 file of block A is **not** on disk (19.3 GB). Do not download it unless the owner says so; run block A's chat on `$REDLITE_MAIN/models/Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2_XXS.gguf` instead and record "chat on F2: not run".
 
-**Proving the download commands without downloading** (keep this output): for each of `24gb`, `qwen4-ista-iq3s`,
-`qwen4-table`, `redlite download NAME --dry-run` must print
+**Proving the download commands without downloading** (keep this output): run them with the release tarball's launcher
+and an empty models folder (the `note` of `qwen4-ista-iq3s` appears only when no n-gram table is present; in the two
+script logs, where the table is linked, there is none):
+
+```bash
+cd "$DEV88_OUT/G4" && tar -xzf redlite-0.11.0-macos-arm64.tar.gz
+python3 -m venv venv-hf && venv-hf/bin/pip install -U huggingface_hub
+for n in 24gb qwen4-ista-iq3s qwen4-table; do
+  env REDLITE_MODELS="$(mktemp -d)" PATH="$PWD/venv-hf/bin:$PATH" \
+      PYTHONPATH="$PWD/redlite-0.11.0-macos-arm64/python" python3 -m redlite.cli download $n --dry-run
+done > downloads.log 2>&1
+```
+
+Each of the three must print
 
 | NAME | `variant :` starts | `command :` contains |
 | --- | --- | --- |
@@ -611,8 +678,12 @@ and the file exists where the command says:
               self.assertIsNotNone(block, mark)
               for line in lines:
                   self.assertIn(line, block.group(1))
+          after_b = read("README.md").split("<!-- quickstart:b -->")[1].split("```", 2)[2][:600]
+          self.assertIn("kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)", after_b)
+          entry = re.search(r'^\s+"24": \{.*$', read("site/index.html"), re.M).group(0)
+          self.assertNotIn("download mtp &&", entry)
   ```
-- [ ] Run: FAILS on mark `a`. Edit the README. Run: `OK`.
+- [ ] Run: FAILS on mark `a`. Edit the README and the two places of the site. Run: `OK`.
 - [ ] Download the two release files; `shasum -a 256 -c` prints `OK`.
 - [ ] Before any server: `curl -s 127.0.0.1:8080/health` prints nothing. If something answers, stop and report: it is not yours to stop, and `delegate` would use it.
 - [ ] Write the two scripts. Each makes a temporary `HOME`, links the model files into it, and runs the tarball lines of the README followed by the quick-start lines after `brew install`, with `--dry-run` added to the `download` lines. Script B, in full (A is the same with its own links, `printf 'Explain in one sentence why the sky is blue.\n/quit\n' | redlite chat`, and no server to stop):
@@ -646,8 +717,9 @@ and the file exists where the command says:
   pid=$(lsof -ti tcp:8080 -sTCP:LISTEN); [ -n "$pid" ] && kill $pid     # the server this script started
   ```
 - [ ] Run both through `$GPU` in the background, output into `$DEV88_OUT/G4/quickstart-a.log` and `-b.log`.
-- [ ] Run the three dry-run and `curl` checks, keep the output in `$DEV88_OUT/G4/downloads.log`.
-- [ ] If a line fails as written, fix the README line (not the script), and run that script again. A failure that needs a code change: stop and report.
+- [ ] Run the download checks above, then the `curl` check of each file, appending to `$DEV88_OUT/G4/downloads.log`.
+- [ ] If a line fails as written, fix the README line, copy the fixed line into the script, and run that script again.
+  The script never differs from the README in any other way. A failure that needs a code change: stop and report.
 - [ ] Add the G4 section to the result page; commit: `dev88: two quick starts, each run once from a clean shell`.
 
 **Acceptance:** A's log shows `[redlite] model ...IQ2_XXS.gguf` (or F2 if the owner allowed the download), one
@@ -658,7 +730,7 @@ the three variants and a `200` or `302` per file; `curl -s 127.0.0.1:8080/health
 - A clean `PATH` finds `/usr/bin/python3`, which is 3.9 with Apple's Command Line Tools; the launcher needs 3.10 (`pyproject.toml`). Put a 3.10+ `python3` first and keep the README's "Python 3.10 or later".
 - `redlite download --dry-run` still needs `hf` on `PATH` and creates the target folder.
 - On a 48 GiB Mac `redlite chat` picks the best file present, not necessarily the one just downloaded: the temporary `HOME` holds only the file under test.
-- Homebrew refuses to build when the Command Line Tools are older than macOS (README, "If `brew` says the Command Line Tools are too old"); fixing that needs `sudo`: stop, do not try.
+- Homebrew refuses to build when the Command Line Tools are older than macOS (README, the paragraph that starts "The formula installs prebuilt binaries"); fixing that needs `sudo`: stop, do not try.
 - `delegate` leaves its server running; kill only the PID listening on the port your script opened.
 - A shell alias works in a `zsh -f` script; in `bash` it would need `shopt -s expand_aliases`.
 
@@ -670,7 +742,7 @@ no speed is quoted from them.
 
 ## G5. README split
 
-**Outcome:** the README is about 240 lines and everything it held is one link away, word for word.
+**Outcome:** the README is about 260 lines and everything it held is one link away, word for word.
 
 **Files**
 - Create: the eight pages of the table below. Modify: `README.md`, `docs/DS4_ADAPTATION.md`, `docs/README.md`, `tests/test_public_text.py`.
@@ -679,21 +751,26 @@ no speed is quoted from them.
 
 | From the README | To |
 | --- | --- |
-| "**Without Homebrew: the release tarball**", "**From source:**" | `docs/INSTALL.md` |
+| "The formula installs prebuilt binaries" (the Command Line Tools paragraph), "**Without Homebrew: the release tarball**", "**From source:**" | `docs/INSTALL.md` |
 | "**Faster answers with MTP", "**24 GiB Macs: raise the GPU limit", "**Long contexts in less memory" | `docs/USAGE.md` |
 | "**Coding agents" up to "**Qwen4-35B-A3B, a local coding sub-agent" | `docs/CODING_AGENTS.md` |
 | "**Qwen4-35B-A3B, a local coding sub-agent" up to the steering paragraph | `docs/QWEN4.md` |
 | steering, F2, state directory, G2, chat defaults, sampler and server paragraphs; "## What runs", "### Two runtimes" | `docs/USAGE.md` |
-| "## Measured performance": everything after the summary bullets | `docs/PERFORMANCE_RECORDS.md` |
+| "## Measured performance": the `<p>` with the two M4 Max charts, the summary bullet "**Qwen4-35B-A3B as a sub-agent**", and everything after the summary bullets | `docs/PERFORMANCE_RECORDS.md` |
 | "## Correctness" | `docs/CORRECTNESS.md` |
 | "## Tools", "# Launcher (0.2)", "## Launcher (0.2): requirements and quick start", "## CLI", "## What is and is not validated" | `docs/LAUNCHER.md` |
 | "## The name, and DwarfStar" | the end of `docs/DS4_ADAPTATION.md` |
 | "## Development" | `docs/DEVELOPMENT.md` |
 
-The README keeps, in this order: header, first screen, `## Install` (the two quick starts, one paragraph each on the
-tarball and the source build linking `docs/INSTALL.md`, a line linking `USAGE.md`, `CODING_AGENTS.md`, `QWEN4.md`),
-`## Measured performance` (the summary bullets and the two M4 Max charts' links), `## FAQ` (whole, it holds the
+The README keeps, in this order: header, first screen, `## Install` (the two quick starts with their sentences, the
+line "If `brew install` says the Command Line Tools are too old, see" linking `docs/INSTALL.md`, one paragraph each on
+the tarball and the source build linking the same page, a line linking `USAGE.md`, `CODING_AGENTS.md`, `QWEN4.md`),
+`## Measured performance` (the remaining summary bullets and the line
+`Charts: [decode](docs/img/decode_m4max.svg), [ingestion](docs/img/prefill_m4max.svg).`), `## FAQ` (whole, it holds the
 comparisons), `## Limits` (whole), `## Problems?`, `## More` (one table: page, what it holds), `## License`.
+
+With FAQ and Limits whole this comes to about 260 lines (an estimate from the section sizes at `ee851cb`). If it ends
+above 270, report the count and what is left; do not cut or reword to fit.
 
 - Each new page starts with `# ` and a title ("Installing Red Lite", "Using the native runtime", "Coding agents", "Qwen4-35B-A3B", "Performance records", "Correctness", "The launcher and the CLI", "Development") and one sentence saying it was part of the README. A page that carries `†` has the `NOTE` paragraph right after that sentence (`test_24gib_speeds_are_dated` wants it before the first such number).
 - Moved text is not reworded. Only links change: `docs/img/x.svg` becomes `img/x.svg`, `docs/X.md` becomes `X.md`, `LICENSE` and other root files become `../LICENSE`, an in-page `#install` becomes `../README.md#install`. A "see above" that now points to another page gets a link.
@@ -708,7 +785,7 @@ comparisons), `## Limits` (whole), `## Problems?`, `## More` (one table: page, w
   class SplitReadmeTests(unittest.TestCase):
       def test_readme_is_short_and_links_every_moved_page(self):
           text = read("README.md")
-          self.assertLessEqual(len(text.splitlines()), 260)
+          self.assertLessEqual(len(text.splitlines()), 270)
           for name in ("INSTALL", "USAGE", "CODING_AGENTS", "QWEN4", "PERFORMANCE_RECORDS", "CORRECTNESS",
                        "LAUNCHER", "DEVELOPMENT"):
               self.assertIn(f"docs/{name}.md", text)
@@ -732,11 +809,11 @@ comparisons), `## Limits` (whole), `## Problems?`, `## More` (one table: page, w
   Every line it prints is one you changed on purpose (a link, a "see above"): copy them with their replacements into the result page. Any other line: put it back.
 - [ ] Add the G5 section to the result page with the map above; commit: `dev88: README split into guides under docs/`.
 
-**Acceptance:** `wc -l README.md` between 180 and 260; the loop command `OK`; the lines printed by the check are all in
+**Acceptance:** `wc -l README.md` between 180 and 270; the loop command `OK`; the lines printed by the check are all in
 the result page.
 
 **Traps**
-- `test_every_documented_redlite_command_parses` asserts more than 20 commands across the public pages: a page missing from `PUBLIC` drops them silently below that.
+- `test_every_documented_redlite_command_parses` asserts more than 30 commands across the public pages: it fails if a page holding commands is missing from `PUBLIC`.
 - Links from outside the repository (model cards, posts) to README anchors that move will land at the top of the page. List the moved anchors in the pull request text.
 - A new page must not reuse `docs/ARCHITECTURE.md` or `docs/BENCHMARK.md`: they exist and say something else.
 
@@ -775,8 +852,8 @@ supported.
   HTTP: do not expose them to a network you do not trust.
 - `--api-key-file FILE` makes every request but `GET /health` need the key. Without it, anyone who reaches the port
   can use the model. Only `redlite serve --qwen4 --native` refuses to listen beyond loopback without a key.
-- `redlite delegate` lets the local model edit files and run commands through pi, with your user's rights. Use it only
-  in a folder, and for a task, where you would let it do that.
+- `redlite delegate` lets the local model edit files and run commands through pi, with your user's rights. `--cwd`
+  is where it starts, not a sandbox: its commands can read and change anything your user can.
 - The model weights, llama.cpp and pi are third-party software: report their problems to their projects.
 ```
 
@@ -870,7 +947,7 @@ body:
               self.assertIn("required: true", fields[name], name)
 
       def test_contributing_states_the_build_and_the_honesty_rule(self):
-          text = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
+          text = re.sub(r"\s+", " ", (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8"))   # lines wrap
           for part in ("make test", "scripts/dev/local_ci.sh", "tested without a model", "hardware-report.yml"):
               self.assertIn(part, text)
   ```
@@ -883,8 +960,9 @@ body:
 **Traps**
 - The security link answers only after the owner enables private vulnerability reporting (Settings, Code security). Say so under "Open" in the report and in the pull request text.
 - The issue form appears on GitHub only once it is on the default branch; it cannot be tried from the branch.
-- This branch does not create `docs/REDLITE_DEV88_PUBLIC.md` (G1 does, on another branch): put the G6 paragraph under "Entries for shared files".
+- This branch does not create `docs/REDLITE_DEV88_PUBLIC.md` (G1 does, on another branch): write the G6 paragraph in the report.
 
-**Result page.** Entries for shared files: a "G6" paragraph for the result page (the three files; nothing measured;
-reporting must be enabled by the owner); for README "Problems?": link the hardware report form; CHANGELOG, under
-Unreleased: "Community files: SECURITY.md, CONTRIBUTING.md, a hardware report form."
+**Result page.** None on this branch. In `$DEV88_OUT/G6/report.md`, field "Shared files": a "G6" paragraph for the
+result page (the three files; nothing measured; reporting must be enabled by the owner); for README "Problems?": link
+the hardware report form; CHANGELOG, under Unreleased: "Community files: SECURITY.md, CONTRIBUTING.md, a hardware
+report form."
