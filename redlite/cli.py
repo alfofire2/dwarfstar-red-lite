@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
 from . import __version__
 from .hardware import GIB, _sysctl, detect, gpu_wired_limit_mib
@@ -237,6 +238,16 @@ def cmd_setup_pi(args) -> int:
     qwen4 = getattr(args, "qwen4", False)
     name = "redlite-qwen4" if qwen4 else "redlite"
     context = args.context or (262144 if qwen4 else 65536)
+    base = None
+    if args.base_url is not None:   # never completed: a wrong guess would show only as a 404 inside pi
+        base = args.base_url.rstrip("/")
+        try:
+            host = urlsplit(base).hostname
+        except ValueError:   # an unclosed [ of an IPv6 address
+            host = None
+        if not (base.startswith(("http://", "https://")) and host and base.endswith("/v1")):
+            _die("--base-url must be the server's http(s) address ending in /v1, for example "
+                 "https://MACHINE.TAILNET.ts.net/v1")
     agent_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent").expanduser()
     path = agent_dir / "models.json"
     config = {}
@@ -246,6 +257,8 @@ def cmd_setup_pi(args) -> int:
         except json.JSONDecodeError as e:
             _die(f"{path} is not valid JSON ({e}); fix or move it, then run redlite setup-pi again")
     entry = (pi_provider_qwen4 if qwen4 else pi_provider)(args.port, context, args.host)
+    if base:
+        entry["baseUrl"] = base
     key_note = ""
     if args.api_key_file:   # pi runs the command at request time and trims its output: the key never enters models.json
         key = Path(args.api_key_file).expanduser().resolve()
@@ -264,14 +277,16 @@ def cmd_setup_pi(args) -> int:
         f.write(json.dumps(config, indent=2) + "\n")
     os.chmod(tmp, mode)   # the umask may have narrowed it
     tmp.replace(path)
-    where = f"server http://{args.host}:{args.port}, context {context}{', API key from ' + args.api_key_file if key_note else ''}"
+    where = f"server {base or f'http://{args.host}:{args.port}'}, context {context}{', API key from ' + args.api_key_file if key_note else ''}"
     if qwen4:
         print(f"pi provider \"{name}\" written to {path} ({where}, thinking on)")
-        print(f"start the server:  redlite serve --qwen4 --context {context} --port {args.port}{key_note}")
+        if not base:   # the line would describe this machine, not the server's
+            print(f"start the server:  redlite serve --qwen4 --context {context} --port {args.port}{key_note}")
         print(f"then:              pi --provider {name} --model {QWEN4_MODEL_ID}")
         return 0
     print(f"pi provider \"redlite\" written to {path} ({where}, temperature {AGENT_TEMPERATURE})")
-    print(f"start the server:  redlite serve --native --coder --context {context} --port {args.port}{key_note}")
+    if not base:
+        print(f"start the server:  redlite serve --native --coder --context {context} --port {args.port}{key_note}")
     print(f"then:              pi --provider redlite --model {SERVER_MODEL_ID}")
     return 0
 
@@ -988,6 +1003,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--port", type=int, default=8080, help="the server's port (default 8080)")
     s.add_argument("--host", default="127.0.0.1", help="the server's address (default 127.0.0.1; another Mac's name or "
                                                        "address when pi runs elsewhere)")
+    s.add_argument("--base-url", default=None, metavar="URL",
+                   help="the server's whole http(s) address ending in /v1, for one behind an HTTPS address; wins over "
+                        "--host and --port")
     s.add_argument("--api-key-file", default=None, metavar="FILE",
                    help="the server's key file (redlite serve --api-key-file): pi reads its first line at request time "
                         "(\"apiKey\": \"!head -n 1 FILE\"), the key itself is not written to models.json")
