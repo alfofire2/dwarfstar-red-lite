@@ -1,8 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 — 2026-12-24
 
-Checked with model-free tests (`make test`, the server core's selftest, the fake-backend tests), a CPU tokenization
+**The native Qwen4 server: a 131,072-token context, session state on disk, an Anthropic endpoint, faster prompts and
+answers.** The default engine of `redlite serve --qwen4` is still llama.cpp. Two defaults of
+`redlite serve --qwen4 NAME --native` changed: the context is 131072 on a Mac of 40 GiB or more, and the server drafts
+two tokens behind a first-draft gate (`--mtp-depth 2 --mtp-pmin1 0.7`). Everything about Qwen4 was measured on the M4
+Max 48 GiB (macOS 27.3.1, ISTA-DASLab IQ3_S) only; nothing for it has been measured on a 24 GiB Mac. The sections
+below are the work in the order it was done, newest first.
+
+**Checked for this release on the M4 Max 48 GiB** (2026-12-24, macOS 27.3.1, the code of the merge of pull request
+99): the local CI and the hosted Linux job (the hosted macOS job has no runner); the Qwen3 regression suite, 60 of
+60; with ISTA-DASLab's IQ3_S the Qwen4 Metal checks with `--long` (15 lines OK), Metal against the CPU reference on
+the first 10,000 ids of a second text, single steps with MTP and the depth-2 verify from position 65,500, and the
+native server checks with one draft, with two drafts behind the gate and with `--state-dir`.
+
+### dev87, as it was written
+
+The server-core entries were checked with model-free tests (`make test`, the server core's selftest, the fake-backend tests), a CPU tokenization
 of the reference ids, and on the Apple M4 Max 48 GiB with ISTA IQ3_S: `qwen4_server_check.py --mtp` YES, and one
 Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
 
