@@ -35,6 +35,9 @@ found no server, started its own and fixed a failing test file in 13 s, five tes
   UD-Q4_K_XL, section 3) until you stop it or, with `--idle-unload SECONDS` (llama.cpp only, refused with `--native`),
   until it has been idle that long.
   Stop it with `kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)`; its log is `~/.cache/redlite/qwen4-server-8080.log`.
+  With the login service installed (`redlite service`, [REDLITE_DEV88_SERVICE.md](REDLITE_DEV88_SERVICE.md)),
+  `redlite service uninstall` stops it for good; a `kill` stops it until the next login, `redlite service restart` or
+  `redlite delegate`. Its log is then `~/Library/Logs/redlite/server.log`.
 - **An installed copy has no Qwen4 llama.cpp,** and the server `delegate` starts is the llama.cpp one unless told
   otherwise: it exits at once (`DELEGATE FAILED` with the log path). Pass `--native` to `delegate`, or set `REDLITE_QWEN4_LLAMA_SERVER` to a llama-server built at the commit
   `scripts/bootstrap_qwen4.sh` pins.
