@@ -77,15 +77,15 @@ stopped with "Your Command Line Tools (CLT) does not support macOS 27". The fix 
 Tools from Software Update, or reinstall them with `xcode-select --install`.
 
 **Without Homebrew: the release tarball** (the same binaries and launcher; Python 3.10 or later for the launcher).
-Download `redlite-0.10.1-macos-arm64.tar.gz` and its `.sha256` from the
+Download `redlite-0.11.0-macos-arm64.tar.gz` and its `.sha256` from the
 [release page](https://github.com/alfofire2/dwarfstar-red-lite/releases/latest), then:
 
 ```bash
-shasum -a 256 -c redlite-0.10.1-macos-arm64.tar.gz.sha256
-tar -xzf redlite-0.10.1-macos-arm64.tar.gz
-xattr -dr com.apple.quarantine redlite-0.10.1-macos-arm64   # only if macOS refuses to run a binary
-export PATH="$PWD/redlite-0.10.1-macos-arm64/bin:$PATH"     # the native binaries
-alias redlite="PYTHONPATH=$PWD/redlite-0.10.1-macos-arm64/python python3 -m redlite.cli"   # the launcher
+shasum -a 256 -c redlite-0.11.0-macos-arm64.tar.gz.sha256
+tar -xzf redlite-0.11.0-macos-arm64.tar.gz
+xattr -dr com.apple.quarantine redlite-0.11.0-macos-arm64   # only if macOS refuses to run a binary
+export PATH="$PWD/redlite-0.11.0-macos-arm64/bin:$PATH"     # the native binaries
+alias redlite="PYTHONPATH=$PWD/redlite-0.11.0-macos-arm64/python python3 -m redlite.cli"   # the launcher
 redlite doctor
 ```
 
@@ -181,7 +181,7 @@ nothing can be until another 24 GiB Mac is available (the M4 Pro test machine is
 - **Two engines, one API.** `redlite serve --qwen4` runs a pinned llama.cpp: the default, faster, with a
   262,144-token context. `redlite serve --qwen4 NAME --native` runs Red Lite's own Metal runtime
   (`redlite-qwen4-server`): no third-party engine, a 131,072-token context on a Mac of 40 GiB or more (65,536
-  below; unreleased, 65,536 everywhere up to 0.10.1), the same reasoning and tool calls (its chat template renders
+  below; from 0.11.0, 65,536 everywhere before), the same reasoning and tool calls (its chat template renders
   llama.cpp's text and control tokens on 10 conversations).
 - **What to download on a 48 GiB Mac.** For llama.cpp: `redlite download qwen4` (Unsloth's UD-Q4_K_XL, both parts,
   36.2 GB) and `redlite download qwen4-mtp` (the MTP head, 2.0 GB). For `--native`: `redlite download qwen4-ista-iq3s`
@@ -228,11 +228,11 @@ model's own summary, the files it changed and the run's numbers.
   `kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)`.
 - **From an installed copy** the server `delegate` would start needs Qwen4's llama.cpp and exits at once without it
   (`DELEGATE FAILED` and the log path). Up to 0.10.1: start `redlite serve --qwen4 ista-iq3s --native` yourself
-  first. Unreleased: `redlite delegate --native --build ista-iq3s ...` (or `REDLITE_DELEGATE_NATIVE=1`) starts the
+  first. From 0.11.0: `redlite delegate --native --build ista-iq3s ...` (or `REDLITE_DELEGATE_NATIVE=1`) starts the
   native server itself, with its default context (131072 on a Mac of 40 GiB or more, 65536 below) as the window pi
   is told, and `--state-dir DIR` for its checkpoints.
 - **API key.** Up to 0.10.1 `delegate` sends none, so it cannot use a server started with `--api-key-file`.
-  Unreleased: `redlite delegate --api-key-file FILE` gives the path to a server it starts and to pi, which reads the
+  From 0.11.0: `redlite delegate --api-key-file FILE` gives the path to a server it starts and to pi, which reads the
   key at request time; `delegate` never opens the file (`docs/REDLITE_DEV86_SUBAGENT.md`, section 2).
 - **Exit codes:** 0 done, 124 time limit, 125 loop guard, 126 a hung tool call, 123 an answer cut at the output
   limit, 1 nothing could start (pi missing,
@@ -249,7 +249,7 @@ model's own summary, the files it changed and the run's numbers.
   read at about 730 tok/s. llama.cpp on the same file decodes 78 tok/s without its MTP draft and about 105 with it,
   and reads a 3440-token prompt at about 1190 tok/s. Through pi the hard suite took 287 s for 5 of 6 tasks at 71
   tok/s decode, where llama.cpp takes about 290 s at 100 tok/s (one run each). So llama.cpp stays the default.
-- **The same runtime, unreleased (dev87, macOS 27.3.1, the same texts):** about 74.5 tok/s without MTP, 92.6 on code
+- **The same runtime in release 0.11.0 (dev87, macOS 27.3.1, the same texts):** about 74.5 tok/s without MTP, 92.6 on code
   and 83.3 on prose with one draft; a 9744-token prompt read at about 1080 tok/s and a 19,466-token one at about
   1030. Two drafts per pass (`--mtp-depth 2`) alone gain about 3 % as the geometric mean of eight kinds of request
   and lose about 3 % on Italian prose. `--mtp-pmin1 0.7` does not verify a first draft the block is unsure of (one

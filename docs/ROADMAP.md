@@ -1,7 +1,7 @@
 # Roadmap
 
-State of 2026-12-21. It replaces the page written at 0.9.1 (2026-10-03, updated 2026-10-06). Every number here
-names its machine and comes from the page it links: [CHANGELOG](../CHANGELOG.md), [FINDINGS](FINDINGS.md), the
+State of 2026-12-24 (release 0.11.0). It replaces the page written at 0.9.1 (2026-10-03, updated 2026-10-06). Every
+number here names its machine and comes from the page it links: [CHANGELOG](../CHANGELOG.md), [FINDINGS](FINDINGS.md), the
 Qwen4 plan [REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md) and its test plan
 [REDLITE_DEV86_QWEN4_TESTPLAN.md](REDLITE_DEV86_QWEN4_TESTPLAN.md). Estimates are not results.
 
@@ -57,23 +57,35 @@ A patch release, measured on the M4 Max 48 GiB only.
 - **Install pages:** the downloads of each Qwen4 path with their sizes, the tarball without Homebrew, how to stop a
   server.
 
+## Released in 0.11.0 (2026-12-24)
+
+The native Qwen4 server (dev87), measured on the M4 Max 48 GiB with macOS 27.3.1 and ISTA-DASLab's IQ3_S only.
+llama.cpp stays the default engine of `redlite serve --qwen4`.
+
+- **Context 131072 by default on a Mac of 40 GiB or more** (65536 below), 26.2 GiB at its peak with MTP; a 262144
+  context with the opt-in half-precision K/V (`--kv f16`, not parity-exact).
+- **Session state on disk** (`--state-dir`): a restarted server or another conversation on the same system prompt
+  does not reread its prefix.
+- **An Anthropic Messages endpoint** on both native servers; request text is never parsed for control tokens.
+- **Speed:** prompts in chunks of 2048 with faster DeltaNet and block-score kernels, a text not read before 20 %
+  faster; answers +3.5 % without drafts and +6.6 to +8.4 % with one; two drafts behind a first-draft gate are the
+  launcher's default (+5 % as the geometric mean of eight kinds of request, the same ids).
+- **`redlite delegate`:** `--native`, `--state-dir`, `--api-key-file`; an answer cut at the output limit is a stop
+  (exit code 123) and is started again.
+- **Against llama.cpp on the same day** ([REDLITE_DEV87_ENGINES.md](REDLITE_DEV87_ENGINES.md)): level without drafts
+  and with one, behind with two (98 against 111 tok/s on code); the xhard agent suite 8 and 8 of 10 tasks native, 7
+  and 8 llama.cpp. A third native run on the final code gave 6 of 10: one sampled run is worth about two tasks.
+
 ## Next
 
-In the order of the Qwen4 plan:
-
-1. **A cheaper three-row pass for MTP at depth 2.** Depth 2 is in 0.10.1 as an opt-in because it gains only 2 to
-   3 % on code: the third row costs about 6.2 ms of a 20.1 ms pass. llama.cpp gains 41 % on code at depth 2.
-2. **The remaining decode and prefill kernel work:** the native decode is about 72 tok/s without drafts against
-   llama.cpp's 78, and the prompt 733 to 850 tok/s against 880 to 1193.
-3. **State checkpoints on disk for Qwen4** (`--state-dir`, as the Qwen3 server has since dev43): a restarted server
-   or a new session would not reread its prefix.
-4. **Contexts above 65536 natively:** half or 8-bit K/V, the selection cost at 131K and 262K, needles there.
-5. **The supervised evaluation with a planner:** the xhard suite with Claude Code planning and reviewing (`--driver
+1. **Two drafts as fast as llama.cpp's.** The extra rows of the verify pass cost too much: three kernel attempts
+   were measured and not kept ([REDLITE_DEV87_VERIFY.md](REDLITE_DEV87_VERIFY.md)).
+2. **A 262144 context as a default.** Half K/V fits it in 48 GiB but fails the strict parity check; a state that
+   grows with the used context is a memory candidate, not built.
+3. **The supervised evaluation with a planner:** the xhard suite with Claude Code planning and reviewing (`--driver
    claude`). It ran on three tasks only; its full run was invalid (the planner's account hit its usage limit).
-
-Also open for `redlite delegate`: it sends no API key, so it cannot use a server started with `--api-key-file`, and
-the server it starts by itself is always the llama.cpp one, which an installed copy does not have (until then: start
-`redlite serve --qwen4 ista-iq3s --native` first and pass `--context 65536`).
+4. **More agent-suite runs per configuration** before any claim of a gain or a loss between two of them.
+5. **The Anthropic endpoint with an SDK client** (one Claude Code task ran through it), images and token counting.
 
 Also open on Qwen3-Next: faster first ingestion of long prompts (24 minutes at 256K on the M4 Max at 0.9.1; three
 rewrites of the prefill attention since then were measured and not kept, `WHAT_DID_NOT_WORK.md`).

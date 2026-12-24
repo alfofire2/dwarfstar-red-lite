@@ -123,8 +123,8 @@ or, from the folder that holds $NAME (put both lines in ~/.zshrc with the full p
 
 \`redlite serve --qwen4\` without \`--native\` runs llama.cpp, which is not included: build llama-server at the
 commit \`scripts/bootstrap_qwen4.sh\` of the source repository pins and set \`REDLITE_QWEN4_LLAMA_SERVER\` to its
-path, or serve with \`--native\`. The server \`redlite delegate\` starts by itself is always the llama.cpp one: without
-it, start \`redlite serve --qwen4 ista-iq3s --native\` first and pass \`--context 65536\` to \`redlite delegate\`.
+path, or serve with \`--native\`. A server \`redlite delegate\` starts by itself is the llama.cpp one unless it is
+given \`--native\` (or \`REDLITE_DELEGATE_NATIVE=1\`): \`redlite delegate --native --build ista-iq3s --cwd DIR "TASK"\`.
 \`redlite doctor\` lists what it finds.
 
 Homebrew does all of this: \`brew tap alfofire2/redlite https://github.com/alfofire2/dwarfstar-red-lite\`, \`brew trust --tap alfofire2/redlite\`, \`brew install redlite\`.

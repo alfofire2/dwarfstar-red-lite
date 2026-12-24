@@ -470,13 +470,13 @@ code (0.362 against 0.415 J) and barely moved on prose (0.437 against 0.430 J).
   against depth 2): code 84.35 against 86.70 tok/s, prose 76.44 against 74.71, a 22K-token prompt 77.38 against 79.03.
   Its third row costs almost a third of a pass, so depth 2 was opt-in there in release 0.10 (`--mtp-depth 2`;
   `benchmarks/m4max-dev86-qwen4-mtp-depth2.json`).
-  Measured again after the dev87 decode work (unreleased), on eight kinds of request through the native server with
+  Measured again after the dev87 decode work (release 0.11.0), on eight kinds of request through the native server with
   the same answers at both depths: +2.6 % as the geometric mean, from -2.6 % on Italian prose to +7.5 % rewriting a
   file (`benchmarks/m4max-dev87-qwen4-decode.json`). A gate on the first draft (`--mtp-pmin1 0.7`: a draft
   the block gives less than 0.7 is not verified, and its pass drafts no second token) removes the losses: two drafts
   with it are at or above one draft on each of the eight requests in two series (geometric mean +5.2 % and +4.8 %,
   Italian +2.5 % and +2.3 %, English prose level), and `redlite serve --qwen4 --native` now starts the server that
-  way (unreleased; `benchmarks/m4max-dev87-qwen4-gate.json`, [the gate](REDLITE_DEV87_GATE.md)).
+  way (from 0.11.0; `benchmarks/m4max-dev87-qwen4-gate.json`, [the gate](REDLITE_DEV87_GATE.md)).
 
 **The agent suite written for the 2-bit model no longer separates anything.** At every reasoning effort UD-Q4_K_XL
 passed the six hard tasks (`low` in 167 s, `xhigh` in 522 s), and at `low` three of the four other builds that ran
@@ -505,7 +505,7 @@ the second run 332 to 358 hidden tests.
 <p align="center"><img src="img/qwen4_engines_decode.svg" alt="Decode speed of Red Lite's native Qwen4 runtime and llama.cpp with no, one and two MTP drafts on the M4 Max"></p>
 
 **Red Lite's own runtime solves the long suite as well as llama.cpp and is slower once two drafts are used.** On
-2026-12-23 (M4 Max, macOS 27.3.1, ISTA IQ3_S, unreleased code) the xhard suite ran twice through the native server at
+2026-12-23 (M4 Max, macOS 27.3.1, ISTA IQ3_S, the dev87 code of that day, a day before release 0.11.0) the xhard suite ran twice through the native server at
 a 131072 context and twice through llama.cpp, one after the other.
 - **Tasks:** 8 and 8 of 10 native (356 and 360 of 360 hidden tests), 7 and 8 of 10 llama.cpp (352 and 357). With
   sampling and two runs per engine that is the same result.

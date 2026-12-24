@@ -10,7 +10,7 @@ memory. It is not a generic model runner. The reference GGUF is the Bartowski
 `Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2_XXS.gguf` (~17.97 GiB), normally kept in
 `models/` (gitignored).
 
-Everything lives on `main` (latest release 0.10.1, tag `v0.10.1`; 0.10.0 was the first with Qwen4-35B-A3B: see item 6 of
+Everything lives on `main` (latest release 0.11.0, tag `v0.11.0`; 0.10.0 was the first with Qwen4-35B-A3B: see item 6 of
 *Architecture*), which holds two runtimes:
 
 - the **launcher** (the v0.2.x path): a Python control plane that picks a memory
