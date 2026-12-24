@@ -26,7 +26,7 @@ from .benchmark import run_sweep
 # dev57: models next to the code in a source checkout, else in ~/.redlite/models (Homebrew / pip installs);
 # REDLITE_MODELS overrides both
 NATIVE_MODELS_DIR = Path(os.environ.get("REDLITE_MODELS") or (
-    ROOT / "models" if (ROOT / "pyproject.toml").is_file() else Path.home() / ".redlite" / "models")).expanduser()
+    ROOT / "models" if (ROOT / "pyproject.toml").is_file() else Path.home() / ".redlite" / "models")).expanduser().absolute()
 DEFAULT_NATIVE_MODEL = NATIVE_MODELS_DIR / "Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2_XXS.gguf"
 
 
@@ -652,12 +652,20 @@ def qwen4_model_arg(name: str) -> Path:
             model = resolve_qwen4_model(NATIVE_MODELS_DIR, name)
         except ValueError as e:
             _die(str(e))
-    return model
+    return model.absolute()   # dev88: it goes into a login service's command line, and launchd starts in /
 
 
 def _serve_qwen4(args) -> int:
     """dev86: Qwen4-35B-A3B through the llama.cpp of scripts/bootstrap_qwen4.sh, or with --native through
     redlite-qwen4-server (the native runtime, no third-party engine)."""
+    return run_qwen4_server(_qwen4_cmd(args), args.dry_run)
+
+
+def _qwen4_cmd(args) -> list[str]:
+    """dev88: the engine's command line for `serve --qwen4`, with every check and note; `redlite service` writes it
+    into a LaunchAgent instead of running it."""
+    if args.state_dir and not getattr(args, "native", False):   # also in cmd_serve, which a service does not go through
+        _die("--state-dir is an option of the native Qwen4 server: redlite serve --qwen4 --native --state-dir DIR")
     model = qwen4_model_arg(args.model) if args.model else None
     hw = detect(model.parent if model else NATIVE_MODELS_DIR)
     _require_apple(hw)
@@ -703,8 +711,8 @@ def _serve_qwen4(args) -> int:
             _die(f"redlite-qwen4-server on {args.host} would answer anyone who reaches it: add --api-key-file FILE (the "
                  "key is the file's first line; clients send it as Authorization: Bearer KEY), or keep --host 127.0.0.1")
         try:
-            return run_qwen4_server(qwen4_native_server_cmd(str(model), args.host, args.port, context, str(ple) if ple else None,
-                                                            cache, mtp_on, args.batch, args.extra, key, state_dir, args.kv), args.dry_run)
+            return qwen4_native_server_cmd(str(model), args.host, args.port, context, str(ple) if ple else None,
+                                           cache, mtp_on, args.batch, args.extra, key, state_dir, args.kv)
         except FileNotFoundError:
             _die("redlite-qwen4-server not found in .deps/redmetal or on PATH. In a checkout: make native (or bash "
                  "scripts/build_qwen4_server.sh)")
@@ -719,9 +727,9 @@ def _serve_qwen4(args) -> int:
     if hw.ram_bytes / GIB < 40:
         print("[redlite] note: Qwen4 is measured on a 48 GiB Mac only; on this Mac start with a short context")
     try:
-        return run_qwen4_server(qwen4_server_cmd(str(model), args.host, args.port, context, mtp,
-                                                 [*args.extra, *(["--api-key-file", key] if key else [])],
-                                                 str(ple) if ple else None, args.idle_unload), args.dry_run)
+        return qwen4_server_cmd(str(model), args.host, args.port, context, mtp,
+                                [*args.extra, *(["--api-key-file", key] if key else [])],
+                                str(ple) if ple else None, args.idle_unload)
     except FileNotFoundError:
         env = os.environ.get(QWEN4_LLAMA_ENV)
         _die(f"{QWEN4_LLAMA_ENV}={env} is not an executable" if env else

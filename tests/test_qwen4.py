@@ -1,5 +1,8 @@
 """dev86: Qwen4-35B-A3B in the launcher (model-free: file selection, the llama-server command, pi's provider)."""
 import io
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -304,6 +307,16 @@ class Qwen4Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ModelsFolderTests(unittest.TestCase):
+    def test_models_folder_is_absolute(self):
+        # dev88: a login service starts in /, so no path on its command line may be relative
+        root = Path(__file__).resolve().parents[1]
+        r = subprocess.run([sys.executable, "-c", "from redlite import cli; print(cli.NATIVE_MODELS_DIR)"], cwd=root,
+                           env={**os.environ, "REDLITE_MODELS": "models", "PYTHONPATH": str(root)},
+                           capture_output=True, text=True, check=True)
+        self.assertTrue(r.stdout.strip().startswith("/"), r.stdout)
 
 
 class InstalledLayoutTests(unittest.TestCase):
