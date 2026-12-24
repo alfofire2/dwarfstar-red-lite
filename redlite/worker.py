@@ -498,7 +498,10 @@ def format_report(r: dict) -> str:
                                                           "limit before it finished"}.get(
                                                 r.get("stopped", ""), f"DELEGATE FAILED: {r['error']}" if r.get("model_error")
                                                 else f"DELEGATE FAILED: pi exit {r.get('exit')} {r.get('error', '')}")
-    lines = [head, "", "## The local model's report", r.get("final") or "(no text answer)", "",
+    final = r.get("final") or "(no text answer)"
+    if r.get("stopped") == "answer cut" and len(final) > 600:      # not a report: the answer that was cut, raw
+        final = f"(the cut answer, {len(final)} characters; its end:)\n..." + final[-600:]
+    lines = [head, "", "## The local model's report", final, "",
              f"## Files changed ({len(r['changed'])})"]
     lines += r["changed"][:60] or ["(none)"]
     if len(r["changed"]) > 60:

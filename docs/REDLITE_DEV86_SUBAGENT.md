@@ -363,8 +363,12 @@ suite of 2026-12-24 on the M4 Max the model reasoned for 101,000 characters, sta
 and was cut inside the call, so no file existed and the task scored 0 of 79
 ([the record](REDLITE_DEV87_INDEXER.md)). Now the run is `DELEGATE STOPPED: the model's answer was cut at the output
 limit before it finished` (exit 123), and it is started again like a loop stop, with a note that tells the model to
-think less before acting and to write a long file in several smaller steps. Tested with a fake pi only; the retry
-after a cut has not acted with a real pi.
+think less before acting and to write a long file in several smaller steps. The report shows only the last 600
+characters of a cut answer. Tested with a fake pi, and once with the real pi and the native server on the M4 Max
+(ISTA IQ3_S, 2026-12-24): with the output limit lowered to 4,096 tokens (`--context 16384`) and a task that needs
+about 8,000 tokens written by hand, the first answer was cut, the task was started again, the second attempt split
+the text into parts and was cut too, and the command ended with the stop and exit code 123 after 112 s. A retry
+that succeeds after a cut has not been seen with a real pi.
 
 **Retries.** After a loop stop, a hung tool call or a cut answer, `redlite delegate` starts the task again, up to `--retries`
 times (CLI default 1; the function's default is 0, so evaluations keep their earlier behaviour), within the same

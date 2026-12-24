@@ -12,8 +12,9 @@ Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
   the model was cut inside the call that writes its file after 101,000 characters of reasoning: no file, 0 of 79, and
   a report that said done. Now it is `DELEGATE STOPPED: the model's answer was cut at the output limit before it
   finished`, exit code 123, and the task is started again like a loop stop (`--retries`, default 1) with a note to
-  think less before acting and to write a long file in steps. Tested with a fake pi (216 Python tests); the retry
-  after a cut has not acted with a real pi.
+  think less before acting and to write a long file in steps; the report shows only the end of a cut answer. Tested
+  with a fake pi (216 Python tests) and once with the real pi on the M4 Max with the limit lowered to 4,096 tokens:
+  cut, started again, cut again, exit 123. A retry that succeeds after a cut has not been seen with a real pi.
 - **Opt-in half-precision K/V for the native Qwen4 state: 262144 with MTP fits 48 GiB** (dev87,
   `docs/REDLITE_DEV87_KV16.md`). `--kv f16` on `redlite-qwen4-server`, `redlite-qwen4 generate` / `metal-parity` and
   `redlite serve --qwen4 NAME --native` (`RL_QWEN4_KV_F16=1`): the K and V rows of the ten attention layers and of the

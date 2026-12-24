@@ -231,6 +231,9 @@ print(json.dumps({"type": "message_end", "message": {"role": "assistant", "stopR
             self.assertNotIn("cut", r)
             self.assertEqual((alone["ok"], alone["exit"], alone["stopped"]), (False, 123, "answer cut"))
             self.assertTrue(worker.format_report(alone).startswith("DELEGATE STOPPED: the model's answer was cut"))
+            long_cut = worker.format_report({**alone, "final": "x" * 5000 + "the end"})
+            self.assertIn("(the cut answer, 5007 characters; its end:)", long_cut)
+            self.assertLess(len(long_cut), 1500)
 
     def test_no_server_and_no_start_is_a_clear_failure(self):
         with tempfile.TemporaryDirectory() as d:
