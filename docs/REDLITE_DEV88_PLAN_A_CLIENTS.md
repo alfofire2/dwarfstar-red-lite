@@ -1267,8 +1267,8 @@ if __name__ == "__main__":
   `test_native_server_clients.py` first. Never loosen an assertion on an answer to get past it.
 - [ ] 5. Run all server tests with the system `python3`. Expected: `OK (skipped=N)`, the SDK tests among the skips
   (unless that Python has the SDKs).
-- [ ] 6. Edit `docs/REDLITE_DEV87_SERVER.md`. At the top add: "Changed in dev88:
-  [REDLITE_DEV88_CLIENTS.md](REDLITE_DEV88_CLIENTS.md)." Then:
+- [ ] 6. Edit `docs/REDLITE_DEV87_SERVER.md`. At the top add: `Changed in dev88:
+  [REDLITE_DEV88_CLIENTS.md](REDLITE_DEV88_CLIENTS.md).` Then:
   - section 3: the message is now `prompt is too long: N tokens > M maximum`;
   - section 4, "Mapped": images, documents and unknown blocks become a line of text; `minimal` and `max` efforts; `usage`
     has the four fields; `message_start` carries the prompt's count when it is known; `GET /v1/models` in Anthropic form;
