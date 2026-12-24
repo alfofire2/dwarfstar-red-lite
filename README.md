@@ -47,7 +47,7 @@ MacBook Pro.
 - **A local OpenAI-compatible server:** tool calling for coding agents such as pi, two requests at once, steering,
   and prompt states saved to disk. For Qwen3-Coder-Next it drafts tokens from the conversation and verifies them
   exactly (prompt lookup): agent sessions decode 15–25 % faster with the same output (7–10 % on a 24 GiB Mac with the
-  4 GiB expert cache).
+  4 GiB expert cache). From 0.11.0 the native servers also answer the Anthropic Messages API (`POST /v1/messages`).
 - **Qwen4-35B-A3B as a local coding sub-agent** (from 0.10.0, measured on a 48 GiB Mac only): `redlite serve
   --qwen4`, and `redlite delegate` with a Claude Code skill, so that a planner plans and reviews while the local model
   writes. See *Qwen4-35B-A3B* under [Install](#install).
@@ -101,7 +101,7 @@ python3 -m pip install -U huggingface_hub && ./bin/redlite download 24gb --dir m
 M=models/Qwen3-Next-80B-A3B-Instruct-RedLite-F2.gguf   # or Bartowski's: redlite download bartowski-24gb
 .deps/redmetal/redlite-generate $M --prompt "Explain in one sentence why the sky is blue." --stats
 ./bin/redlite chat --stats      # persistent terminal chat; /reset, /help, /quit; Ctrl-C stops an answer
-./bin/redlite serve --native $M --port 8080    # OpenAI-compatible /v1/chat/completions (SSE, tool calling) and /v1/models
+./bin/redlite serve --native $M --port 8080    # /v1/chat/completions (OpenAI: SSE, tool calling), /v1/messages (Anthropic), /v1/models
 ./bin/redlite serve --native $M --parallel 2   # dev56: two requests at once, decoded in one pass (every expert resident)
 .deps/redmetal/redlite-engine info $M          # layout, and the cache that holds every expert of this file
 ```
@@ -178,11 +178,13 @@ the same OpenAI API and hands it coding tasks for a planner such as Claude Code:
 local model writes. Everything about Qwen4 was measured on an M4 Max 48 GiB. Nothing was measured on 24 GiB, and
 nothing can be until another 24 GiB Mac is available (the M4 Pro test machine is gone since 2026-12-20).
 
-- **Two engines, one API.** `redlite serve --qwen4` runs a pinned llama.cpp: the default, faster, with a
-  262,144-token context. `redlite serve --qwen4 NAME --native` runs Red Lite's own Metal runtime
+- **Two engines, one API.** `redlite serve --qwen4` runs a pinned llama.cpp: the default, faster with two MTP
+  drafts, with a 262,144-token context. `redlite serve --qwen4 NAME --native` runs Red Lite's own Metal runtime
   (`redlite-qwen4-server`): no third-party engine, a 131,072-token context on a Mac of 40 GiB or more (65,536
   below; from 0.11.0, 65,536 everywhere before), the same reasoning and tool calls (its chat template renders
-  llama.cpp's text and control tokens on 10 conversations).
+  llama.cpp's text and control tokens on 10 conversations). From 0.11.0 this native server also answers the
+  Anthropic Messages API (`POST /v1/messages`): no images, no token counting; tried with one Claude Code task, not
+  with an Anthropic SDK client.
 - **What to download on a 48 GiB Mac.** For llama.cpp: `redlite download qwen4` (Unsloth's UD-Q4_K_XL, both parts,
   36.2 GB) and `redlite download qwen4-mtp` (the MTP head, 2.0 GB). For `--native`: `redlite download qwen4-ista-iq3s`
   (ISTA-DASLab's IQ3_S, 16.6 GB, the file the native runtime is measured on). That build comes without its n-gram
@@ -374,8 +376,9 @@ a 24 GB Mac, try this. More in *The name, and DwarfStar*.
 - **Disk:** 19.3 GB for the 24 GiB file, 31.7 GB for the 48 GiB one.
 
 **Does it work with coding agents and the OpenAI API?**
-Yes. `redlite serve --native` speaks the OpenAI chat API with tool calling, and `redlite setup-pi` configures the pi
-coding agent. On harder tasks Qwen3-Coder-Next at 2 bits passed 70 % against 83 % for the full-precision model
+Yes. `redlite serve --native` speaks the OpenAI chat API with tool calling (and, from 0.11.0, the Anthropic Messages
+API on `POST /v1/messages`), and `redlite setup-pi` configures the pi coding agent. On harder tasks Qwen3-Coder-Next
+at 2 bits passed 70 % against 83 % for the full-precision model
 (dev62).
 
 **Is the output the same as the original model?**

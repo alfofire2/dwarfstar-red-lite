@@ -22,8 +22,8 @@
 <text class="l" x="222" y="328" text-anchor="end">llama.cpp, two drafts</text>
 <rect x="230" y="306" width="470.0" height="15" rx="2" fill="#d64545"/><text class="v" x="705.0" y="318">111.4</text>
 <rect x="230" y="324" width="307.1" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="542.1" y="336">72.8</text>
-<text class="n" x="10" y="391">tok/s, 600 tokens, greedy, second round of one server run. Red Lite&#x27;s native Metal runtime (unreleased dev87 code, every</text>
-<text class="n" x="10" y="406">expert resident, the file&#x27;s own MTP block, two drafts with --mtp-pmin 0.9) and llama.cpp 3a4d304 on Metal (Q8_0 MTP head),</text>
-<text class="n" x="10" y="421">2026-12-23, macOS 27.3.1, context 32768, each server&#x27;s own log. llama.cpp&#x27;s text changes with the draft count, the native ids</text>
-<text class="n" x="10" y="436">do not. One run per configuration. Nothing measured on 24 GiB.</text>
+<text class="n" x="10" y="391">tok/s, 600 tokens, greedy, second round of one server run. Red Lite&#x27;s native Metal runtime (the dev87 code of that day, a day</text>
+<text class="n" x="10" y="406">before release 0.11.0, every expert resident, the file&#x27;s own MTP block, two drafts with --mtp-pmin 0.9) and llama.cpp 3a4d304</text>
+<text class="n" x="10" y="421">on Metal (Q8_0 MTP head), 2026-12-23, macOS 27.3.1, context 32768, each server&#x27;s own log. llama.cpp&#x27;s text changes with the</text>
+<text class="n" x="10" y="436">draft count, the native ids do not. One run per configuration. Nothing measured on 24 GiB.</text>
 </svg>

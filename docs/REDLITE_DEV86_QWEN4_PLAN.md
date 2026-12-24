@@ -10,7 +10,9 @@ with its MTP drafts on code, against llama.cpp's 77.8 without drafts and 105.2 w
 prompt at about 850 tok/s, where llama.cpp reads 3440 tokens at 1193 (stage 3 and section 7). `redlite serve --qwen4 --native` serves it behind the OpenAI API;
 llama.cpp stays the default. Apple M4 Max 48 GiB (macOS 27.0.1), 2026-12-09/10 and 2026-12-18/20. No number here
 is from a 24 GiB Mac, and none can be measured until another one is available: the M4 Pro 24 GiB test machine is
-gone since 2026-12-20.
+gone since 2026-12-20. What this page lists as not done for the native server (state checkpoints on disk, contexts
+above 65536, half K/V) is dev87, release 0.11.0, which also made the two drafts of section 10 the launcher's
+default: the dev87 rows of [README.md](README.md).
 
 Goal: replace Qwen3-Coder-Next by Qwen4-35B-A3B (Qwen, 2026-12-04, Apache 2.0) for long autonomous coding tasks:
 reasoning on, a context of at least 262K, and at equal memory a better file than a generic runner allows (24 GiB

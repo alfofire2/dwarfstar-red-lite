@@ -59,7 +59,8 @@ A patch release, measured on the M4 Max 48 GiB only.
 
 ## Released in 0.11.0 (2026-12-24)
 
-The native Qwen4 server (dev87), measured on the M4 Max 48 GiB with macOS 27.3.1 and ISTA-DASLab's IQ3_S only.
+The native Qwen4 server (dev87), measured on the M4 Max 48 GiB with ISTA-DASLab's IQ3_S only (macOS 27.3.1; the
+session-state timings and the first measurements of 2026-12-22 on 27.0.1, before the system update of that day).
 llama.cpp stays the default engine of `redlite serve --qwen4`.
 
 - **Context 131072 by default on a Mac of 40 GiB or more** (65536 below), 26.2 GiB at its peak with MTP; a 262144
@@ -72,9 +73,11 @@ llama.cpp stays the default engine of `redlite serve --qwen4`.
   launcher's default (+5 % as the geometric mean of eight kinds of request, the same ids).
 - **`redlite delegate`:** `--native`, `--state-dir`, `--api-key-file`; an answer cut at the output limit is a stop
   (exit code 123) and is started again.
-- **Against llama.cpp on the same day** ([REDLITE_DEV87_ENGINES.md](REDLITE_DEV87_ENGINES.md)): level without drafts
-  and with one, behind with two (98 against 111 tok/s on code); the xhard agent suite 8 and 8 of 10 tasks native, 7
-  and 8 llama.cpp. A third native run on the final code gave 6 of 10: one sampled run is worth about two tasks.
+- **Against llama.cpp on the same day** ([REDLITE_DEV87_ENGINES.md](REDLITE_DEV87_ENGINES.md)): on code level
+  without drafts and with one (about 2 % apart; with one draft 5 % behind on English prose and 8 % on Italian),
+  behind with two (98 against 111 tok/s); the xhard agent suite 8 and 8 of 10 tasks native with one draft, 7 and 8
+  llama.cpp. Later native runs with two drafts behind the gate gave 8, 10 and, on the final code, 6 of 10: one sampled
+  run is worth about two tasks.
 
 ## Next
 

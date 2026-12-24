@@ -1,13 +1,46 @@
 # Changelog
 
+## Unreleased
+
+Pages, one help string and the site builder, after release 0.11.0; nothing in the runtimes changed.
+
+- **The project site describes release 0.11.0.** The landing page's Qwen4 section and its two Qwen4 answers (the visible
+  FAQ and the structured data) give the native server's defaults, the session state on disk, the Anthropic endpoint and
+  the same-day comparison with llama.cpp, in place of the release 0.10 figures and of "experimental"; the chart of the
+  two engines is shown next to the one of the five builds; the endpoint list names `/v1/messages`. The footer's build
+  date was a literal from 2026-10-05: `scripts/dev/build_site.py` now writes the day of the build, as on the doc pages.
+- **The README names the Anthropic Messages endpoint** (`POST /v1/messages` on both native servers, with its limits),
+  which release 0.11.0 added and the README did not mention; `redlite serve --help` and the tarball's INSTALL text too.
+- **Stale statements found by a sweep after the release:** the sub-agent guide said `redlite delegate` never starts
+  the native server, listed only part of its options and gave its release 0.10 speed
+  (`docs/REDLITE_DEV86_SUBAGENT.md`); section 11 of the findings said every number in it was llama.cpp; the docs index
+  called the native Qwen4 port experimental; the chart of the two engines called the dev87 code unreleased; the Qwen4
+  plan points to dev87 for what it lists as not done; the README called llama.cpp faster without saying it is with
+  two drafts; the guide's option table and the 0.11.0 entry on cut answers named section 5 for the guards, which are
+  section 6.
+- **Corrections to the 0.11.0 notes** (here, in the roadmap and in the GitHub release notes; no number changes).
+  They said every Qwen4 measurement was made on macOS 27.3.1: the session-state timings and the first measurements
+  of 2026-12-22 were made on macOS 27.0.1, before the system update of that day, as `docs/REDLITE_DEV87_STATE.md` and
+  `docs/REDLITE_DEV87_MTP.md` say. The launcher drafts two tokens only on a Mac of 40 GiB or more, like the 131072
+  context; below it the server starts without drafts, as before. The first token in 0.3 to 1.2 s against 9.7 to 22 s
+  is of a request whose prefix was stored, after a restart or after another conversation: a new question on the same
+  system prompt restores the shorter system checkpoint and took 2.3 and 4.8 s, which the release notes did not say.
+  "Level with llama.cpp without drafts and with one" holds on code (about 2 % apart); with one draft English prose is
+  5 % behind and Italian prose 8 %. The xhard runs of 8 and 8 of 10 tasks had one draft per pass; with two drafts
+  behind the gate the later runs gave 8, 10 and 6 of 10 (7 with `--kv f16`), where the summary named only the 6. The
+  Anthropic endpoint was tried with one Claude Code task and not with an Anthropic SDK client, which the release
+  notes left out.
+
 ## 0.11.0 — 2026-12-24
 
 **The native Qwen4 server: a 131,072-token context, session state on disk, an Anthropic endpoint, faster prompts and
 answers.** The default engine of `redlite serve --qwen4` is still llama.cpp. Two defaults of
-`redlite serve --qwen4 NAME --native` changed: the context is 131072 on a Mac of 40 GiB or more, and the server drafts
-two tokens behind a first-draft gate (`--mtp-depth 2 --mtp-pmin1 0.7`). Everything about Qwen4 was measured on the M4
-Max 48 GiB (macOS 27.3.1, ISTA-DASLab IQ3_S) only; nothing for it has been measured on a 24 GiB Mac. The sections
-below are the work in the order it was done, newest first.
+`redlite serve --qwen4 NAME --native` changed on a Mac of 40 GiB or more: the context is 131072 and the server drafts
+two tokens behind a first-draft gate (`--mtp-depth 2 --mtp-pmin1 0.7`); below 40 GiB it starts as before (65536, no
+drafts). Everything about Qwen4 was measured on the M4 Max 48 GiB with ISTA-DASLab's IQ3_S only (macOS 27.3.1; the
+session-state timings and the first measurements of 2026-12-22 on macOS 27.0.1, before the system update of that day,
+as `docs/REDLITE_DEV87_STATE.md` and `docs/REDLITE_DEV87_MTP.md` say); nothing for it has been measured on a 24 GiB
+Mac. The sections below are the work in the order it was done, newest first.
 
 **Checked for this release on the M4 Max 48 GiB** (2026-12-24, macOS 27.3.1, the code of the merge of pull request
 99): the local CI and the hosted Linux job (the hosted macOS job has no runner); the Qwen3 regression suite, 60 of
@@ -34,7 +67,7 @@ Claude Code task through the Anthropic route (`docs/REDLITE_DEV87_SERVER.md`).
   inside prefill chunks too. `scripts/dev/server_check.py` skips the server's SSE ping comments: the state check of
   `qwen4_server_check.py` stopped with a JSON error the one time its 7,168-token prompt took more than 10 s to read.
 - **Fix: `redlite delegate` reported an answer cut at the output limit as `DELEGATE DONE`** (dev87,
-  `docs/REDLITE_DEV86_SUBAGENT.md` section 5). pi asks for at most 32,768 tokens per answer and ends the run when an
+  `docs/REDLITE_DEV86_SUBAGENT.md` section 6). pi asks for at most 32,768 tokens per answer and ends the run when an
   answer reaches it, with the tool call being written left unfinished. In an xhard run on the M4 Max (2026-12-24)
   the model was cut inside the call that writes its file after 101,000 characters of reasoning: no file, 0 of 79, and
   a report that said done. Now it is `DELEGATE STOPPED: the model's answer was cut at the output limit before it

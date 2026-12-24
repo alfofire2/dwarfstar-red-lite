@@ -32,7 +32,8 @@ found no server, started its own and fixed a failing test file in 13 s, five tes
 
 **What newcomers trip on.**
 - **A server `delegate` started stays up** with the model loaded (24.6 GiB resident for ISTA IQ3_S, 28.5 for
-  UD-Q4_K_XL, section 3) until you stop it or, with `--idle-unload SECONDS`, until it has been idle that long.
+  UD-Q4_K_XL, section 3) until you stop it or, with `--idle-unload SECONDS` (llama.cpp only, refused with `--native`),
+  until it has been idle that long.
   Stop it with `kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)`; its log is `~/.cache/redlite/qwen4-server-8080.log`.
 - **An installed copy has no Qwen4 llama.cpp,** and the server `delegate` starts is the llama.cpp one unless told
   otherwise: it exits at once (`DELEGATE FAILED` with the log path). Pass `--native` to `delegate`, or set `REDLITE_QWEN4_LLAMA_SERVER` to a llama-server built at the commit
@@ -53,10 +54,11 @@ synthetically tested (fake pi scripts in `tests/test_worker.py`); the retries ha
 other efforts, retries and a self review (section 9), and six more times at effort `low` on four builds (section
 10); the supervised comparison with Claude Code is not measured (one run of three tasks with it, section 9). Nothing
 here was measured on a 24 GiB Mac, and nothing can be until another one is available: the M4 Pro 24 GiB test machine
-is gone since 2026-12-20. Except for section 11, none of it uses
-Red Lite's own Metal code: the native Qwen4 runtime (`native/redmetal_qwen4.m`) is checked against its CPU reference
-on real models and has its own server, slower than llama.cpp and not the default
-([REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md)).
+is gone since 2026-12-20. Except for section 11, the dev87 run in section 1 and the cut-answer runs in section 6, none
+of it uses Red Lite's own Metal code: the native Qwen4 runtime (`native/redmetal_qwen4.m`) is checked against its CPU
+reference on real models and has its own server, not the default: on code level with llama.cpp with no draft or
+one, slower with two (the scope boundary and [REDLITE_DEV87_ENGINES.md](REDLITE_DEV87_ENGINES.md); the port's plan is
+[REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md)).
 
 The aim: the local model as a worker that writes code for the owner's other tools (Claude Code, an agent on another
 machine, the pi coding agent, any OpenAI client), with the best ratio of quality, speed and energy that one Mac can
@@ -94,8 +96,8 @@ running. pi runs with a provider written to a temporary directory, without exten
 | `--cwd DIR` | `.` | the directory the model works in |
 | `--thinking` | `high` | reasoning effort: `off`, `low`, `high`, `xhigh` (`default` passes none) |
 | `--timeout S` | 3600 | the whole task, retries included; with `--review`, each conversation (task, review, fix) has this limit of its own |
-| `--tool-timeout S` | 600 | a tool call still running after this long has its commands killed; 0 never (section 5) |
-| `--retries N` | 1 | starts the task again after a loop stop, a hung tool call or an answer cut at the output limit (section 5) |
+| `--tool-timeout S` | 600 | a tool call still running after this long has its commands killed; 0 never (section 6) |
+| `--retries N` | 1 | starts the task again after a loop stop, a hung tool call or an answer cut at the output limit (section 6) |
 | `--session NAME` | none | keeps the conversation; the same name later continues it |
 | `--review N` | 0 | up to N rounds of self-review in a second conversation |
 | `--port P` | 8080, or `REDLITE_PORT` | the server's port |
@@ -214,7 +216,7 @@ One way to make the key file: `mkdir -p ~/.config/redlite && (umask 077 && opens
 first line, llama-server takes every line as a key) and make the file readable by you only. It stays in a file because a key given on the command
 line (`--api-key KEY`) is visible to every user of the Mac in the process list. `--api-key-file` goes to llama-server,
 or to the native server, which then answers 401 to every request but `GET /health` that lacks `Authorization: Bearer
-KEY`; `--engine-args --api-key-file FILE`, the older form of the llama-server recipe, still works. The native server bound beyond 127.0.0.1 without a key file does not start.
+KEY` (the native server also takes `x-api-key: KEY`); `--engine-args --api-key-file FILE`, the older form of the llama-server recipe, still works. The native server bound beyond 127.0.0.1 without a key file does not start.
 
 The client sends the key as a bearer token: an OpenAI SDK takes it as its API key (`OPENAI_API_KEY`, or `api_key=`)
 and sends `Authorization: Bearer KEY` itself. For pi on the other machine, `redlite setup-pi --qwen4
@@ -709,16 +711,28 @@ runs ran at different power levels, and a chart of their energy would compare th
 `redlite serve --qwen4 NAME --native` runs Red Lite's own Qwen4 runtime (`redlite-qwen4-server`, built by
 `make native`) behind the same OpenAI API, without llama.cpp ([REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md),
 section 8). The callers above need almost no change: the endpoint, the model id `qwen4-35b-a3b`, `GET /health`, the
-four efforts (and `none`), `reasoning_content` and the OpenAI `tool_calls` are the same. `redlite delegate` finds the
-running server on its port but never starts this one itself; its default window is the native server's (for pi by hand,
-`redlite setup-pi --qwen4 --context 131072`). On a 48 GiB Mac it starts with a 131072 context (since dev87,
-[REDLITE_DEV87_CONTEXT.md](REDLITE_DEV87_CONTEXT.md); 65536 before, and below 40 GiB of RAM), 18432 MiB of expert cache and the MTP draft; `--context`, `--cache-mib`, `--batch` and `--no-mtp` change them. `--idle-unload` is refused (the native server
-keeps the model loaded). `--engine-args` passes the rest to `redlite-qwen4-server`, which takes only its own options
-(`redlite-qwen4-server --help`): the request defaults `--max-tokens`, `--temperature`, `--top-k`, `--top-p`,
-`--min-p`, `--presence-penalty` and `--frequency-penalty`, and `--queue`, `--no-reuse`, `--threads`, `--api-key-file`.
-Any other option, a llama-server one included, makes it exit at once with its usage (exit code 2). The API key works
-as in section 2: `--api-key-file FILE` (or the same through `--engine-args`) makes every request but `GET /health` need
-`Authorization: Bearer KEY`, and the launcher refuses to bind it beyond 127.0.0.1 without one.
+four efforts (and `none`), `reasoning_content` and the OpenAI `tool_calls` are the same. From 0.11.0 it also answers
+`POST /v1/messages`, the Anthropic Messages endpoint (no images, no token counting; tried with one Claude Code task only,
+no Anthropic SDK client; [REDLITE_DEV87_SERVER.md](REDLITE_DEV87_SERVER.md)). `redlite delegate` finds a running server
+on its port, and from 0.11.0 `redlite delegate --native` (or `REDLITE_DELEGATE_NATIVE=1`) starts this one itself
+(section 1). With `--native` the window it tells pi is the native server's default; without it 131072, so pass
+`--context` when a running native server has less (for pi by hand, `redlite setup-pi --qwen4 --context 131072`).
+
+The launcher's defaults from 0.11.0 on a Mac of 40 GiB or more: a 131,072 context (65,536 before, and still below 40 GiB,
+[REDLITE_DEV87_CONTEXT.md](REDLITE_DEV87_CONTEXT.md)), 18432 MiB of expert cache, and MTP with two drafts behind a
+first-draft gate (`--mtp-depth 2 --mtp-pmin1 0.7`; one draft before; the same ids). `--engine-args --mtp-depth 1
+--mtp-pmin1 0` restores one draft and `--context 65536` the old window; `--cache-mib`, `--batch` (2048 prompt tokens per
+chunk, 512 before) and `--no-mtp` change the others. `--state-dir DIR` keeps session state on disk
+([REDLITE_DEV87_STATE.md](REDLITE_DEV87_STATE.md)); `--kv f16` is opt-in and not parity-exact (the default is float32).
+`--idle-unload` is refused (the native server keeps the model loaded). `--engine-args` passes the rest to
+`redlite-qwen4-server`, which takes only its own options (`redlite-qwen4-server --help`): the request defaults
+`--max-tokens`, `--temperature`, `--top-k`, `--top-p`, `--min-p`, `--presence-penalty` and `--frequency-penalty`;
+`--mtp`, `--mtp-depth`, `--mtp-pmin`, `--mtp-pmin1`, `--state-dir`, `--state-max-mib`, `--kv`, `--queue`, `--no-reuse`,
+`--threads` and `--api-key-file`; and `--ple`, `--host`, `--port`, `--context`, `--cache-mib` and `--batch`, which the
+launcher sets. Any other option, a llama-server one included, makes it exit at once with its usage (exit code 2). The API
+key works as in section 2: `--api-key-file FILE` (or the same through `--engine-args`) makes every request but
+`GET /health` need `Authorization: Bearer KEY` or `x-api-key: KEY`, and the launcher refuses to bind it beyond 127.0.0.1
+without one.
 
 ```bash
 make native                                            # builds .deps/redmetal/redlite-qwen4-server
@@ -750,14 +764,16 @@ kept. `two_bugs` failed (192.7 s, 8 turns, the last one reasoning without an ans
 llama.cpp the same task wandered off in 2 of 8 runs (section 5). llama.cpp ran the suite in 286 and 291 s per run,
 12 of 12 over two runs (UD-Q4_K_XL, 99.8 tok/s with drafts).
 
-So the native server is now a reasonable sub-agent backend on this Mac: the same suite in about the same time as
-llama.cpp, at 71 tok/s of decode against llama.cpp's 100, from one run each. llama.cpp stays the default (faster
-decode and prompt, a 262K context where the native server started at 65536, more runs behind it); the native server is
-the choice when the run should not depend on a third-party engine.
+On 2026-12-20, before dev87, that made the native server a reasonable sub-agent backend on this Mac: the same suite
+in about the same time as llama.cpp, at 71 tok/s of decode against llama.cpp's 100, from one run each. llama.cpp
+stays the default (faster decode and prompt, a 262K context where the native server started at 65536, more runs
+behind it); the native server is the choice when the run should not depend on a third-party engine. The release
+0.11.0 figures are in the scope boundary and in [REDLITE_DEV87_ENGINES.md](REDLITE_DEV87_ENGINES.md).
 
 ## Scope boundary
 
-- Every number is from one Apple M4 Max 48 GiB (macOS 27.0.1) through llama.cpp 3a4d304 on Metal, except section 11. Nothing was run
+- Every number is from one Apple M4 Max 48 GiB (macOS 27.0.1) through llama.cpp 3a4d304 on Metal, except section 11 and
+  the native-server runs of dev87 (section 1, macOS 27.3.1; section 6, the cut answers of 2026-12-24). Nothing was run
   on a 24 GiB Mac, and nothing can be until another one is available (the M4 Pro 24 GiB test machine is gone since
   2026-12-20).
 - The sweeps (reasoning effort, speculation) ran once per setting, and the quick pass ran the hard suite once per
@@ -779,9 +795,11 @@ the choice when the run should not depend on a third-party engine.
   configuration was not changed, and no run over the network with an API key is recorded.
 - Red Lite's native Metal decode of Qwen4 matches its CPU reference on two files over short prompts and on ISTA
   IQ3_S over 2551 tokens and, after stage 6, over 4248 (M4 Max, [REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md),
-  stage 3 and section 9); it decodes about 69 tok/s on ISTA IQ3_S with every expert resident and no MTP, against
-  llama.cpp's 110.7 with the MTP draft, and nothing in this file runs on it except section 11 (two smokes and one
-  hard-suite run, one run each, ISTA IQ3_S only).
+  stage 3 and section 9). In release 0.11.0 (dev87, macOS 27.3.1, ISTA IQ3_S, every expert resident) it decodes about
+  74.5 tok/s without MTP, 92.6 on code and 83.3 on prose with one draft; on 2026-12-23, both engines on the same day,
+  code at 74.6 tok/s against llama.cpp's 76.2 without drafts, 93 against 95 with one and 98 against 111 with two
+  (`docs/REDLITE_DEV87_ENGINES.md`). In this file only section 11 (two smokes and one hard-suite run, one run each, ISTA
+  IQ3_S only), the dev87 run of section 1 and the cut-answer runs of section 6 ran on it.
 - The speed bench repeated on the stronger charger (section 9) is one more median of three per build, on three of
   the five builds.
 - The xhard suite ran twice per file on five builds (section 8). The two runs used different loop rules, so they

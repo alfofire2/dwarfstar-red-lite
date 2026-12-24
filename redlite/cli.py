@@ -1015,7 +1015,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(func=cmd_chat)
 
-    s = sub.add_parser("serve", help="Start an OpenAI-compatible HTTP server (Qwen3-Next, Qwen3-Coder-Next or Qwen4)")
+    s = sub.add_parser("serve", help="Start an OpenAI-compatible HTTP server (Qwen3-Next, Qwen3-Coder-Next or Qwen4; "
+                                     "with --native also the Anthropic Messages API)")
     _add_plan_args(s, optional_model_help="Qwen3-Next GGUF path (--native: default, the best one in the models folder). With "
                                  "--qwen4: a path, a name (ista-iq3s, qwen4-swift-q4) or a build's folder (default: the "
                                  "best build for this Mac)",

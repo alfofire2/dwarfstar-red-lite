@@ -106,8 +106,8 @@ them); for Qwen4 on the native server: \`redlite download qwen4-ista-iq3s\` and 
 
     redlite-generate MODEL.gguf --prompt "Hello" --cache-mib 4096       # 24 GiB Macs: 4 GiB expert cache
     redlite-generate MODEL.gguf --prompt "Hello" --cache-mib 22528      # >= 40 GiB: every expert resident
-    redlite-server MODEL.gguf --port 8080 --cache-mib 4096              # OpenAI /v1/chat/completions (SSE)
-    redlite-qwen4-server QWEN4.gguf --port 8080 --api-key-file FILE     # Qwen4, the same API (key: FILE's first line)
+    redlite-server MODEL.gguf --port 8080 --cache-mib 4096              # OpenAI /v1/chat/completions (SSE), Anthropic /v1/messages
+    redlite-qwen4-server QWEN4.gguf --port 8080 --api-key-file FILE     # Qwen4, the same APIs (key: FILE's first line)
 
 \`redlite-generate --help\`, \`redlite-server --help\` and \`redlite-qwen4-server --help\` list every option. The
 Python launcher (\`redlite chat\`, \`redlite serve --native\`, \`redlite serve --qwen4 --native\`, \`redlite delegate\`,

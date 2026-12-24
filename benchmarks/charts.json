@@ -1261,7 +1261,7 @@
    "id": "qwen4_engines_decode",
    "title": "Qwen4 ISTA IQ3_S: native runtime and llama.cpp by MTP drafts (M4 Max 48 GiB)",
    "unit": "tok/s, 600 tokens, greedy, second round of one server run",
-   "note": "Red Lite's native Metal runtime (unreleased dev87 code, every expert resident, the file's own MTP block, two drafts with --mtp-pmin 0.9) and llama.cpp 3a4d304 on Metal (Q8_0 MTP head), 2026-12-23, macOS 27.3.1, context 32768, each server's own log. llama.cpp's text changes with the draft count, the native ids do not. One run per configuration. Nothing measured on 24 GiB.",
+   "note": "Red Lite's native Metal runtime (the dev87 code of that day, a day before release 0.11.0, every expert resident, the file's own MTP block, two drafts with --mtp-pmin 0.9) and llama.cpp 3a4d304 on Metal (Q8_0 MTP head), 2026-12-23, macOS 27.3.1, context 32768, each server's own log. llama.cpp's text changes with the draft count, the native ids do not. One run per configuration. Nothing measured on 24 GiB.",
    "series": [
     "code",
     "Italian prose"

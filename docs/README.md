@@ -32,7 +32,7 @@ records stay) or the M4 Max 48 GiB (development machine). "Tested synthetically"
 The project site, [redlite.alfonsodaniello.it](https://redlite.alfonsodaniello.it/), renders these pages with a
 search (`scripts/dev/build_site.py`).
 
-## Milestones of 0.5 to 0.10
+## Milestones of 0.5 to 0.11
 
 | Milestone | Document |
 |---|---|
@@ -51,7 +51,7 @@ search (`scripts/dev/build_site.py`).
 | dev87 Qwen4 decode past the indexer's top-k: the block scores of a step and of the MTP verify rows on a one-token matrix kernel (verify rows stay bit-identical to single steps); on the M4 Max with two drafts +3.9 % at a 109,264-token prompt, +2.4 % at 71,041, nothing at 29,126 | [REDLITE_DEV87_INDEXER.md](REDLITE_DEV87_INDEXER.md) |
 | dev87 Qwen4 Metal against the CPU reference on 4,200 ids of another text (M4 Max): chunks of 4096 and 2048 give the same result; two expert sets differ with gaps of 1.09e-04 and 1.10e-04 (tolerance 1e-04), 0 argmax mismatches; a hyper-connection read of layer 26 multiplies rounding-level differences by 35 at one token, in the reference itself | [REDLITE_DEV87_PARITY.md](REDLITE_DEV87_PARITY.md) |
 | dev86 the local Qwen4 as a sub-agent: `redlite delegate` (pi behind it, loop guard, tool-call timeout, retries, self-review), the Claude Code skill, the ISTA-DASLab and Swift builds compared on the M4 Max (KL divergence, speed, GPU energy per token), reasoning-effort and speculation sweeps, the xhard suite (ten tasks with hidden tests: no build or effort ahead beyond run-to-run noise), the native server through pi | [REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md) |
-| dev86 Qwen4-35B-A3B: baseline with llama.cpp on the M4 Max (262K context, thinking, MTP), `redlite serve --qwen4`, the native port (experimental): the CPU reference checked against llama.cpp, Metal decode and prefill checked against it, the exact MTP draft, past 2048 positions on the GPU, `redlite serve --qwen4 --native`; llama.cpp stays the default | [REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md) |
+| dev86 Qwen4-35B-A3B: baseline with llama.cpp on the M4 Max (262K context, thinking, MTP), `redlite serve --qwen4`, the native port: the CPU reference checked against llama.cpp, Metal decode and prefill checked against it, the exact MTP draft, past 2048 positions on the GPU, `redlite serve --qwen4 --native`; llama.cpp stays the default | [REDLITE_DEV86_QWEN4_PLAN.md](REDLITE_DEV86_QWEN4_PLAN.md) |
 | dev86 Qwen4 state and test plan: what is usable, implemented or checked and how, and every test still owed (quantization candidates, harder agent suite, long context, 24 GiB, the native port stage by stage) | [REDLITE_DEV86_QWEN4_TESTPLAN.md](REDLITE_DEV86_QWEN4_TESTPLAN.md) |
 | dev85 programming on a 48 GiB Mac: CG2 (59.8 % on Aider's polyglot against 25.2 % for CF2), `--coder`, no GPU allocations off the engine thread | [REDLITE_DEV85_CODING_M4MAX.md](REDLITE_DEV85_CODING_M4MAX.md) |
 | dev77 agent sessions: prefill dominates; the server rewinds to the previous prompt instead of recomputing; 0.9.3 on the M4 Pro | [REDLITE_DEV77_AGENT_PREFILL.md](REDLITE_DEV77_AGENT_PREFILL.md) |
