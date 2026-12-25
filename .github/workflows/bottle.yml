@@ -95,7 +95,15 @@ jobs:
           cp /tmp/redlite-bottle/redlite.rb "$formula"
           sed -i '' 's|root_url ".*"|root_url "file:///tmp/redlite-bottle"|' "$formula"
           sudo rm -rf /Library/Developer/CommandLineTools
-          for x in /Applications/Xcode*.app; do sudo mv "$x" "${x%.app}.off"; done
+          # A renamed Xcode is still found: Homebrew asks Spotlight for the bundle id. Move the bundles into a folder
+          # Spotlight does not index, turn indexing off, and wait until the query finds nothing.
+          sudo mkdir -p /Applications/off.noindex
+          for x in /Applications/Xcode*.app; do sudo mv "$x" /Applications/off.noindex/; done
+          sudo mdutil -a -i off > /dev/null 2>&1 || true
+          for i in $(seq 30); do
+            [ -z "$(mdfind "kMDItemCFBundleIdentifier == 'com.apple.dt.Xcode'" 2>/dev/null)" ] && break
+            sleep 2
+          done
           sudo xcode-select --reset || true
           brew config 2>&1 | tee config.log || true
           grep -qx "CLT: N/A" config.log || { echo "::error::brew still sees the Command Line Tools"; exit 1; }
