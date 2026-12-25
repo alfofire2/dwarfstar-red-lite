@@ -65,10 +65,53 @@ Tests, against the fake backend: `tests/test_native_server_clients.py` (the A2 b
 `test_image_block_becomes_text` in `tests/test_native_server_anthropic.py`, and two checks in the server's
 `--selftest`.
 
+## A3. Overflow error and effort levels
+
+A prompt that does not fit the context is a 400 on both servers, with one message:
+
+`prompt is too long: N tokens > M maximum; start the server with a larger --context`
+
+`N` is the prompt, `M` is the context minus one (one token of room is needed). OpenAI: type `invalid_request_error`,
+code `context_length_exceeded`; Anthropic: type `invalid_request_error`. Claude Code's documentation lists "Prompt is
+too long" among the errors it compacts on. Whether it recognizes this server's message has not been observed; that is
+the integrator's step.
+
+A streaming request that waited in the queue longer than `ping_ms` already has its 200 and its headers, so it gets the
+same error as an `error` event on the open stream. The prompt is not counted before the request is queued.
+
+`max_tokens` past the context is no longer a refusal on `redlite-server` (Qwen3-Next): as on the Qwen4 server, the
+answer stops at the context's end with finish reason `length` (`max_tokens` on `/v1/messages`). Agent clients send
+`max_tokens` 32000, which failed every request at a context of 4096 or 32768, and compacting could not help.
+
+Effort levels on the Qwen4 template, mapped in `rl_server_qwen4_effort` so that the sampling preset, the thinking state
+and the rendered prompt agree:
+
+| Sent | `/v1/chat/completions` (`reasoning_effort`) | `/v1/messages` (`output_config.effort`) |
+| --- | --- | --- |
+| `none`, `off` | off | ignored (default) |
+| `minimal` | `low` | `low` |
+| `low`, `high`, `xhigh` | as sent | as sent |
+| `medium` | as if not sent: `high`, or off with `enable_thinking` false | ignored (default) |
+| `max` | `xhigh` | `xhigh` |
+| any other | 400, `supported levels: low, high, xhigh` | ignored (default) |
+
+llama.cpp behind `redlite serve --qwen4` is not mapped: its template code refuses `medium` itself.
+
+One line of the core changed beyond the plan, which expected none there: the OpenAI error of a request that was not
+streamed had type `server_error` for an overflow, because the status is still the internal value 1400 when
+`send_json_error` picks the type. It now says `invalid_request_error`, as the streamed error event already did.
+`test_overflow_wording_on_both_apis` found it.
+
+Tests, against the fake backend: the A3 block of `tests/test_native_server_clients.py` (both APIs, the queued stream,
+the effort table, the 400; `test_both_servers_have_the_same_overflow_rule` reads the two real server CLIs' source),
+`test_unknown_effort_is_a_400` in `tests/test_native_server_qwen4.py`, and two updated checks in
+`tests/test_native_server_anthropic.py`. The fake with `--tool-format qwen4` now refuses an unknown effort, as the real
+backend does.
+
 ## Scope boundary
 
-Implemented: A1, A2. Tested without a model, on the Apple M4 Max (CPU only): the protocol tests above, all
-`tests/test_native_server*.py` (for A2 also against an ASan and UBSan build of the fake server), `make test`, and the
+Implemented: A1, A2, A3. Tested without a model, on the Apple M4 Max (CPU only): the protocol tests above, all
+`tests/test_native_server*.py` (for A2 also against an ASan and UBSan build of the fake server; not repeated for A3), `make test`, and the
 build of the two real servers. Not run: a real model, a real
 client, `scripts/dev/local_ci.sh` (the track runs it once before the branch is handed over). Nothing was measured.
 
@@ -81,6 +124,10 @@ client, `scripts/dev/local_ci.sh` (the track runs it once before the branch is h
 - Images, documents and unknown content blocks no longer fail a request on the native servers: the model reads a line
   saying that they were left out. Bodies may have 32 MiB (8 before), `\u0000` in a string is read as U+FFFD, and a
   refused request leaves a line in the server's log.
+- A prompt that does not fit now answers `prompt is too long: N tokens > M maximum`, the wording Claude Code's
+  documentation lists for compaction; `redlite-server` no longer refuses a request whose `max_tokens` goes past the
+  context: the answer stops at its end, as on the Qwen4 server; the Qwen4 server accepts the efforts minimal, medium
+  and max.
 
 ### CLAUDE.md
 
