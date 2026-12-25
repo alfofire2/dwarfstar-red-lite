@@ -6,7 +6,8 @@
 
 One server, its footprint when idle, one prompt with three passphrases hidden in it (64 tokens), a second turn
 (300 tokens), the footprint sampled twice a second and the kernel's own lifetime maximum. The server is killed above
---limit-gib of footprint or when swap grows by more than 1 GiB. Writes TAG.json, TAG.server.log and the two
+--limit-gib of footprint or when swap grows by more than 1 GiB; the run then fails, as it does when the server ends
+with a code other than 0 or when something already listens on --port. Writes TAG.json, TAG.server.log and the two
 footprint listings (those hold full paths) into --out.
 
 The prompt is that of needle_check.py, and the C sources the needles sit in belong to the checkout of --needle:
@@ -23,6 +24,7 @@ import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -88,6 +90,20 @@ def short_cmd(cmd: list[str]) -> list[str]:
     return [Path(c).name if "/" in c else c for c in cmd]
 
 
+def no_home(text: str) -> str:
+    """The home directory cut to ~ in free text (--env values, the server log's tail), for the same reason."""
+    return text.replace(str(Path.home()), "~")
+
+
+def port_busy(port: int) -> bool:
+    """Something already listens: its /health would answer for a server that is not ours."""
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=1).close()
+        return True
+    except OSError:
+        return False
+
+
 def load_needle(path: str):
     spec = importlib.util.spec_from_file_location("needle", path)
     module = importlib.util.module_from_spec(spec)
@@ -106,11 +122,19 @@ def selftest(needle: str) -> int:
     assert len(nd.NEEDLES) == 3 and all(n.split()[-1] in prompt for _, n in nd.NEEDLES)
     assert short_cmd(["/a/b/server", "/m/x.gguf", "--state-dir", "/tmp/s0/", "--port", "1"]) == \
         ["server", "x.gguf", "--state-dir", "s0", "--port", "1"]
+    assert no_home(f"P={Path.home()}/a/b") == "P=~/a/b"
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        port = s.getsockname()[1]
+        assert port_busy(port)
+    assert not port_busy(port)
     print("qwen4_ctx_mem selftest: OK")
     return 0
 
 
 def run(a: argparse.Namespace) -> int:
+    if port_busy(a.port):
+        print(f"qwen4_ctx_mem: something already listens on 127.0.0.1:{a.port}; stop it or pass --port", file=sys.stderr)
+        return 1
     nd = load_needle(a.needle)
     a.out.mkdir(parents=True, exist_ok=True)
     log = a.out / f"{a.tag}.server.log"
@@ -123,7 +147,7 @@ def run(a: argparse.Namespace) -> int:
     cmd += a.server_arg
     env = dict(os.environ)
     env.update(e.split("=", 1) for e in a.env)
-    out = {"tag": a.tag, "cmd": short_cmd(cmd), "env": a.env, "swap_before_mib": swap_mib(), "vm_before": vm(),
+    out = {"tag": a.tag, "cmd": short_cmd(cmd), "env": [no_home(e) for e in a.env], "swap_before_mib": swap_mib(), "vm_before": vm(),
            "requests": []}
     state = {"peak": 0, "max": 0, "wired": 0.0, "stop": False, "killed": None}
 
@@ -163,7 +187,7 @@ def run(a: argparse.Namespace) -> int:
         threading.Thread(target=watch, daemon=True).start()
         for _ in range(600):
             if srv.poll() is not None:
-                raise RuntimeError("server exited: " + log.read_text(errors="replace")[-500:])
+                raise RuntimeError("server exited: " + no_home(log.read_text(errors="replace"))[-500:])
             try:
                 urllib.request.urlopen(f"http://127.0.0.1:{a.port}/health", timeout=1)
                 break
@@ -195,7 +219,7 @@ def run(a: argparse.Namespace) -> int:
         out["vm_after"] = vm()
         rc = 0
     except Exception as e:
-        out["error"] = f"{type(e).__name__}: {e}"
+        out["error"] = no_home(f"{type(e).__name__}: {e}")
     finally:
         state["stop"] = True
         if srv.poll() is None:
@@ -213,7 +237,8 @@ def run(a: argparse.Namespace) -> int:
                exit=srv.returncode)
     (a.out / f"{a.tag}.json").write_text(json.dumps(out, indent=1))
     print(json.dumps({k: v for k, v in out.items() if k != "requests"}, indent=1))
-    return rc
+    # a clean stop exits 0 on the SIGINT above; anything else, or a guard kill after the last request, fails the run
+    return 1 if state["killed"] or srv.returncode != 0 else rc
 
 
 def main() -> int:
