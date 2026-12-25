@@ -129,6 +129,10 @@ At a context of 262144 the partials take about 64 MiB less (computed), and a pre
 455 tokens instead of 910, as it always did at 131072. `attn_blocks` is fixed when the model is opened and must not follow
 the state's capacity later: with too few blocks the prefill picks other kernels, and the outputs change.
 
+**When the attention partials or the prefill's group size are touched**, run
+`RL_QWEN4_LONG_TEST=262100 .deps/redmetal/redlite-qwen4-metal-test` too: the default suite runs its long context below
+131072, so it cannot notice a wrong group size above it (found by the review of C1 with a mistake put in on purpose).
+
 Checks without a model (2026-12-25): apart from the counters of the added steps and the new test's own line, the output of
 `redlite-qwen4-metal-test` is the same line for line as before the fixes, worst differences included. With
 `RL_QWEN4_LONG_TEST=262100`, where the grouping changes, the lines of the long context test are the same too.
@@ -169,6 +173,7 @@ below is 16384, which was the default while the checks and measurements ran.
 - **A failure** returns `attention cache allocation failed (N positions)` and leaves the session as it was, at its old
   capacity and position. Buffers already replaced stay longer, and the next grow skips them. What the server does with it is
   unchanged: the request ends with an error, and a stored state whose load fails is deleted.
+  A copy that fails adds its reason after that text (`...: copy: REASON`); no test reaches that branch.
 
 `RL_QWEN4_GROW_LOG=1` prints one line per grow. For tests, `RL_QWEN4_GROW_MAX=N` refuses a grow past N positions and
 `RL_QWEN4_GROW_FAIL=K` makes the K-th buffer of a grow fail. `rl_qwen4_metal_stats` has `state_positions`, `state_grows`,
@@ -186,7 +191,8 @@ Without a model:
 `grow_check` makes the same calls with the whole context from the start and with a step of 8 in a context of 45: chunks, MTP
 fills, steps, verify passes that straddle a grow, a rewind past three grows, a state saved and loaded after a restart, the last
 position. All 54 rows of logits and the saved state are the same bits. `grow_fail_check` makes a grow fail before it starts
-and at its first, third and sixth buffer. The third run of the suite prints the same lines as the first, worst differences
+and at its first, third and sixth buffer. It also loads a stored state: one with a wrong `with_mtp` and one a byte short are
+refused and grow nothing, and a good one whose grow fails is refused with the session still usable. The third run of the suite prints the same lines as the first, worst differences
 included.
 
 Two mistakes put in on purpose, to see that the test finds them:
@@ -247,7 +253,8 @@ only about 10 MiB of that layer have not grown yet, so a grow one buffer at a ti
 0.21 GiB (computed). Measured: 0.33 without `--mtp`, 0.26 with it. The rest fits the late release of the probe above: the K
 buffer replaced just before can still be counted. The plan put this transient at 256 MiB, but its limit of 0.1 GiB leaves
 no room for it. By the plan's rule the default is therefore 0. Turning the step on by default means accepting about 0.3 GiB
-more at the peak of a full context, for 4.77 GiB less at 21,579 tokens.
+more at the peak of a full context, for 4.77 GiB less at 21,579 tokens. The default stays 0 for now: it is the
+integrator's later decision, and it waits for the speed pairs of "Speed" on a machine at its normal speed.
 
 ## The pause of a grow
 
@@ -273,44 +280,14 @@ The second series, at 17:01: a discarded run, then three pairs, alternated. Same
 | Prefill of 21,579 tokens | 454.3 tok/s (443.5 to 458.1) | 462.6 tok/s (425.2 to 463.5) | +1.8 % |
 | Decode of the second turn, 300 tokens | 48.2 tok/s (47.6 to 48.8) | 48.7 tok/s (48.5 to 48.8) | +1.0 % |
 
-By the plan's rule (no more than 2 % below) the step passes: no measurable cost. **With a reservation:** a plain decode gave
-76.4 tok/s right before the series and 20.8 right after it, and the runs are steady but well below run `c1b` of the same
-morning (768 and 73.5 tok/s). The pairs can be compared with each other, not with other records.
+No difference was seen between the whole context and the growing state, on a slowed machine. **The speed rule (no more
+than 2 % below) is not settled:** a plain decode gave 76.4 tok/s right before the series and 20.8 right after it, and the
+runs are steady but well below run `c1b` of the same morning (768 and 73.5 tok/s). The three pairs must be repeated on a
+machine at its normal speed before the step is turned on by default.
 
-## Entries for shared files
-
-CHANGELOG (Unreleased):
-
-- dev88: `scripts/dev/qwen4_ctx_mem.py` repeats the memory measurements of the Qwen4 server's context, and
-  `scripts/dev/metal_buffer_probe.m` measures what a shared Metal buffer costs (`docs/REDLITE_DEV88_MEMORY.md`).
-- dev88: Qwen4 Metal: the indexer's block scores are sized from the positions in use; an MTP input buffer replaced by a
-  longer one is released; the attention partials of a context above 131072 take no more than at 131072; the copy to the CPU
-  reference waits for the MTP block's steps in flight.
-- dev88: `redlite-qwen4-server` and `redlite-qwen4` can take memory for the context in use (`RL_QWEN4_GROW=16384`, opt-in;
-  unset, the whole context at the first prompt as before): at a 131072 context a 21,579-token prompt peaks at 21.25 GiB
-  instead of 26.02 (M4 Max 48 GiB), outputs bit-identical. A full context peaks about 0.3 GiB higher while the state grows
-  for the last time (`docs/REDLITE_DEV88_MEMORY.md`).
-
-CLAUDE.md (Commands):
-
-```
-python3 scripts/dev/qwen4_ctx_mem.py ...   # dev88: footprint of redlite-qwen4-server over one needle prompt and a second turn, with a guard (docs/REDLITE_DEV88_MEMORY.md)
-RL_QWEN4_GROW=0|N ...   # dev88 opt-in: the Qwen4 Metal state for the whole context at open (default) / grown in steps of N positions (16384 measured, bit-identical); RL_QWEN4_GROW_LOG=1 prints each grow, RL_QWEN4_GROW_MAX=N and RL_QWEN4_GROW_FAIL=K make one fail (tests); with a small N qwen4_metal_check.sh --long (1024) and qwen4_server_check.py (128, --state 1024) fail unless the state grew
-```
-
-ROADMAP: whether `RL_QWEN4_GROW=16384` becomes the default is open: the numbers are in "Memory".
-
-FINDINGS and README: FINDINGS names no footprint of the native server. The README's line "Context 131072: the server peaks at
-26.2 GiB (22.8 at" and ROADMAP's "26.2 GiB at its peak with MTP" stay true while the default is 0.
-
-WHAT_DID_NOT_WORK:
-
-- dev88: a footprint difference taken from before a process's first command buffer holds 161 MiB that Metal keeps after
-  every buffer is released (M4 Max, macOS 27.3.1, 2026-12-25; the same at 256, 1024 and 2048 MiB). The plan's "given back"
-  test, at most 5 % of three 1024 MiB buffers (154 MiB), reads it as not given back.
-- dev88: a Qwen4 state that grows one buffer at a time (`RL_QWEN4_GROW=16384`) is not the default: with 128,421 tokens at
-  context 131072 its footprint peaked at 26.47 GiB against a limit of 26.4, and without `--mtp` 0.32 GiB above the whole
-  context at open against a limit of 0.1. The old K or V buffer (224 MiB) and the new one exist together during the last grow,
-  and Metal gives a released buffer back late (M4 Max, 2026-12-25).
-- dev88: a count of log lines anchored at the start of the line missed 5 of 8: standard output, buffered, and standard error
-  went to one file, so a line of the second started in the middle of one of the first.
+What was seen after the runs ended (M4 Max 48 GiB, 2026-12-25): from a full wake at 12:27 the GPU of this Mac stayed in
+its lowest performance states during decode (P1 to P4 of 15, 3.4 to 7.6 W where normal decode draws about 38 to 40 W; a
+token's command buffer took 44.7 ms of GPU time instead of about 12), with the die at 41 C, no thermal pressure reported,
+low power mode off and the CPU at full speed; plain decode read 20 to 45 tok/s instead of about 74. The cause is not
+known. So every time on this page taken between 12:28 and the evening of 2026-12-25 is a time on a held-back GPU; the
+footprints (GiB) and the bit-identity results are not affected.
