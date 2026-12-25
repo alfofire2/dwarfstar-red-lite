@@ -181,8 +181,7 @@ The dev45 run is not dated in the text: its record carries no date (git dates it
 ## G3
 
 The first screen of the README and of the site now shows two things as equals: the 80B model on a 24 GiB Mac and the
-Qwen4 coding worker on a 48 GiB Mac, with a table of what runs on which Mac. The social card was rendered again. No
-second reader has read this package. Line numbers below are those of the commit that adds this section.
+Qwen4 coding worker on a 48 GiB Mac, with a table of what runs on which Mac. The social card was rendered again. An independent review read it; see *Reviewer's findings on G3 and G4*. Line numbers below are those of the commit that adds this section.
 
 | Text | Record that settles it |
 |---|---|
@@ -247,8 +246,7 @@ in the meta description and the h1, and the parts of the quick starts the review
 
 The two command blocks at the top of "Install" were each run once from a clean shell: 2026-12-25, Apple M4 Max 48 GiB,
 macOS 27.3.1, with the release tarball of v0.11.0 (`env -i`, `zsh -f`, a temporary `HOME`, under the GPU lock). The
-Homebrew lines were not run (Homebrew path: not run). These runs check commands: no speed is quoted from them. No
-second reader has read this package. Line numbers below are those of the commit that adds this section.
+Homebrew lines were not run (Homebrew path: not run). These runs check commands: no speed is quoted from them. An independent review read it; see *Reviewer's findings on G3 and G4*. Line numbers below are those of the commit that adds this section.
 
 | Text | Record that settles it |
 |---|---|
