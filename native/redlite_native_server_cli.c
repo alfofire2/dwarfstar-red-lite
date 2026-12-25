@@ -8,7 +8,8 @@
  *                  [--max-tokens N] [--temperature T] [--top-k K] [--top-p P] [--queue N]
  *                  [--no-reuse] [--cpu] [--api-key-file FILE]
  *
- * POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false), GET /v1/models, GET /health.
+ * POST /v1/chat/completions, POST /v1/messages (Anthropic; stream true/false) and /v1/messages/count_tokens,
+ * GET /v1/models, GET /health.
  * Requests run one at a time in arrival order (FIFO queue in the server core; dev56 --parallel 2: two at a time,
  * each with its own engine slot, their decode steps paired into one pass). The engine
  * remembers the token ids its state holds (prompt + every generated token that was fed
@@ -180,6 +181,18 @@ static int ttft_emit(void *user, const char *bytes, size_t len) {
     return t->emit(t->sink, bytes, len);
 }
 
+/* dev88: rl_server_backend.count_tokens: the template and the tokenizer only (it runs beside a generation) */
+static int engine_count_tokens(void *user, const rl_chat_request *req, uint32_t *tokens, int *status, char *error, size_t cap) {
+    const engine_ctx *c = (const engine_ctx *)user;
+    (void)status;   /* no request error of its own: the template takes every effort */
+    char *prompt = rl_server_prompt(req, c->tool_format);
+    const int32_t count = prompt ? rl_tokenizer_encode(c->tokenizer, prompt, strlen(prompt), 1, NULL, 0, error, cap) : -1;
+    free(prompt);
+    if (count < 0) { if (!error[0]) snprintf(error, cap, "out of memory"); return 0; }
+    *tokens = (uint32_t)count;
+    return 1;
+}
+
 static int engine_generate(void *user, const rl_chat_request *req, rl_server_emit_fn emit, void *sink,
                            rl_server_result *result, int *status, char *error, size_t cap) {
     engine_ctx *c = (engine_ctx *)user;
@@ -189,13 +202,15 @@ static int engine_generate(void *user, const rl_chat_request *req, rl_server_emi
     const int32_t needed = rl_tokenizer_encode(c->tokenizer, prompt, strlen(prompt), 1, NULL, 0, error, cap);
     if (needed <= 0) { free(prompt); if (needed == 0) { *status = 400; snprintf(error, cap, "empty prompt"); } return 0; }
     result->prompt_tokens = (uint32_t)needed;
-    if ((uint64_t)needed + req->max_tokens > c->info->context) {
+    const uint32_t context = c->info->context;
+    if ((uint32_t)needed >= context) {
         free(prompt);
         *status = RL_SERVER_CONTEXT_EXCEEDED;
-        snprintf(error, cap, "prompt (%d tokens) + max_tokens (%u) exceed the server context (%u); start the server with a larger --context",
-            needed, req->max_tokens, c->info->context);
+        snprintf(error, cap, "prompt is too long: %d tokens > %u maximum; start the server with a larger --context", needed, context - 1u);
         return 0;
     }
+    /* the answer stops at the context's end (finish_reason "length") */
+    const uint32_t max_tokens = req->max_tokens < context - (uint32_t)needed ? req->max_tokens : context - (uint32_t)needed;
     uint32_t *ids = (uint32_t *)malloc((size_t)needed * sizeof(uint32_t));
     if (!ids) { free(prompt); snprintf(error, cap, "out of memory"); return 0; }
     const int32_t encoded = rl_tokenizer_encode(c->tokenizer, prompt, strlen(prompt), 1, ids, (size_t)needed, error, cap);
@@ -296,7 +311,7 @@ static int engine_generate(void *user, const rl_chat_request *req, rl_server_emi
         generated++; \
         rl_sampler_accept(&sampler, (tok)); \
         if (!ttft_emit(&ts, piece_, (size_t)n_)) { fin = 1; break; } \
-        if (generated >= req->max_tokens) { result->finish_length = 1; fin = 1; break; } \
+        if (generated >= max_tokens) { result->finish_length = 1; fin = 1; break; } \
     } while (0)
     const int spec = (c->speculate || c->lookup) && c->backend == RL_BACKEND_GPU &&
                      (!c->mtp_max_context || start_position <= c->mtp_max_context) && !other_busy(c, k);
@@ -362,7 +377,7 @@ static int engine_generate(void *user, const rl_chat_request *req, rl_server_emi
             generated++;
             rl_sampler_accept(&sampler, next);
             if (!ttft_emit(&ts, piece, (size_t)n)) break;           /* client gone, Ctrl-C or stop sequence */
-            if (generated >= req->max_tokens) { result->finish_length = 1; break; }
+            if (generated >= max_tokens) { result->finish_length = 1; break; }
             if (!(r = eng_step(c, k, next, S->logits, generated, &st, error, cap))) { ok = 0; break; }
             S->history[S->history_len++] = next;                     /* fed back: part of the state */
             if (r == 2) paired++; else gpu_routed += st.speculative;
@@ -433,7 +448,8 @@ static void usage(FILE *out) {
         "  --parallel N        dev56: 1 or 2 requests at the same time (2 needs --cache-mib full; their decode steps run\n"
         "                      as one pass over the weights, MTP only while one request is decoding; default 1)\n"
         "  --cpu               use the CPU oracle backend (slow; the only backend off macOS)\n\n"
-        "Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false), GET /v1/models, GET /health\n");
+        "Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false) and /v1/messages/count_tokens,\n"
+        "GET /v1/models[/ID], GET /health\n");
 }
 
 static int parse_u32(const char *s, uint32_t *out) {
@@ -460,6 +476,7 @@ int main(int argc, char **argv) {
     const char *model = argv[1];
     rl_server_config scfg;
     rl_server_config_default(&scfg);
+    scfg.ping_ms = 10000u;   /* dev88: as the Qwen4 server */
     rl_engine_config cfg;
     rl_engine_config_default(&cfg);
     int reuse = 1;
@@ -593,7 +610,7 @@ int main(int argc, char **argv) {
     }
     int rc = 1;
     {
-        rl_server_backend backend = {&ctx, "qwen3-next-80b-a3b-redlite", engine_generate, ctx.tool_format};
+        rl_server_backend backend = {.ctx = &ctx, .model_id = "qwen3-next-80b-a3b-redlite", .generate = engine_generate, .count_tokens = engine_count_tokens, .tool_format = ctx.tool_format, .context = ctx.info->context, .version = REDLITE_VERSION};
         if (rl_server_run(&scfg, &backend, &g_stop, error, sizeof(error))) rc = 0;
         else fprintf(stderr, "server failed: %s\n", error);
     }

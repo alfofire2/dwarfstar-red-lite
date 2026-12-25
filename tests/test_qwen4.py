@@ -1,5 +1,8 @@
 """dev86: Qwen4-35B-A3B in the launcher (model-free: file selection, the llama-server command, pi's provider)."""
 import io
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -280,6 +283,15 @@ class Qwen4Tests(unittest.TestCase):
                 self.assertIn("--api-key-file FILE", err.getvalue())
             for host in ("127.0.0.1", "localhost", "::1", "127.0.0.2"):
                 self.assertIn("redlite-qwen4-server", dry_run("--native", "--host", host))
+            # dev88: the server takes the last --host, also one among the engine arguments
+            for extra in (["--engine-args", "--host", "0.0.0.0"],
+                          ["--engine-args", "--host", "127.0.0.1", "--host", "mac.local"]):
+                with self.subTest(extra=extra), mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                        self.assertRaises(SystemExit):
+                    dry_run("--native", *extra)
+                self.assertIn("--api-key-file FILE", err.getvalue())
+            dry_run("--native", "--host", "0.0.0.0", "--engine-args", "--host", "127.0.0.1")
+            dry_run("--native", "--engine-args", "--host", "0.0.0.0", "--api-key-file", str(key))
             text = dry_run("--native", "--host", "0.0.0.0", "--api-key-file", str(key))
             self.assertIn(f"--api-key-file {key.resolve()}", text)
             self.assertNotIn("placeholder", text)   # the path goes to the server, never the key
@@ -304,6 +316,16 @@ class Qwen4Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ModelsFolderTests(unittest.TestCase):
+    def test_models_folder_is_absolute(self):
+        # dev88: a login service starts in /, so no path on its command line may be relative
+        root = Path(__file__).resolve().parents[1]
+        r = subprocess.run([sys.executable, "-c", "from redlite import cli; print(cli.NATIVE_MODELS_DIR)"], cwd=root,
+                           env={**os.environ, "REDLITE_MODELS": "models", "PYTHONPATH": str(root)},
+                           capture_output=True, text=True, check=True)
+        self.assertTrue(r.stdout.strip().startswith("/"), r.stdout)
 
 
 class InstalledLayoutTests(unittest.TestCase):

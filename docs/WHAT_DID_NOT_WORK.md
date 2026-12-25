@@ -226,6 +226,14 @@ them.
 
 ## Correctness traps (found, fixed or guarded)
 
+- **A launchd `KeepAlive` job around a server that loads its model before it binds its port reloads the model for ever
+  on a taken port** (dev88, found by reading, never run). `redlite-qwen4-server` also checks `--state-dir` only after
+  the load. `redlite service install` refuses `--native` until the bind comes first (B1).
+
+- **llama-server with a key file that holds no usable line serves without a key** (dev88, found in review). At the
+  Qwen4 pin `--api-key-file` skips empty lines and `#` lines, and with no key left the middleware asks for none.
+  `redlite serve` checked only that the file exists; it now checks its content (`docs/REDLITE_DEV88_SERVICE.md`).
+
 - **`redlite-engine tokenize --text` output is not just ids** (dev81). It prints at most 16,384 ids on its first
   line, then one line per token with its id and its text. Taking every number in that output built a 34K-token text
   whose second half repeated the first. A KV-cache comparison on it gave perplexity 1.06 and meaningless agreement.
@@ -528,6 +536,44 @@ them.
 - **llama.cpp's renderer goes through nlohmann JSON (dev86).** Rendering Qwen4 tool-call arguments with the Qwen3
   server's number printer gave different ids from llama.cpp for `1E5` (llama.cpp: `100000.0`), `1e20` (`1e+20`),
   `0.000012` (`1.2e-05`) and `-0` (`0`). The Qwen4 path prints numbers as nlohmann does; the Qwen3 path is unchanged.
+- **Renaming Xcode.app does not hide it from Homebrew (dev88 F3, trap).** The bottle workflow's pour test removes the
+  Command Line Tools and renamed `/Applications/Xcode*.app`; `brew config` then said `CLT: N/A` but
+  `Xcode: 26.3 => /Applications/Xcode_26.3.off/Contents/Developer` on the three hosted images (run 51725093597,
+  2026-12-25): Homebrew asks Spotlight for the bundle id. Moving the bundles into a `.noindex` folder, turning indexing
+  off and waiting until `mdfind` finds nothing gives `Xcode: N/A` (run 51736174707: the three pours pass).
+- **A `tests` package in the user site-packages hides the repository's `tests/` (dev88 F1, trap).** On the development
+  Mac `python3 -m unittest tests.NAME` cannot import any test module; `PYTHONNOUSERSITE=1` does, and `make test` uses
+  discover and is not affected.
+- Keeping the stream alive during a tool call by calling `sse_ping` from the capture branch alone is wrong: text writes
+  did not update `last_ms`, so a ping goes out at the start of every call that follows more than `ping_ms` of text
+  (1 ping instead of none in `test_no_ping_when_text_went_out_less_than_ping_ms_ago`, scratch build, 2026-12-25).
+  Every byte sent now updates it, in `sse_send`.
+- A shell block meant to be pasted must have no inline comments: interactive zsh, the macOS default, does not treat `#`
+  as a comment, and the Claude Code recipe's first block set no variable there (an apostrophe in a comment left a quote
+  open; `zsh -f -i`, 2026-12-25).
+- **A test that expects no ping assumes a fast machine (dev88, trap).**
+  `test_no_ping_when_text_went_out_less_than_ping_ms_ago` let a tool call of about 0.6 s be written under a ping
+  interval of 2 s. On GitHub's macOS runner the server tests of `make sanitize` took 225 s (about 60 s on the M4 Max),
+  the call took over 2 s and one ping went out (2026-12-25). The interval is now ten times the call. A test whose
+  pass depends on something finishing within a time needs that margin there; tests that expect at least N pings get
+  more of them on a slow machine and are safe.
+- **A client that stops reading costs two write timeouts on Linux, one on macOS (dev88, trap).** The server drops such
+  a client when a `send` with `SO_SNDTIMEO` gives up. Linux returns the part of the bytes that went out when the
+  timeout runs out, so `send_all` sends the rest and waits a whole timeout again; macOS waits before it sends any byte
+  of a small event and fails once. `test_a_client_that_stops_reading_is_dropped` (`--write-timeout 3`) allowed 5.5 s
+  and took 6.6 s on GitHub's Linux runner with the ASan build (2026-12-25, the branch's first run there: every earlier
+  run was on the M4 Max). The test now allows two timeouts; the servers run on macOS only, so the code is unchanged.
+  A send that sees the stop flag and counts its own idle time would end both this and the Ctrl-C wait of
+  `docs/ROADMAP.md`.
+- **A test's `http.server.HTTPServer` binds slowly on GitHub's macOS runner (dev88, trap).** `HTTPServer.server_bind()`
+  calls `socket.getfqdn()` on the address it binds, a reverse lookup of 127.0.0.1 that takes 9 ms on the development
+  Mac (M4 Max). On GitHub's macOS runner the fake engine of `tests/test_xhard_run.py` was not answering within that
+  test's 30 s deadline: `main`'s macOS job failed on it at 1fc2525 (at 8d3d53c, where the tests arrived, no runner took
+  the job), and `make test` took 411 s there for 351 tests, against 177 s for the 291 tests of f62779c. With the fake
+  servers bound without the lookup (`tests/quick_http.py`; a plain `socketserver.TCPServer` for the fake that is a
+  process of its own) the same 351 tests took 188 s on that runner and the deadline held (2026-12-25, run
+  51778829570). Only the totals were measured there, not one lookup. Two pull requests had been merged on the Linux
+  check alone: after a merge, read `main`'s run.
 
 ## Not reached, blocked or not attempted
 

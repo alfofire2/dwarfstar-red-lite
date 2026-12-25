@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+**Tokenizer (dev88).**
+
+- **One very long word no longer holds a server for minutes.** The BPE merge loop rescanned the whole word for every
+  merge. Words of 64 symbols or more are now merged with a heap, the same merges in O(n log n): on the Apple M4 Max /
+  48 GiB (2026-12-25, one run each, other jobs running) a 200,000-letter word took 0.22 s against 664 s. The ids are
+  the same as the scan's and as llama.cpp's on what was checked. `RL_TOK_HEAP_MIN=N` moves the threshold
+  (`docs/REDLITE_DEV88_TOKENIZER.md`, check `scripts/dev/tokenizer_bpe_check.py`).
+
 Pages, one help string and the site builder, after release 0.11.0; nothing in the runtimes changed.
 
 - **The project site describes release 0.11.0.** The landing page's Qwen4 section and its two Qwen4 answers (the visible
@@ -30,6 +38,103 @@ Pages, one help string and the site builder, after release 0.11.0; nothing in th
   behind the gate the later runs gave 8, 10 and 6 of 10 (7 with `--kv f16`), where the summary named only the 6. The
   Anthropic endpoint was tried with one Claude Code task and not with an Anthropic SDK client, which the release
   notes left out.
+
+**Clients of the native servers (dev88 track A).** `redlite-server` and `redlite-qwen4-server` for agent clients
+(`docs/REDLITE_DEV88_CLIENTS.md`). Tested without a model, on the server core both share (fake backend; the two official
+Python SDKs included). On a model, on the M4 Max 48 GiB on 2026-12-25: after the reviews, the Qwen4 server check (with
+one `count_tokens` answer equal to the usage of the same body), its disconnect check and the Qwen3-Next server check
+passed; before them, the Qwen4 state check, the disconnect check with two MTP drafts and the Qwen3-Next quick regression
+(57 of 57, one MTP check skipped). No agent client (Claude Code, pi) was run.
+
+- **Pings during tool calls:** both servers ping a streaming client while the model writes a tool call; `redlite-server`
+  now pings too (after 10 s of silence while it writes a tool call or waits in the queue; not while it reads a prompt).
+- **Images and documents:** they and unknown content blocks no longer fail a request: the model reads a line saying that
+  they were left out. Bodies may have 32 MiB (8 before), `\u0000` in a string of a request is read as U+FFFD, and a
+  refused request leaves a line in the server's log.
+- **Overflow and efforts:** a prompt that does not fit answers `prompt is too long: N tokens > M maximum`, the wording
+  Claude Code's documentation lists for compaction; `redlite-server` no longer refuses a request whose `max_tokens` goes
+  past the context (the answer stops at its end, as on the Qwen4 server); the Qwen4 server accepts the efforts minimal,
+  medium and max.
+- **Usage:** `/v1/messages` separates reused prompt tokens (`cache_read_input_tokens`) from new ones, so `input_tokens`
+  alone is no longer the whole prompt; `stream_options.include_usage` is honoured.
+- **Model information:** `/v1/models` reports `context_length`, `max_completion_tokens` (the context) and
+  `default_max_tokens`, `GET /v1/models/ID` exists, `/health` reports version, model, context, queue length and whether a
+  request runs (still without a key).
+- **`POST /v1/messages/count_tokens`** on both native servers, with the server's own template and tokenizer, on a thread
+  of its own (two at a time; a rendered prompt over 8 bytes per token of the context, and over 1 MiB, is a 413).
+- **Clients that leave:** a client that disconnects is noticed within 250 ms of generation on every path, and one that
+  stops reading is dropped after 30 s. Behaviour change: a client that shuts down only its sending side and waits for
+  the answer now gets none, because TCP does not tell that from a client that exited. The Qwen4 server stops reading a prompt when its client leaves, and the same
+  request again goes on from there.
+- **Bounds on a request:** requests are read on up to 8 threads of their own, so a slow client no longer holds
+  `/health` or other requests; a further connection waits in the listen backlog, and gets a 503 after 1 s without a free
+  reader. The headers must arrive within 10 s; a body must keep arriving at 16 KiB per second and may fall behind by
+  10 s (at worst 34 minutes for 32 MiB, with a valid key only); the body of a refused request is read for 1 s without a valid key, and otherwise while it keeps coming
+  (at most 5 s of silence, 30 s in all). Before, one byte per second held the server and Ctrl-C did nothing. At most
+  1,000,000 JSON values per body; refusal lines in the log are cut and limited; `Expect: 100-continue` is answered.
+  Eight slow connections still occupy every reader until their deadlines, and the server is still not meant for an
+  untrusted network.
+- **`tests/test_native_server_sdk.py`** runs the official OpenAI and Anthropic SDKs against the server core.
+- **`redlite serve --qwen4 NAME --native`** asks for a key also when `--host` beyond loopback comes through
+  `--engine-args`.
+
+**Release tools and CI (dev88 track F).** Tested without a model; on GitHub the new `ci.yml` passed on `main` and a dry
+run of `bottle.yml` built a bottle of 0.11.0 and poured it on three macOS images without developer tools; no bottle was
+published and no release was made with the script (`docs/REDLITE_DEV88_RELEASE.md`).
+
+- **`scripts/release.sh check|build|publish`:** a release is refused from a branch other than `main`, a dirty or stale
+  checkout, disagreeing versions, a missing changelog heading, a misplaced tag, an existing dist file or without a
+  hosted CI pass.
+- **Hosted CI:** pushes run only on `main` (pull requests as before), `main` runs are not cancelled, the three tests
+  that were skipped run, the macOS job packages the release on `main`.
+- **`main`'s macOS job was red at 1fc2525:** two tests waited 30 s for a fake server that Python's `HTTPServer` binds
+  slowly on GitHub's macOS runner (it looks up the name of its address). The tests' fake servers bind without the
+  lookup (`tests/quick_http.py`): `make test` on that runner went from 411 s to 188 s and passes.
+- **A `bottle` workflow** (manual) builds and pour-tests a Homebrew bottle; `brew_formula.py` keeps a bottle block for
+  the same tarball; the formula asks for macOS 14 or later.
+- **Start-time checks:** below Python 3.10 the launcher stops with one line; `redlite doctor` warns on macOS older than
+  14 and reports `macos` in `--json`.
+
+**Login service and remote use (dev88 track B).** Tested without launchd and without a model; nothing was installed,
+and the hand tests are the owner's (`docs/REDLITE_DEV88_SERVICE.md`).
+
+- **`redlite service install | uninstall | status | restart | logs`:** `redlite serve --qwen4` as a login service
+  (launchd). `redlite delegate` waits for a loaded service instead of starting a second server.
+- **No `--native` service yet:** `service install` refuses it until dev88 B1, because that server loads its model
+  before it takes its port. `--host localhost` is installed as `127.0.0.1`, `--host ::1` is refused, and so are
+  `--hf-token`, `-hft` and `--api...` options other than `--api-key-file`.
+- **`uninstall` and `install` tell the truth about a job that stays loaded** (a failed `bootout`, a start that never
+  answered, another server on the port); `delegate` names the options a running service overrides.
+- **`redlite setup-pi --base-url URL`** for a server behind an HTTPS address, with the Tailscale Serve recipe
+  (`docs/REDLITE_DEV86_SUBAGENT.md`).
+- **Key files are checked before a server starts**, the same way for every engine: one line of 1 to 512 visible ASCII
+  characters. With a key file that holds no usable line llama-server served without a key. `service install` refuses
+  `--api-key`, and `service install` and `status` check that `/props` without a key answers 401.
+- **No subcommand takes `--api-key`:** it is refused before argparse can print the key in an error line.
+
+**Public text (dev88 track G).** Text and tests only; nothing was measured (`docs/REDLITE_DEV88_PUBLIC.md`).
+
+- **README and site corrected:** false and stale statements (which models run, what CI checks, the regression count,
+  the checked files, the launcher quick start and others) now match the records in the repository.
+- **Like for like:** headline speeds name their file, machine, release or date and llama.cpp commit; M4 Pro speeds are
+  marked as dated observations of a machine that is no longer available.
+- **`tests/test_public_text.py`** fails when an old sentence comes back, a documented `redlite` command no longer parses
+  or an M4 Pro speed it knows about loses its mark.
+
+**Evidence tools (dev88 track E).** Tested with fake launchers, `pi` and `claude` scripts, without a model, except two
+things run on the Apple M4 Max 48 GiB: a smoke of `xhard_run.sh` (one task per engine) and one run of the ten tasks per
+engine at release 0.11.0, which ranks neither (`docs/REDLITE_DEV88_EVIDENCE.md`). Not run: the real `claude` CLI was
+never started, so the `claude` and `alone` drivers are tested against fake scripts only.
+
+- **`scripts/dev/xhard_run.sh`**, one command for a full agent run per engine. `agent_eval.py` records nothing for a
+  task whose server stopped answering (exit 69) and refuses a task id that is not in the suite.
+- **`redlite delegate`'s report** lists files that were already modified or that the worker committed, is capped with a
+  pointer to the event log, marks a run without a closing message and shows the last commands with their exit status.
+  The `redlite-worker` skill passes `--quiet` (run `redlite setup-claude-code` again to update an installed copy).
+- **`agent_eval.py`'s `claude` driver** runs in an isolated environment with a pinned model and effort, records the
+  planner's usage and the worker's runs, aborts on a usage limit and resumes; its kept transcript leaves out the lines
+  that carry a text in pieces, past which a secret could get through the redaction.
+- **`agent_eval.py --driver alone`** runs the planner without the worker.
 
 ## 0.11.0 — 2026-12-24
 

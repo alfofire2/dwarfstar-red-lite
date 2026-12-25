@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repo is
 
-DwarfStar Red Lite runs **one model family on one hardware family**: Qwen3-Next-80B-A3B
-(sparse MoE, 80B total / ~3B active) on Apple Silicon Macs, targeting 24 GiB unified
-memory. It is not a generic model runner. The reference GGUF is the Bartowski
+DwarfStar Red Lite runs **a few Qwen models on one hardware family**: Qwen3-Next-80B-A3B
+(sparse MoE, 80B total / ~3B active), targeting 24 GiB unified memory, and, since 0.10.0,
+Qwen4-35B-A3B, both on Apple Silicon Macs. It is not a generic model runner. The reference GGUF is the Bartowski
 `Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2_XXS.gguf` (~17.97 GiB), normally kept in
 `models/` (gitignored).
 
@@ -68,6 +68,8 @@ RL_QWEN4_GPU_SELECT=0 / RL_QWEN4_ATTN_GATHER=0 / RL_QWEN4_PREFILL_GATHER=0 ...  
 .deps/redmetal/redlite-qwen4 tokenize MODEL --text "..." | --file F [--no-special] [--chat]   # dev86: native Qwen4 tokenizer, ids as the oracle prints them
 .deps/redmetal/redlite-qwen4 generate MODEL --prompt "..." [--chat] [--metal [--batch N] [--mtp [--mtp-depth 2 [--mtp-pmin P]] | --mtp-measure]] [--max-tokens N] [--cache-mib N]   # dev86: greedy text on the CPU reference (--metal: the Metal path; full residency of ISTA IQ3_S needs --cache-mib 17408; --mtp: depth-1 speculation, the same ids, 18432; --mtp-depth 2: a second draft while the block's probability of each is >= P (0.9), the same ids, opt-in (PLAN section 10; RL_QWEN4_MTP_TRACE=FILE writes p1 p2 rows kept per pass), RL_QWEN4_MTP_FILL=0 steps the block over the prompt one position at a time; --mtp-measure: MTP drafts at depth 1 and 2 counted, never used, 18432)
 scripts/dev/qwen4_tokenizer_check.sh MODEL   # dev86: native tokenizer vs llama.cpp at the Qwen4 pin, 71 lines in three modes (REDLITE_QWEN4_PLE=FILE for a build without its part 2)
+RL_TOK_HEAP_MIN=N ...   # dev88 A/B (docs/REDLITE_DEV88_TOKENIZER.md): words of N symbols or more are BPE-merged by a heap in O(n log n) (default 64; 2 = every word, a huge value = the scan for every word); the same ids
+python3 scripts/dev/tokenizer_bpe_check.py MODEL [--qwen4] [--bin DIR] [--big]   # dev88: the two BPE merge loops give the same ids (CPU only; --qwen4 for a Qwen4 file, else redlite-engine tokenize)
 bash scripts/build_qwen4_server.sh   # dev86: redlite-qwen4-server, the OpenAI server core on the Qwen4 Metal runtime (in make native)
 .deps/redmetal/redlite-qwen4-server MODEL --ple TABLE [--port P] [--context N] [--cache-mib N] [--mtp [--mtp-depth 2 [--mtp-pmin P]]]   # dev86: Qwen4 template, reasoning_content, tool calls, prefix reuse and a state mark (rewind to the last prompt)
 redlite-qwen4-server MODEL ... --state-dir DIR [--state-max-mib N]   # dev87: (a checkpoint above N is not written) chunk-aligned checkpoints of the whole state (50.7 KiB per token with --mtp) at the first user turn and the end of a prompt; the longest match is restored when the live state and the mark do not apply (redlite serve --qwen4 --native --state-dir DIR)
@@ -78,8 +80,14 @@ python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE [--mtp [--mtp-depth 
 python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --state [--mtp]   # dev87: --state-dir checks (A, B, A on one server; a restart; a new question on the same system prompt and tools; restored text == cold), docs/REDLITE_DEV87_STATE.md
 python3 scripts/dev/qwen4_mtp_depth_bench.py MODEL --ple TABLE --out DIR [--only TEXT] [--bin DIR]   # dev87: MTP depth 1 vs depth 2 in the native server on eight kinds of request (code, prose, Italian, an agent turn, JSON, thinking), alternated servers, same answers required (about 25 minutes)
 python3 scripts/dev/qwen4_segment_ids_check.py MODEL   # dev87: the server core's Qwen4 prompt ids vs Qwen's own encoder on three chats (CPU only; request text is never parsed for control tokens, docs/REDLITE_DEV87_SERVER.md)
+curl -s localhost:8080/health   # dev88: status, version, model, context, loaded, queued, running (both native servers)
+python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --disconnect [--mtp]   # dev88: a client leaves while its prompt is read, the retry reuses it
+bash scripts/dev/sdk_venv.sh   # dev88: .deps/venv-sdk with the pinned openai and anthropic SDKs (downloads them from PyPI)
+PYTHONPATH=. .deps/venv-sdk/bin/python -m unittest discover -s tests -p 'test_native_server_sdk.py' -v   # dev88: both SDKs against the server core (fake backend)
 redlite serve [--native | --qwen4 [--native]] --api-key-file FILE   # every request but GET /health needs "Authorization: Bearer KEY" (KEY: FILE's first line); required for --qwen4 --native beyond loopback; redlite-server and redlite-qwen4-server take --api-key-file themselves
 redlite setup-pi [--qwen4] [--host H] [--api-key-file FILE]   # pi provider; with a key file its apiKey is "!head -n 1 FILE" (the key never enters models.json)
+redlite setup-pi [--qwen4] --base-url URL [--api-key-file FILE]   # dev88: pi on another machine, e.g. through Tailscale Serve (docs/REDLITE_DEV86_SUBAGENT.md)
+redlite service install [--keep-awake] [--no-api-key] [--dry-run] -- --qwen4 NAME --api-key-file FILE   # dev88: a LaunchAgent; uninstall, status, restart, logs (no --native until B1 makes the native server take its port before it loads the model)
 redlite serve --qwen4 NAME [--idle-unload S]   # dev86: a Qwen4 build by path, alias or folder (ista-iq3s, swift-q4, ISTA-IQ3_S); a build without its n-gram table borrows one (--ple); --idle-unload: llama-server --sleep-idle-seconds S
 redlite download qwen4-ista-iq3s | qwen4-ista-iq3xxs | qwen4-swift-iq3s | qwen4-swift-q4 | qwen4-table   # dev86: part 1 of ISTA-DASLab's / Swift's builds, or the n-gram table alone (11.52 GB)
 redlite delegate --cwd DIR [--session NAME] [--review N] "TASK"   # dev86: one task for the local Qwen4 through pi; exit 0, 124 time limit, 125 loop, 126 hung tool call, 123 answer cut at the output limit (dev87) (docs/REDLITE_DEV86_SUBAGENT.md)
@@ -90,6 +98,11 @@ redlite setup-claude-code [--project DIR]   # dev86: installs the redlite-worker
 python3 scripts/dev/agent_eval.py --qwen4 --port P --server-log LOG --suite hard|xhard --driver pi|delegate|review|claude [--thinking E] [--energy BIN] --json OUT   # dev86: agent suites against redlite serve --qwen4
 python3 scripts/dev/agent_tasks_xhard.py --selftest   # dev86: every xhard fixture fails its hidden check, every reference solution passes it
 python3 scripts/dev/xhard_report.py xhard_NAME_EFFORT_DRIVER_rRUN.json ...   # dev86: Markdown tables of xhard runs (summary and per task)
+scripts/dev/xhard_run.sh native|llama RUN [serve args]   # dev88: the ten xhard tasks with the worker, run through $GPU; files under $REDLITE_EVAL_OUT (.deps/eval)
+python3 scripts/dev/agent_eval.py --qwen4 --driver claude --supervisor-model ID --supervisor-effort E --claude-config DIR --keep DIR [--resume] ...   # dev88: isolated planner; exit 75 on a usage limit
+python3 scripts/dev/agent_eval.py --driver alone --supervisor-model ID --supervisor-effort E --claude-config DIR --keep DIR --server-log /dev/null ...   # dev88: the planner without the worker
+scripts/release.sh check|build|publish X.Y.Z   # dev88: a release, checked first; build runs a Metal self-test (GPU job lock); publish only prints without --yes (--notes FILE)
+gh workflow run bottle.yml -f version=X.Y.Z   # dev88: Homebrew bottle, a dry run; -f dry_run=false publishes (owner, every release)
 make bootstrap                  # clone+build the pinned llama.cpp and oversized-moe-runtime into .deps/ (Apple Silicon only, slow)
 ```
 
@@ -143,7 +156,8 @@ bash scripts/dev/build_ref_sampler.sh && python3 scripts/dev/compare_sampler.py 
 Hosted CI is `.github/workflows/ci.yml` (removed on 2026-10-03, restored when the repository went public): a Linux
 job (portable native subset, sanitizers, tests, ruff) and a macOS job that runs `scripts/dev/local_ci.sh`. Before every
 merge run `scripts/dev/local_ci.sh` (ruff, compileall, `make native` and `make sanitize` with warnings as
-failures, `make test`; macOS or Linux), plus the model checks below for native changes.
+failures, `make test`; macOS or Linux), plus the model checks below for native changes. The hosted CI runs pushes only
+on `main`; a macOS job dropped with 'not acquired by Runner' is rerun, not fixed.
 `scripts/package_release.sh` builds the arm64 release tarball (Qwen3 and Qwen4 binaries, the launcher, the
 `redlite-worker` skill under `python/integrations`; `-mcpu=apple-m1`,
 `REDLITE_MCPU` / `REDLITE_BUILD_OUT` select the CPU and the output directory of the
@@ -217,10 +231,23 @@ router near-tie at position 1035 is documented in `docs/REDLITE_DEV18_ENGINE.md`
    `redlite_native_server_fake.c` to a deterministic echo backend used by
    `tests/test_native_server.py`). Protocol changes are tested against the fake backend;
    the real-model check is `server.stream_greedy` in `regress_m4.sh`. dev29: FIFO queue with one
-   worker thread (the accepting thread answers `/health` at once), `stop` sequences
+   worker thread (`/health` is answered by the connection's reader since dev88, not behind the queue), `stop` sequences
    (`rl_stop_scan`), and state reuse across requests only when the new prompt ids extend the
    held ids exactly (`rl_prefix_reuse`; `server.reuse_greedy` checks warm == cold greedy). dev87: the same core also
-   serves `POST /v1/messages` (Anthropic) on both native servers (`docs/REDLITE_DEV87_SERVER.md`).
+   serves `POST /v1/messages` (Anthropic) on both native servers (`docs/REDLITE_DEV87_SERVER.md`). dev88
+   (`docs/REDLITE_DEV88_CLIENTS.md`): `POST /v1/messages/count_tokens` runs on its own threads (`start_count`, at most
+   two; a rendered prompt over 8 bytes per context token, and over 1 MiB, is a 413 before it is tokenized), so `rl_server_backend.count_tokens` is called beside `generate` and beside itself: only the renderer and the
+   tokenizer, no state, no shared buffer. `sink_emit` asks every 250 ms whether the client is still there, also while
+   nothing is written; the Qwen4 prefill stops at the next chunk when an empty emit returns 0 and keeps the ids read
+   (`partial`). Threads: the accepting thread only accepts and pings the queue and must never wait on a client; a detached
+   reader per connection (at most `readers`, 8, on an 8 MiB stack; the next waits in the listen backlog, after
+   `reader_wait_ms` a fixed 503) reads, parses and answers or queues
+   it (`handle_connection`); the worker generates; up to two count threads tokenize. Anything a reader reaches is under
+   `q->mu` (or the refusal log's own mutex), constant after start, or per call; shutdown waits for the readers before
+   anything is destroyed. A read there goes through `recv_by` with a deadline (`header_ms`; a body must keep
+   arriving at 16 KiB/s and may fall behind by `body_grace_ms`; `drain_nokey_ms`, `drain_ms`), and a GET body is not read. A body holds at most
+   `RL_JSON_MAX_VALUES` JSON values (`json_values`, before any parse). The fake has `--write-timeout`, `--readers`,
+   `--reader-wait-ms`, `--no-count-tokens`, `REDLITE_FAKE_COUNT_MS` and `REDLITE_FAKE_DEADLINES_MS`.
 
 6. **Qwen4 (dev86).** `redlite/worker.py` is the sub-agent layer behind `redlite delegate`: it runs the pi coding
    agent against `redlite serve --qwen4` (llama.cpp; 0.11.0: `--native` starts the native server), watches

@@ -163,19 +163,19 @@ class AnthropicMessagesTests(unittest.TestCase):
         self.assertEqual(err["error"]["type"], "authentication_error")
         self.assertEqual(self.keyed.request("POST", "/v1/messages", body)[0].status, 401)
 
-    def test_count_tokens_is_404_and_get_is_refused(self):
+    def test_count_tokens_and_get_is_refused(self):
         resp, data = self.msg("hi", path="/v1/messages/count_tokens?beta=true")
-        self.assertEqual(resp.status, 404)
-        self.assertEqual(json.loads(data)["error"]["type"], "not_found_error")
+        self.assertEqual(resp.status, 200, data)
+        self.assertGreater(json.loads(data)["input_tokens"], 0)
         self.assertEqual(self.srv.request("GET", "/v1/messages")[0].status, 405)
 
-    def test_image_block_is_a_400(self):
-        resp, data = self.msg([{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}}])
-        self.assertEqual(resp.status, 400)
-        err = json.loads(data)
-        self.assertEqual(err["error"]["type"], "invalid_request_error")
-        self.assertIn("images are not supported", err["error"]["message"])
-        self.assertEqual(self.msg([{"type": "mystery"}])[0].status, 400)
+    def test_image_block_becomes_text(self):
+        for block, note in (({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}},
+                             "[image omitted: this server cannot read images]"),
+                            ({"type": "mystery"}, "[mystery content omitted]")):
+            resp, data = self.msg([block])
+            self.assertEqual(resp.status, 200, data)
+            self.assertIn(note, json.loads(data)["content"][0]["text"])
 
     def test_max_tokens_and_stop_sequence(self):
         out = json.loads(self.msg("a long enough reply", max_tokens=2)[1])
@@ -188,7 +188,7 @@ class AnthropicMessagesTests(unittest.TestCase):
         self.assertEqual(resp.status, 400)
         err = json.loads(data)["error"]
         self.assertEqual(err["type"], "invalid_request_error")
-        self.assertIn("exceed the context", err["message"])
+        self.assertIn("prompt is too long", err["message"])
 
     def test_thinking_blocks_stream_and_disable(self):
         resp, data = self.msg("__emit__:plan it</think>done", srv=self.qwen4)
@@ -232,7 +232,8 @@ class AnthropicMessagesTests(unittest.TestCase):
                            "messages": [{"role": "user", "content": content}]}).encode()
         sock = socket.create_connection(("127.0.0.1", srv.port), timeout=10)
         self.addCleanup(sock.close)
-        sock.sendall(b"POST %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s" % (path.encode(), len(body), body))
+        srv.send_queued(lambda: sock.sendall(b"POST %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s"
+                                             % (path.encode(), len(body), body)))
         return sock
 
     def read(self, sock, until: str | None = None) -> str:
@@ -294,7 +295,7 @@ class AnthropicMessagesTests(unittest.TestCase):
             srv = self.server("--prefill-ms", "600", "--ping-ms", "100")
             self.send(srv, path, stream=False)
             late = self.read(self.send(srv, path, "__too_long__"))
-            self.assertIn("exceed the context", late)
+            self.assertIn("prompt is too long", late)
             self.assertIn("invalid_request_error", late)
             self.send(srv, path, stream=False)
             queued = self.send(srv, path)
@@ -321,8 +322,9 @@ class AnthropicMessagesTests(unittest.TestCase):
         srv.proc.send_signal(signal.SIGINT)
         srv.proc.wait(timeout=10)
         log = srv.proc.stderr.read()
-        self.assertIn("request 2: client closed the connection while queued", log)
-        self.assertNotIn("request 2: prompt=", log)
+        left = re.search(r"request (\d+): client closed the connection while queued", log)   # /health polls take numbers too
+        self.assertIsNotNone(left, log)
+        self.assertNotIn(f"request {left[1]}: prompt=", log)
 
 
 if __name__ == "__main__":

@@ -42,6 +42,24 @@ def post(port: int, body: dict) -> tuple[int, bytes]:
     return resp.status, data
 
 
+def count_check(port: int) -> bool:
+    """dev88: the server's token count against the usage of the same Anthropic body as a message."""
+    body = {"model": "m", "system": "Use the tools when they help.", "thinking": {"type": "disabled"},
+            "tools": [{"name": "get_weather", "description": "Current weather for a city.",
+                       "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}],
+            "messages": [{"role": "user", "content": "What is the weather in Rome? Perch\u00e9 il cielo \u00e8 blu?"}]}
+    got = []
+    for path, extra in (("/v1/messages/count_tokens", {}), ("/v1/messages", {"max_tokens": 1, "temperature": 0})):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
+        conn.request("POST", path, body=json.dumps({**body, **extra}).encode(), headers={"Content-Type": "application/json"})
+        got.append(json.loads(conn.getresponse().read()))
+        conn.close()
+    counted, usage = got[0].get("input_tokens"), got[1].get("usage", {})
+    used = usage.get("input_tokens", 0) + usage.get("cache_read_input_tokens", 0)
+    print(f"count_tokens: {counted}; the same body as a message: input {used} {usage}")
+    return bool(counted) and counted == used
+
+
 def stream_chat(port: int, body: dict) -> tuple[str, dict, float]:
     """Streams one request; returns (content, final usage, seconds to the first content delta)."""
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
@@ -297,6 +315,7 @@ def main() -> int:
 
         ok = status == 200 and bool(done) and finish in ("stop", "length") and streamed == expected and plain == expected
         ok = multi_turn(bin_dir, args.model, args.cache_mib, port, args.max_tokens) and ok
+        ok = count_check(port) and ok
     finally:
         srv.send_signal(signal.SIGINT)
         try:

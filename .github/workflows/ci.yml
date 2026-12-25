@@ -1,20 +1,30 @@
 name: CI
 
-# Model-free checks for every push and pull request (dev28; removed 2026-10-03 while hosted runners were paid,
-# restored when the repository went public). The real-model parity suite cannot run on hosted runners: it is
+# Model-free checks for every pull request and every push to main (dev28; removed 2026-10-03 while hosted runners were
+# paid, restored when the repository went public). The real-model parity suite cannot run on hosted runners: it is
 # scripts/regress_m4.sh on a local Apple Silicon Mac. The macOS job runs scripts/dev/local_ci.sh: the same steps,
-# plus the Metal builds and their model-free self-tests.
+# plus the Metal builds and their model-free self-tests. On main and on a manual run it also packages the release.
+# A macOS job cancelled with "The job was not acquired by Runner" is missing capacity, not a failure of the code:
+# rerun it (gh run rerun RUN_ID --failed). Do not change code for it.
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: "Label of the macOS runner"
+        required: false
+        default: macos-latest
+        type: string
 
 permissions:
   contents: read
 
+# On main one group per commit, so that no run there is cancelled; elsewhere a newer push replaces the older run.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   linux:
@@ -30,8 +40,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Ruff
-        run: python -m pip install --upgrade ruff
+      - name: Install Ruff and the test-only packages
+        run: python -m pip install --upgrade ruff markdown-it-py==3.0.0 jinja2
 
       - name: Ruff (fatal errors)
         run: ruff check redlite tests --select E9,F63,F7,F82 --output-format=github
@@ -53,13 +63,17 @@ jobs:
           make sanitize 2>&1 | tee sanitize.log
           if grep -n 'warning:' sanitize.log | grep -v 'is aliased to 512 bit'; then echo "::error::compiler warnings in make sanitize"; exit 1; fi
 
-      - name: make test
-        run: make test
+      - name: make test (the site and template tests must not be skipped)
+        shell: bash
+        run: |
+          set -o pipefail
+          make test 2>&1 | tee test.log
+          if grep -nE "skipped '(jinja2|markdown-it-py) not installed'" test.log; then echo "::error::jinja2 or markdown-it-py is missing: a test was skipped"; exit 1; fi
 
   macos:
     name: macOS / local_ci.sh (Metal builds + self-tests)
-    runs-on: macos-latest
-    timeout-minutes: 45
+    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -69,10 +83,15 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Ruff
-        run: python -m pip install --upgrade ruff
+      - name: Install Ruff and the test-only packages
+        run: python -m pip install --upgrade ruff markdown-it-py==3.0.0 jinja2
 
       - name: scripts/dev/local_ci.sh
         shell: bash
         run: |
           bash scripts/dev/local_ci.sh || { for f in "${TMPDIR:-/tmp}"/redlite-local-ci/*.log; do echo "::group::$f"; tail -40 "$f"; echo "::endgroup::"; done; exit 1; }
+
+      - name: Package the release tarball (main and manual runs)
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: bash scripts/package_release.sh --out "$RUNNER_TEMP/dist"

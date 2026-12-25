@@ -35,6 +35,9 @@ found no server, started its own and fixed a failing test file in 13 s, five tes
   UD-Q4_K_XL, section 3) until you stop it or, with `--idle-unload SECONDS` (llama.cpp only, refused with `--native`),
   until it has been idle that long.
   Stop it with `kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)`; its log is `~/.cache/redlite/qwen4-server-8080.log`.
+  With the login service installed (`redlite service`, [REDLITE_DEV88_SERVICE.md](REDLITE_DEV88_SERVICE.md)),
+  `redlite service uninstall` stops it for good; a `kill` stops it until the next login, `redlite service restart` or
+  `redlite delegate`. Its log is then `~/Library/Logs/redlite/server.log`.
 - **An installed copy has no Qwen4 llama.cpp,** and the server `delegate` starts is the llama.cpp one unless told
   otherwise: it exits at once (`DELEGATE FAILED` with the log path). Pass `--native` to `delegate`, or set `REDLITE_QWEN4_LLAMA_SERVER` to a llama-server built at the commit
   `scripts/bootstrap_qwen4.sh` pins.
@@ -226,6 +229,32 @@ takes the same `--api-key-file FILE` (dev87, below); without it a protected serv
 and the command ends with `DELEGATE FAILED: the model request failed: 401 ...` and exit code 1.
 The Hermes agent is one such caller: its configuration was not changed in this milestone, and no run over the network
 is recorded here.
+
+**From another machine through Tailscale Serve.** The server goes on listening on 127.0.0.1 only; Tailscale, on the same
+Mac, offers it over HTTPS to the devices of your own tailnet (HTTPS certificates must be enabled for the tailnet).
+
+```bash
+redlite serve --qwen4 ista-iq3s --native --port 8080 --api-key-file ~/.config/redlite/api_key
+# or, to have it at every login, on llama.cpp (--native is not installed as a service until dev88 B1):
+# redlite service install -- --qwen4 ista-iq3s --port 8080 --api-key-file ~/.config/redlite/api_key
+tailscale serve --bg 8080      # App Store build: /Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg 8080
+tailscale serve status         # prints the address, https://MACHINE.TAILNET.ts.net
+```
+
+On the other machine, with a copy of the key file:
+
+```bash
+redlite setup-pi --qwen4 --base-url https://MACHINE.TAILNET.ts.net/v1 --api-key-file FILE --context 131072
+```
+
+Give `--context` the server's value: the native server's default is 131072 from 40 GiB of RAM and 65536 below.
+An Anthropic client takes the same address without `/v1`. **Keep the key.** Everything that comes through Serve reaches
+the server from 127.0.0.1, so its rule that a server beyond loopback needs a key cannot notice; without a key every
+device the tailnet lets in could use it. Never use `tailscale funnel` for this port: it publishes it on the internet.
+`tailscale serve reset` takes the address away. (Tailscale's pages on
+[Serve](https://tailscale.com/docs/features/tailscale-serve) and its
+[command line](https://tailscale.com/docs/reference/tailscale-cli/serve).) The provider file is covered by a test; a run
+through Serve is not recorded here.
 
 ## 3. Which file
 
