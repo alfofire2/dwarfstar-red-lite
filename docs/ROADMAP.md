@@ -90,7 +90,10 @@ llama.cpp stays the default engine of `redlite serve --qwen4`.
 4. **More agent-suite runs per configuration** before any claim of a gain or a loss between two of them.
 5. **Ctrl-C while a write is blocked** on a client that stopped reading: the server waits up to the 30 s write timeout
    (29.1 s measured on the fake server), so launchd would kill it after its own exit timeout.
-6. **The Anthropic endpoint with an agent client** (one Claude Code task ran through it) and images.
+6. **The Anthropic endpoint with an agent client** (two Claude Code tasks ran through it, one of them with five
+   compactions; [REDLITE_DEV88_CLIENTS.md](REDLITE_DEV88_CLIENTS.md)) and images.
+7. **`count_tokens` on the reader threads.** Two counts run at once and a third is a 503; Claude Code asked for more
+   than two at once in one run and went on. With the heap tokenizer a count is short, so the two slots can go.
 
 Also open on Qwen3-Next: faster first ingestion of long prompts (24 minutes at 256K on the M4 Max at 0.9.1; three
 rewrites of the prefill attention since then were measured and not kept, `WHAT_DID_NOT_WORK.md`).

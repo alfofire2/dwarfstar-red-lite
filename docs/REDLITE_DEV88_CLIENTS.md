@@ -79,8 +79,8 @@ A prompt that does not fit the context is a 400 on both servers, with one messag
 
 `N` is the prompt, `M` is the context minus one (one token of room is needed). OpenAI: type `invalid_request_error`,
 code `context_length_exceeded`; Anthropic: type `invalid_request_error`. Claude Code's documentation lists "Prompt is
-too long" among the errors it compacts on. Whether it recognizes this server's message has not been observed; that is
-the integrator's step.
+too long" among the errors it compacts on. It recognized this server's message in the one run made ("Two agent
+clients on a model" below).
 
 A streaming request that waited in the queue longer than `ping_ms` already has its 200 and its headers, so it gets the
 same error as an `error` event on the open stream. The prompt is not counted before the request is queued.
@@ -367,15 +367,14 @@ Implemented: A1, A2, A3, A4, A5, A6, A7, A8. A1 to A7 are implemented and tested
 servers share. The real servers' own lines (messages, the `max_tokens` rule, the count callbacks, the backend fields,
 the interrupted prefill) compile; which of them ran on a model is under "Checks on a model". The
 Qwen3-Next server says nothing while it reads a prompt and does not notice there that its client left. Images are not
-read. Claude Code's limit of about 600 s remains. Whether Claude Code compacts on the overflow message is open until the
-integrator's run. Nothing was measured on 24 GiB.
+read. Claude Code's limit of about 600 s remains. Claude Code compacted on the overflow message in one run, with the
+variable that run set; nothing else about it is known. Nothing was measured on 24 GiB.
 
 Tested without a model, on the Apple M4 Max 48 GiB, on 2026-12-25, at `8dcb959` (after the three reviews, with
 `dev88/tokenizer-bpe` merged): both CI ruff lines, all `tests/test_native_server*.py` (143 tests, `OK`, 15 skipped),
 `make test` (426 tests, `OK`, 15 skipped), `scripts/dev/local_ci.sh` (`LOCAL CI: PASS`), and the SDK suite (15 tests,
-`OK`, none skipped; openai 3.76.1, anthropic 2.25.0). Not run: an agent client (Claude Code, pi) against either server,
-so the integrator's step 3 of the plan page is open, and step 2's short chat with `max_tokens` 32000 at a context of
-4096.
+`OK`, none skipped; openai 3.76.1, anthropic 2.25.0). The agent clients ran afterwards, on the binaries of `8dcb959`:
+next section but one.
 
 ## Checks on a model
 
@@ -393,6 +392,32 @@ table of Unsloth's UD-Q4_K_XL. Qwen3-Next: Bartowski IQ2_XXS. These are pass or 
 
 The `message_start` usage, the overflow message, the `/v1/models` fields and the pings of the two real servers were not
 looked at on a model.
+
+## Two agent clients on a model
+
+The integrator's steps of the plan page, on the Apple M4 Max 48 GiB, 2026-12-25, one job at a time. Qwen4:
+`redlite-qwen4-server` of `8dcb959` on ISTA-DASLab IQ3_S with the n-gram table of Unsloth's UD-Q4_K_XL, `--cache-mib 18432
+--mtp --mtp-depth 2 --mtp-pmin1 0.7`. Claude Code 2.1.330 (`claude -p` with a configuration folder of its own, on
+`/v1/messages`), pi 1.3.0 through `redlite delegate --no-start`. The script is the plan page's `real.sh`. One run of
+each: this shows that the routes work, nothing about quality or speed.
+
+| Client and task | Outcome | Requests | Time |
+| --- | --- | --- | --- |
+| pi: fix a one-line bug so that a unit test passes (context 131072) | the test passes | 4 turns, 3 tool calls; prompts of 1525 to 1781 tokens, 1559, 1696 and 1750 of them cached on turns 2 to 4 | 7.7 s (delegate's report) |
+| Claude Code: the same task | the test passes | 4 requests; prompts of 20639 to 21267 tokens, 20798, 21032 and 21236 cached on requests 2 to 4 | 59.5 s in the server, 48.3 of them the first prompt |
+| Claude Code at a context of 32768, told to compact only when the server says so (`CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1`): read five notes that together exceed the context and list the word on the last line of each | all five words right | 14 generations (300,097 prompt tokens read, 8,414 written); 5 requests refused with `prompt is too long: N tokens > 32767 maximum` (N from 32818 to 41039), each followed by requests with a smaller prompt, for example a 1763-token summary and then a prompt of 21191 | about 21 minutes: 980 s of prompt reading and 258 s of writing in the server |
+
+- The first server's log has no refused and no failed request from either client.
+- Claude Code recognized the overflow message and compacted, five times, and finished the task: the outcome A3 aimed at,
+  observed once, with that variable set. Without it Claude Code compacts by its own count and was not tried.
+- In the third run two `count_tokens` requests were answered 503 `overloaded_error` (`too many token counts are
+  running`): Claude Code asked for more than two counts at once. It went on. Counting on the reader threads, without the
+  two slots, would end that (`docs/ROADMAP.md`).
+- Qwen3-Next: `redlite-server` with `--context 4096 --cache-mib 4096` answered a short chat with `"max_tokens": 32000`
+  with a 200 (`finish_reason` `stop`, 14 prompt and 9 written tokens). Before A3 that request was a 400.
+- A trap of the script, not of the server: the plan page's `real.sh` does not stop its second server before it ends, so
+  a step appended after it talked to that server and left it running outside the GPU lock for seven minutes. It was
+  stopped by hand and the Qwen3-Next check was run again on a port of its own.
 
 ## For the release
 
