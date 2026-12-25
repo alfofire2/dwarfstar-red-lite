@@ -194,25 +194,23 @@ server waits for the counts in progress and answers them.
 
 A rendered prompt of more than 8 bytes per token of the context, and more than 1 MiB, is refused with a 413
 (`request_too_large`) before it is tokenized: 1 MiB up to a context of 131072, 2 MiB at 262144. The plan page had the count on the accepting thread with no bound; an
-automated review after A6 found that one large request then stalled `/health` and every new connection. The bound is
-safe only with the tokenizer's merge loop replaced (`dev88/tokenizer-bpe`, in work): merge this branch after that one.
+automated review after A6 found that one large request then stalled `/health` and every new connection. A prompt far
+above the context is of no use to count, and the memory and time it takes grow with its length.
 
-Known limit: the tokenizer's time grows with the square of the longest word without a blank (each BPE merge scans the
-whole word again). `redlite-qwen4 tokenize` with ISTA-DASLab's IQ3_S vocabulary on one word of random lower-case
-letters, CPU only, one run each on the Apple M4 Max 48 GiB on 2026-12-25: 20,000 bytes 1.6 s, 100,000 bytes 53 s,
-200,000 bytes 215 s. So a word near the bound holds its count thread for an hour or more (extrapolated, not run), and a
-shutdown waits for it. A chat request with such a word holds the worker the same way, as it did before dev88. The
-tokenizer is not changed on this branch: its ids are checked against an oracle. The cause is its quadratic merge loop,
-which another branch (`dev88/tokenizer-bpe`, not merged) replaces. Until then a count whose client has left keeps its
-slot until it is done, and shutdown waits for it.
+The tokenizer is linear enough for the bound since its long words are merged with a heap
+([REDLITE_DEV88_TOKENIZER.md](REDLITE_DEV88_TOKENIZER.md)). Measured on `redlite-qwen4-server` with the launcher's defaults (IQ3_S, `--context 131072`, MTP
+depth 2), one run, Apple M4 Max 48 GiB, 2026-12-25: a `count_tokens` whose prompt is one word of 1,048,000 random
+lower-case letters, just under the bound, answered 553,382 tokens in 0.30 s; one of 1,049,000 letters was a 413 after
+0.003 s. A count whose client has left keeps its slot until it is done, for this word 0.30 s, and shutdown waits for
+it. A longer context raises the bound and the time with it (not measured).
 
 Tests, against the fake backend (its "tokens" are the prompt's bytes): the A6 block of
 `tests/test_native_server_clients.py` (equal to the usage of the same body with the json and qwen4 formats, the state
 left alone, an answer during a generation, the request forms, 300 mutated bodies that get 200 or 400), and
 `test_count_tokens_and_get_is_refused` in `tests/test_native_server_anthropic.py`. "Equal to the usage" there compares two
 lengths of the same rendered prompt, so it checks parsing and rendering; token counts are compared on a model (see
-"Checks on a model"). For the threads: `/health` within
-300 ms during a count, the third count's 503, a count answered at shutdown, the byte bound (the fake's
+"Checks on a model"). For the threads: `/health` during
+a count, two of six counts at once answered and four refused, a count answered at shutdown, the byte bound (the fake's
 `REDLITE_FAKE_COUNT_MS` makes a count slow). The two real servers' functions are
 only read from the source (`test_both_server_sources_give_a_token_counter`) and compiled.
 
@@ -286,19 +284,25 @@ reviewer) found no memory error, but several ways one request could hold the ser
 first fix found that the accepting thread could still be held. What changed:
 
 - **Threads.** The accepting thread only accepts, sets the socket options and pings queued clients. Each connection is
-  read, parsed and answered or queued by a detached reader thread (8 MiB of stack), at most 8 at a time
-  (`readers` in `rl_server_config`; the fake has `--readers`). A connection that finds no reader free is not read: it
-  gets a fixed 503 with `Retry-After: 1` and is closed. At shutdown the server waits for the readers, then for the
-  worker and the counts. Chat requests are queued in the order they finish being read, no longer in the order they
-  connected.
-- **Deadlines.** Waited for with `poll` in slices of at most 250 ms that also see Ctrl-C: the header block within 10 s
-  of the accept; a body gets 10 s plus one second for each 16 KiB that has arrived, so the declared `Content-Length` buys
-  nothing and an upload at 16 KiB per second or more is not cut; the body of a refused request within 1 s when it carried
-  no valid key (and a key is configured), 5 s otherwise. A missed deadline is a 408, or the refusal itself after a
-  drain. Before, only each single `recv` had a timeout: one byte per second held `/health` without end and SIGINT did
-  not stop the process. The times are fields of `rl_server_config`; the fake shortens them with
-  `REDLITE_FAKE_DEADLINES_MS`, the real servers have no option.
+  read, parsed and answered or queued by a detached reader thread (8 MiB of stack), at most 8 at a time (`readers` in
+  `rl_server_config`; the fake has `--readers`). While every reader is busy a new connection waits in the listen
+  backlog, so a burst is served and not refused; after 1 s without a free reader (`reader_wait_ms`, fake
+  `--reader-wait-ms`) it is not read: it gets a fixed 503 with `Retry-After: 1` and is closed, and so are the next ones,
+  until a reader leaves. At shutdown the server waits for the readers, then for the worker and the counts. Chat requests
+  are queued in the order they finish being read, no longer in the order they connected.
+- **Deadlines.** Waited for with `poll` in slices of at most 250 ms that also see Ctrl-C. The header block: within 10 s
+  of the accept. A body must keep arriving at 16 KiB per second and may fall behind by 10 s: the declared
+  `Content-Length` buys nothing and nothing sent early is saved up. At worst a reader reads one body for 10 s plus its
+  size at 16 KiB per second, 34 minutes for 32 MiB, and only for a holder of the key (anyone, without
+  `--api-key-file`). The body of a refused request: without a
+  valid key (when one is configured) 1 s in all; otherwise while it keeps coming, at most 5 s of silence and 30 s in
+  all; not at all for a client that sent `Expect: 100-continue` and no body byte, because none will come. A missed
+  deadline is a 408, or the refusal itself after a drain. Before, only each single `recv` had a timeout: one byte per
+  second held `/health` without end and SIGINT did not stop the process. The times are fields of `rl_server_config`; the
+  fake shortens them with `REDLITE_FAKE_DEADLINES_MS`, the real servers have no option.
 - **GET.** No GET route reads a body: it is answered after the header block, whatever `Content-Length` it declares.
+  Before a connection is closed, what has arrived and was not read is dropped without waiting, so that it does not reset
+  the answer.
 - **JSON values.** At most 1,000,000 per body (strings that are not member names, numbers, literals, arrays, objects),
   counted on the raw text before parsing, and the same for the string of `arguments` of an OpenAI tool call: a 400
   `too many JSON values (limit 1000000)`. An image or a long file is one value. Arrays and objects now grow by doubling.
@@ -309,17 +313,39 @@ first fix found that the accepting thread could still be held. What changed:
 - **`Expect: 100-continue`** gets `HTTP/1.1 100 Continue` before a body that will be read. curl waited about a second
   without it.
 
-Tests, against the fake backend: the last two blocks of `tests/test_native_server_clients.py`. One of them runs 16
-clients at once and sends SIGINT among them. On 2026-12-25 it passed three times on a ThreadSanitizer build and three
-times on an ASan and UBSan build of the fake server, and all the server tests passed on both. ASan and UBSan reported
-nothing. ThreadSanitizer reported only the stop flag that the signal handler writes and the threads read.
+Tests, against the fake backend: the last two blocks of `tests/test_native_server_clients.py`. A third review found the
+two regressions of the reader threads that the backlog wait and the silence limit answer: 17 clients at once had 35 of
+170 connections reset, and 8 clients that sent 4 MiB and went silent held every reader for minutes. On 2026-12-25, on
+the M4 Max, 17 clients at once, 10 rounds, got 170 of 170 answers on this build (the build of `d38fe59`: 111 of 170).
+The server tests passed on the ThreadSanitizer build and on the ASan and UBSan build of the fake server, the 16-client
+test three times on each. ASan and UBSan reported nothing. ThreadSanitizer reports, when a signal lands on a thread it
+watches, only the stop flag that the signal handler writes and the threads read; the last run printed none.
+
+### What the tests do not prove
+
+That `rl_server_run` waits for the readers before it takes the queue apart, and that the count slot claim is under the
+lock, are only caught by ThreadSanitizer: the reviewer removed each and every test passed in the normal and in the ASan
+build. CI does not run TSan, because it reports the stop flag that the signal handler writes. By hand, from the
+repository:
+
+```bash
+cc -O1 -g -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Wpedantic -Werror -Inative -fno-omit-frame-pointer \
+   -fsanitize=thread native/redlite_native_server.c native/redlite_native_server_fake.c -lm -pthread -o /tmp/fake-tsan
+rm -f /tmp/tsan.report.*
+TSAN_OPTIONS="exitcode=0 log_path=/tmp/tsan.report" REDLITE_SERVER_FAKE_BIN=/tmp/fake-tsan PYTHONPATH=. \
+   python3 -m unittest discover -s tests -p 'test_native_server*.py'
+cat /tmp/tsan.report.*   # expected: only reports on g_stop / on_signal
+```
 
 ## Known limits
 
 This does not make the server fit for an untrusted network.
 
-- Eight slow connections occupy every reader until their deadlines, and any further one is turned away, `/health`
-  included. No key is needed for that: the headers are what names the key.
+- Eight slow connections occupy every reader until their deadlines, and any further one waits 1 s and is turned away,
+  `/health` included. No key is needed for that: the headers are what names the key.
+- Ctrl-C waits for a thread blocked in a write to a client that stopped reading, up to the 30 s write timeout (29.1 s
+  measured by the reviewer on the fake server). The same before this branch. Under launchd a `bootout` would kill the
+  server after its exit timeout.
 - A holder of the key (anyone, without `--api-key-file`) can send large bodies to 8 readers at once. By the limits, one
   reader can hold a body of 32 MiB, the strings parsed from it (up to two copies of 32 MiB on `/v1/messages`) and
   1,000,000 values of about 50 bytes each with doubled arrays: about 200 MiB, 1.6 GiB for eight. Measured on the fake backend with a 30 MiB body (29 MiB of text and 999,000 other
@@ -328,10 +354,9 @@ This does not make the server fit for an untrusted network.
 - A count that waits for a slot's last answer to be sent, or a refusal to a client that does not read, holds its
   reader for up to the 30 s write timeout.
 - A `Transfer-Encoding: chunked` body (501) and a body above 64 MiB (413) are answered without being read, so the client
-  may see a reset instead of the answer. The same holds for a 503 `no reader` whose request was still arriving, and for
-  a GET that sends a body.
-- The tokenizer's time and the count slots, under A6: this branch is to be merged after `dev88/tokenizer-bpe`, which
-  removes the quadratic merge loop the count bound relies on.
+  may see a reset instead of the answer. So may any client whose bytes arrive after the server closed: a GET with a body
+  still on its way (on the M4 Max, 2026-12-25, 0 of 200 lost at 100,000 bytes on an idle machine, but some at that size
+  when the client read a moment later, and 5 of 200 at 200,000), and a turned-away request still arriving.
 
 ## Scope boundary
 
@@ -342,28 +367,28 @@ Qwen3-Next server says nothing while it reads a prompt and does not notice there
 read. Claude Code's limit of about 600 s remains. Whether Claude Code compacts on the overflow message is open until the
 integrator's run. Nothing was measured on 24 GiB.
 
-Tested without a model, on the Apple M4 Max 48 GiB, on 2026-12-25, at `daedc16` (after the two reviews): `ruff` (the
-CI's lint of `redlite` and `tests`), all `tests/test_native_server*.py` (139 tests, `OK`, 15 skipped), `make test` (422
-tests, `OK`, 15 skipped), `scripts/dev/local_ci.sh` (`LOCAL CI: PASS`), and the SDK suite (15 tests, `OK`, none
-skipped; openai 3.76.1, anthropic 2.25.0). Not run: an agent client (Claude Code, pi) against either server, so the
-integrator's step 3 of the plan page is open, and step 2's short chat with `max_tokens` 32000 at a context of 4096.
+Tested without a model, on the Apple M4 Max 48 GiB, on 2026-12-25, at `8dcb959` (after the three reviews, with
+`dev88/tokenizer-bpe` merged): both CI ruff lines, all `tests/test_native_server*.py` (143 tests, `OK`, 15 skipped),
+`make test` (426 tests, `OK`, 15 skipped), `scripts/dev/local_ci.sh` (`LOCAL CI: PASS`), and the SDK suite (15 tests,
+`OK`, none skipped; openai 3.76.1, anthropic 2.25.0). Not run: an agent client (Claude Code, pi) against either server,
+so the integrator's step 3 of the plan page is open, and step 2's short chat with `max_tokens` 32000 at a context of
+4096.
 
 ## Checks on a model
 
-Apple M4 Max 48 GiB, 2026-12-25, one job at a time. Qwen4: ISTA-DASLab IQ3_S with the n-gram table of Unsloth's
-UD-Q4_K_XL. Qwen3-Next: Bartowski IQ2_XXS. These are pass or fail checks, not measurements.
+Apple M4 Max 48 GiB, 2026-12-25, one job at a time, binaries of `8dcb959`. Qwen4: ISTA-DASLab IQ3_S with the n-gram
+table of Unsloth's UD-Q4_K_XL. Qwen3-Next: Bartowski IQ2_XXS. These are pass or fail checks, not measurements.
 
-| Command | Binaries of | Result |
-| --- | --- | --- |
-| `qwen4_server_check.py MODEL --ple TABLE --mtp` | `daedc16` | `QWEN4 SERVER CHECK: YES (--mtp --mtp-depth 1)`; `count_tokens` 198, and the same body as a message reports 198 input tokens |
-| `qwen4_server_check.py MODEL --ple TABLE --disconnect` | `daedc16` | `QWEN4 DISCONNECT CHECK: YES`; worker free 0.4 s after the client left, the retry reused 2048 of 15400 tokens with the same answer |
-| `server_check.py MODEL` (Qwen3-Next) | `daedc16` | `SERVER CHECK: YES` |
-| `... --disconnect --mtp --mtp-depth 2` | `482be81` | `YES`; worker free after 5.2 s (the check allows 6), 6144 of 15400 reused, same answer |
-| `... --state --mtp` | `482be81` | `QWEN4 STATE CHECK: YES (--mtp --mtp-depth 1)` |
-| `regress_m4.sh MODEL --quick` (Qwen3-Next) | `482be81` | `pass=57 fail=0 skip=1`; skipped `generate.mtp_greedy`, because the worktree has no `models/` folder with the MTP head |
+| Command | Result |
+| --- | --- |
+| `qwen4_server_check.py MODEL --ple TABLE --mtp` | `QWEN4 SERVER CHECK: YES (--mtp --mtp-depth 1)`; `count_tokens` 191, and the same body as a message reports 191 input tokens |
+| `... --disconnect` | `QWEN4 DISCONNECT CHECK: YES` |
+| `... --disconnect --mtp --mtp-depth 2` | `QWEN4 DISCONNECT CHECK: YES (--mtp --mtp-depth 2)` |
+| `... --state --mtp` | `QWEN4 STATE CHECK: YES (--mtp --mtp-depth 1)` |
+| `server_check.py MODEL` (Qwen3-Next) | `SERVER CHECK: YES`; `count_tokens` 169, the same body as a message 169 input tokens |
+| `regress_m4.sh MODEL --quick` (Qwen3-Next) | `pass=57 fail=0 skip=1`; skipped `generate.mtp_greedy`, because the worktree has no `models/` folder with the MTP head |
 
-The one `count_tokens` comparison on a model is that of the Qwen4 server; none was made on `redlite-server`. The
-`message_start` usage, the overflow message, the `/v1/models` fields and the pings of the two real servers were not
+The `message_start` usage, the overflow message, the `/v1/models` fields and the pings of the two real servers were not
 looked at on a model.
 
 ## For the release

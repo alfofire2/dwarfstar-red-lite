@@ -807,9 +807,3 @@ them.
   option, off by default (`docs/REDLITE_DEV87_GATE.md`). With two drafts it pays, because a gated pass also drops the
   second draft: `--mtp-depth 2 --mtp-pmin1 0.7` is at or above one draft on all eight requests (+5.2 % and +4.8 %),
   and the launcher passes both.
-- **A tokenizer whose time is linear in the longest word (dev88): not reached, known limit.** `bpe_word` scans the whole
-  word again for every merge. One word of random lower-case letters, `redlite-qwen4 tokenize` on the CPU, ISTA-DASLab
-  IQ3_S vocabulary, one run each, M4 Max 48 GiB, 2026-12-25: 20,000 bytes 1.6 s, 100,000 bytes 53 s, 200,000 bytes
-  215 s. `count_tokens` therefore refuses a prompt over 8 bytes per token of the context and runs off the accepting
-  thread; a chat request still holds the worker for as long. Not changed here: the ids are checked against an oracle,
-  so a merge heap (as llama.cpp has) is its own piece of work.

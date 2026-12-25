@@ -67,13 +67,13 @@ passed; before them, the Qwen4 state check, the disconnect check with two MTP dr
   the answer now gets none, because TCP does not tell that from a client that exited. The Qwen4 server stops reading a prompt when its client leaves, and the same
   request again goes on from there.
 - **Bounds on a request:** requests are read on up to 8 threads of their own, so a slow client no longer holds
-  `/health` or other requests (a ninth connection being read is a 503). The headers must arrive within 10 s, a body gets
-  10 s plus one second per 16 KiB received, the body of a refused request 1 s without a valid key and 5 s otherwise
-  (before, one byte per second held the server and Ctrl-C did nothing); at most 1,000,000 JSON values per body; refusal
-  lines in the log are cut and limited; `Expect: 100-continue` is answered. Eight slow connections still occupy every
-  reader until their deadlines, and the server is still not meant for an untrusted network.
-- **Merge order:** merge this after the tokenizer's linear merge loop (`dev88/tokenizer-bpe`), which the bound on
-  `count_tokens` relies on.
+  `/health` or other requests; a further connection waits in the listen backlog, and gets a 503 after 1 s without a free
+  reader. The headers must arrive within 10 s; a body must keep arriving at 16 KiB per second and may fall behind by
+  10 s (at worst 34 minutes for 32 MiB, with a valid key only); the body of a refused request is read for 1 s without a valid key, and otherwise while it keeps coming
+  (at most 5 s of silence, 30 s in all). Before, one byte per second held the server and Ctrl-C did nothing. At most
+  1,000,000 JSON values per body; refusal lines in the log are cut and limited; `Expect: 100-continue` is answered.
+  Eight slow connections still occupy every reader until their deadlines, and the server is still not meant for an
+  untrusted network.
 - **`tests/test_native_server_sdk.py`** runs the official OpenAI and Anthropic SDKs against the server core.
 - **`redlite serve --qwen4 NAME --native`** asks for a key also when `--host` beyond loopback comes through
   `--engine-args`.
