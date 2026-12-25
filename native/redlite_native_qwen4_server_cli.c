@@ -270,6 +270,7 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
     }
     c->mark_len = 0;
     c->history_len = 0;   /* invalid until this request's ids are in the state */
+    result->cached_tokens = reused;   /* before the prefill: the headers a ping sends already carry it */
     const double t_prefill = now_ms();
     int ok = cold ? prefill_stored(c, ids, (uint32_t)needed, reused, error, cap) : prefill(c, ids + reused, (uint32_t)needed - reused, error, cap);
     const double prefill_ms = now_ms() - t_prefill;
@@ -283,7 +284,6 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
         error[0] = '\0';
     }
     free(ids);
-    result->cached_tokens = reused;
 
     uint32_t generated = 0, passes = 0, three = 0, kept = 0, kept2 = 0, singles = 0, gated_n = 0, drafts = 0, full = 0;
     double first_ms = -1.0;

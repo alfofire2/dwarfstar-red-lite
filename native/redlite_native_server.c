@@ -757,6 +757,15 @@ static int template_kwargs_member(jp *j, const char *key, void *user) {   /* dev
     return jskip(j);
 }
 
+static int stream_options_member(jp *j, const char *key, void *user) {   /* dev88 */
+    rl_chat_request *req = (rl_chat_request *)user;
+    if (strcmp(key, "include_usage") == 0 && j->p < j->end && (*j->p == 't' || *j->p == 'f')) {
+        req->include_usage = *j->p == 't';
+        return jliteral(j, req->include_usage ? "true" : "false");
+    }
+    return jskip(j);
+}
+
 static int request_member(jp *j, const char *key, void *user) {
     rl_chat_request *req = (rl_chat_request *)user;
     double v = NAN;
@@ -876,7 +885,8 @@ static int request_member(jp *j, const char *key, void *user) {
         return 1;
     }
     if (strcmp(key, "chat_template_kwargs") == 0 && j->p < j->end && *j->p == '{') return jobject(j, template_kwargs_member, req);
-    return jskip(j); /* model, user, stream_options, ... are accepted and ignored */
+    if (strcmp(key, "stream_options") == 0 && j->p < j->end && *j->p == '{') return jobject(j, stream_options_member, req);
+    return jskip(j); /* model, user, ... are accepted and ignored */
 }
 
 void rl_chat_request_free(rl_chat_request *req) {
@@ -1724,6 +1734,7 @@ typedef struct {
     char stop_hit[RL_SERVER_MAX_STOP_BYTES + 1u];   /* the stop sequence that ended the completion */
     uint32_t ping_ms;                               /* dev87: rl_server_config.ping_ms, and the time of the last byte written */
     double last_ms;
+    const rl_server_result *result;                 /* dev88: the backend's counts, once the request runs */
 } sink_state;
 
 static const char RL_TOOL_OPEN[] = "<tool_call>";
@@ -1745,12 +1756,28 @@ static int sse_send(sink_state *s, sb *event) {
     return 1;
 }
 
-static void chunk_prefix(sink_state *s, sb *b) {
+/* dev88: the usage objects. Anthropic counts the reused tokens apart from the new ones */
+static void put_a_usage(sb *b, const rl_server_result *r, uint32_t output) {
+    sb_printf(b, "{\"input_tokens\":%u,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":%u,\"output_tokens\":%u}",
+              r->prompt_tokens - r->cached_tokens, r->cached_tokens, output);
+}
+
+static void put_usage(sb *b, const rl_server_result *r) {
+    sb_printf(b, "{\"prompt_tokens\":%u,\"completion_tokens\":%u,\"total_tokens\":%u,\"prompt_tokens_details\":{\"cached_tokens\":%u}}",
+              r->prompt_tokens, r->completion_tokens, r->prompt_tokens + r->completion_tokens, r->cached_tokens);
+}
+
+static void chunk_head(sink_state *s, sb *b) {
     sb_puts(b, "data: {\"id\":");
     json_str(b, s->id, strlen(s->id));
     sb_printf(b, ",\"object\":\"chat.completion.chunk\",\"created\":%ld,\"model\":", s->created);
     json_str(b, s->model, strlen(s->model));
-    sb_puts(b, ",\"system_fingerprint\":null,\"choices\":[{\"index\":0,\"delta\":");
+    sb_puts(b, ",\"system_fingerprint\":null,\"choices\":[");
+}
+
+static void chunk_prefix(sink_state *s, sb *b) {
+    chunk_head(s, b);
+    sb_puts(b, "{\"index\":0,\"delta\":");
 }
 
 static int sse_headers(sink_state *s) {
@@ -1760,12 +1787,15 @@ static int sse_headers(sink_state *s) {
     if (!send_all(s->fd, head, sizeof(head) - 1u)) { s->client_gone = 1; return 0; }
     s->headers_sent = 1;
     sb b = {0};
-    if (s->anthropic) {   /* the prompt is not counted yet: input_tokens comes with message_delta */
+    if (s->anthropic) {   /* the counts, when the prompt is counted by now (zeros from a ping while queued); message_delta has the final ones */
         sb_puts(&b, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":");
         json_str(&b, s->id, strlen(s->id));
         sb_puts(&b, ",\"type\":\"message\",\"role\":\"assistant\",\"model\":");
         json_str(&b, s->model, strlen(s->model));
-        sb_puts(&b, ",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\n");
+        sb_puts(&b, ",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":");
+        const rl_server_result none = {0};
+        put_a_usage(&b, s->result ? s->result : &none, 0);
+        sb_puts(&b, "}}\n\n");
     } else {
         chunk_prefix(s, &b);
         sb_puts(&b, "{\"role\":\"assistant\",\"content\":\"\"},\"logprobs\":null,\"finish_reason\":null}]}\n\n");
@@ -2167,8 +2197,9 @@ static void a_stream_end(sink_state *s, const out_call *calls, uint32_t n, const
     }
     sb_printf(&b, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"%s\",\"stop_sequence\":", stop_reason);
     if (s->stop_hit[0]) json_str(&b, s->stop_hit, strlen(s->stop_hit)); else sb_puts(&b, "null");
-    sb_printf(&b, "},\"usage\":{\"input_tokens\":%u,\"output_tokens\":%u}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
-              r->prompt_tokens, r->completion_tokens);
+    sb_puts(&b, "},\"usage\":");
+    put_a_usage(&b, r, r->completion_tokens);
+    sb_puts(&b, "}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n");
     sse_send(s, &b);
     sb_free(&b);
 }
@@ -2196,7 +2227,9 @@ static void a_response(int fd, const sink_state *s, const char *model, const out
     }
     sb_printf(&b, "],\"stop_reason\":\"%s\",\"stop_sequence\":", stop_reason);
     if (s->stop_hit[0]) json_str(&b, s->stop_hit, strlen(s->stop_hit)); else sb_puts(&b, "null");
-    sb_printf(&b, ",\"usage\":{\"input_tokens\":%u,\"output_tokens\":%u}}", r->prompt_tokens, r->completion_tokens);
+    sb_puts(&b, ",\"usage\":");
+    put_a_usage(&b, r, r->completion_tokens);
+    sb_puts(&b, "}");
     if (b.oom) send_anthropic_error(fd, 500, "out of memory"); else send_response(fd, 200, "application/json", b.data, b.len);
     sb_free(&b);
 }
@@ -2239,6 +2272,7 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
     s.stop = stop;
     s.stops = req.stop;
     s.stop_count = req.stop_count;
+    const int include_usage = req.include_usage;
     s.tools_on = req.tools != NULL;
     if (backend->tool_format == RL_TOOLS_QWEN4) {   /* dev86: an effort the template refuses is the backend's 400 */
         const char *effort = rl_server_qwen4_effort(&req, NULL, 0);
@@ -2247,6 +2281,7 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
 
     rl_server_result result = {0};
     int status = 500;
+    s.result = &result;
     const int ok = backend->generate(backend->ctx, &req, sink_emit, &s, &result, &status, error, sizeof(error));
 
     /* flush a held-back tail: a partial stop-sequence prefix, or incomplete UTF-8 (escaped as U+FFFD); dev86: in a
@@ -2308,9 +2343,16 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
         if (sse_headers(&s)) {
             sb b = {0};
             chunk_prefix(&s, &b);
-            sb_printf(&b, "{},\"logprobs\":null,\"finish_reason\":\"%s\"}],\"usage\":{\"prompt_tokens\":%u,\"completion_tokens\":%u,\"total_tokens\":%u,"
-                "\"prompt_tokens_details\":{\"cached_tokens\":%u}}}\n\ndata: [DONE]\n\n",
-                finish, result.prompt_tokens, result.completion_tokens, result.prompt_tokens + result.completion_tokens, result.cached_tokens);
+            sb_printf(&b, "{},\"logprobs\":null,\"finish_reason\":\"%s\"}],\"usage\":", finish);
+            put_usage(&b, &result);
+            sb_puts(&b, "}\n\n");
+            if (include_usage) {   /* dev88: the chunk without choices the OpenAI SDKs ask for */
+                chunk_head(&s, &b);
+                sb_puts(&b, "],\"usage\":");
+                put_usage(&b, &result);
+                sb_puts(&b, "}\n\n");
+            }
+            sb_puts(&b, "data: [DONE]\n\n");
             sse_send(&s, &b);
             sb_free(&b);
         }
@@ -2325,9 +2367,9 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
         else json_str(&b, s.text.data ? s.text.data : "", s.text.len);
         if (s.reasoning.len) { sb_puts(&b, ",\"reasoning_content\":"); json_str(&b, s.reasoning.data, s.reasoning.len); }
         if (call_count) { sb_puts(&b, ",\"tool_calls\":"); put_tool_calls(&b, calls, call_count, id, 0); }
-        sb_printf(&b, "},\"logprobs\":null,\"finish_reason\":\"%s\"}],\"usage\":{\"prompt_tokens\":%u,\"completion_tokens\":%u,\"total_tokens\":%u,"
-            "\"prompt_tokens_details\":{\"cached_tokens\":%u}}}",
-            finish, result.prompt_tokens, result.completion_tokens, result.prompt_tokens + result.completion_tokens, result.cached_tokens);
+        sb_printf(&b, "},\"logprobs\":null,\"finish_reason\":\"%s\"}],\"usage\":", finish);
+        put_usage(&b, &result);
+        sb_puts(&b, "}");
         if (b.oom) send_json_error(fd, 500, "out of memory");
         else send_response(fd, 200, "application/json", b.data, b.len);
         sb_free(&b);
@@ -2675,7 +2717,7 @@ int rl_server_selftest(char *error, size_t cap) {
     rl_chat_request r;
     char e[256] = {0};
     if (!rl_chat_request_parse(body, strlen(body), &r, e, sizeof(e))) { set_error(error, cap, "valid body rejected: %s", e); return 0; }
-    int ok = r.stream == 1 && r.max_tokens == 12u && r.temperature == 0.0f && r.top_p == 0.5f && r.top_k == 3 && r.min_p == 0.05f &&
+    int ok = r.stream == 1 && r.include_usage == 1 && r.max_tokens == 12u && r.temperature == 0.0f && r.top_p == 0.5f && r.top_k == 3 && r.min_p == 0.05f &&
              r.has_seed && r.seed == 7u && r.message_count == 4u &&
              strcmp(r.messages[0].role, "system") == 0 &&
              strcmp(r.messages[1].content, "Ciao \xC3\xA8 \xF0\x9F\x98\x80\n") == 0 &&

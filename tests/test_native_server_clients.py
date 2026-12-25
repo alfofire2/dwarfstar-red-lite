@@ -247,6 +247,46 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(resp.status, 400)
         self.assertIn("supported levels: low, high, xhigh", json.loads(data)["error"]["message"])
 
+    # ---- A4
+
+    P1 = "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n"
+    P2 = P1 + "Echo: hi<|im_end|>\n<|im_start|>user\nnext<|im_end|>\n<|im_start|>assistant\n"
+    TURN2 = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "Echo: hi"}, {"role": "user", "content": "next"}]
+
+    def test_anthropic_usage_splits_the_reused_tokens(self):
+        reused = len(self.P1) + len("Echo: hi")
+        def usage(new, cached, output):
+            return {"input_tokens": new, "cache_creation_input_tokens": 0, "cache_read_input_tokens": cached, "output_tokens": output}
+        srv = self.server()
+        self.assertEqual(json.loads(self.post(srv, MESSAGES, "hi")[1])["usage"], usage(len(self.P1), 0, 3))
+        self.assertEqual(json.loads(self.post(srv, MESSAGES, messages=self.TURN2)[1])["usage"], usage(len(self.P2) - reused, reused, 4))
+        srv = self.server()
+        self.post(srv, MESSAGES, "hi")
+        events = parse_events(self.post(srv, MESSAGES, messages=self.TURN2, stream=True)[1])
+        self.assertEqual(events[0][1]["message"]["usage"], usage(len(self.P2) - reused, reused, 0))
+        self.assertEqual(events[-2][1]["usage"], usage(len(self.P2) - reused, reused, 4))
+
+    def test_message_start_of_a_queued_stream_has_no_count_yet(self):
+        srv = self.server("--prefill-ms", "600", "--ping-ms", "100")
+        self.open(srv, MESSAGES, "ahead")
+        events = parse_events(self.post(srv, MESSAGES, "hi", stream=True)[1])
+        self.assertEqual(events[0][1]["message"]["usage"]["input_tokens"], 0)
+        self.assertEqual(events[-2][1]["usage"]["input_tokens"], len(self.P1))
+
+    def test_include_usage_adds_a_chunk_without_choices(self):
+        srv = self.server()
+        events, done = parse_sse(self.post(srv, CHAT, "hi", stream=True, stream_options={"include_usage": True})[1])
+        self.assertTrue(done)
+        self.assertEqual(events[-1]["choices"], [])
+        self.assertEqual(events[-1]["usage"], {"prompt_tokens": len(self.P1), "completion_tokens": 3, "total_tokens": len(self.P1) + 3,
+                                               "prompt_tokens_details": {"cached_tokens": 0}})
+        self.assertEqual(events[-2]["choices"][0]["finish_reason"], "stop")
+        self.assertEqual(events[-2]["usage"], events[-1]["usage"])
+        self.assertEqual({e["id"] for e in events}, {events[0]["id"]})
+        for options in ({"include_usage": False}, {}, None, "x"):
+            events, _ = parse_sse(self.post(srv, CHAT, "hi", stream=True, stream_options=options)[1])
+            self.assertEqual(events[-1]["choices"][0]["finish_reason"], "stop", options)
+
 
 if __name__ == "__main__":
     unittest.main()
