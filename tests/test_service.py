@@ -171,12 +171,12 @@ class ServiceTests(unittest.TestCase):
         self.assertIsNone(service.port_busy("127.0.0.1", self.port))
 
     @unittest.skipUnless(sys.platform == "darwin", "Linux lets a second SO_REUSEADDR socket bind while nobody listens")
-    def test_a_port_held_by_a_loading_server_is_busy(self):
+    def test_a_bound_port_that_does_not_listen_is_busy(self):
         for held in ("127.0.0.1", "0.0.0.0"):
             for wanted in ("127.0.0.1", "0.0.0.0"):
                 with self.subTest(held=held, wanted=wanted), socket.socket() as other:
                     other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                    other.bind((held, self.port))   # no listen: redlite-qwen4-server while it loads (B1)
+                    other.bind((held, self.port))   # no listen: redlite-qwen4-server while it loads, once B1 binds first
                     self.assertIn("cannot listen on", service.port_busy(wanted, self.port) or "")
 
     def test_a_key_file_or_loopback_without_one(self):
