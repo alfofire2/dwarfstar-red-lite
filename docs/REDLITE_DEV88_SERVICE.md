@@ -109,6 +109,7 @@ What Red Lite does (`redlite/cli.py`, `redlite/service.py`; tested without a mod
   it. The same for every `--api-key-file` inside `--engine-args`. The refusal never shows the content. A file with two
   keys, which llama-server itself would take, is refused.
 - `service install` refuses `--api-key`: the key would be in the plist, which every user can read.
+- Every subcommand refuses `--api-key` and its short forms before argparse, which printed the key in its error line.
 - With a key file, `service install` (after `/health` answers) and `service status` ask `/props` without a key and exit
   1 on anything but 401. `install` leaves the service loaded then, and the line says how to stop it. `--no-api-key`
   skips this.

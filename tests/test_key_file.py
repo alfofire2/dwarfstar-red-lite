@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from redlite import cli
 
@@ -61,6 +62,37 @@ class KeyFileTests(unittest.TestCase):
         args = cli.build_parser().parse_args(["serve", "--qwen4", "--api-key-file", ""])
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             cli._api_key_file(args)
+
+
+class NoApiKeyOptionTests(unittest.TestCase):
+    """argparse reads --api-key as short for --api-key-file, or echoes it with its value as unrecognized."""
+
+    def run_main(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = cli.main(list(argv))
+            except SystemExit as e:
+                rc = e.code
+        return rc, out.getvalue() + err.getvalue()
+
+    def test_the_key_is_never_echoed(self):
+        for command in (["serve"], ["serve", "--qwen4"], ["delegate"], ["service", "install"], ["setup-pi"], ["doctor"]):
+            for flag in ("--api-key", "--api-k", "--api-ke", "--api", "--api_key"):
+                for argv in ([flag, KEY], [f"{flag}={KEY}"]):
+                    rc, text = self.run_main(*command, *argv)
+                    self.assertEqual((rc, len(text.splitlines())), (2, 1), (command, argv, text))
+                    self.assertIn("--api-key-file FILE", text)
+                    self.assertNotIn(KEY, text)
+
+    def test_the_file_option_and_engine_arguments_are_left_alone(self):
+        for option in ("--api-key-file", "--api-key-fil"):
+            with mock.patch.object(cli, "cmd_serve", return_value=0) as serve:
+                self.assertEqual(self.run_main("serve", "m.gguf", option, "key")[0], 0)
+            self.assertEqual(serve.call_args[0][0].api_key_file, "key")
+        with mock.patch.object(cli, "cmd_serve", return_value=0) as serve:
+            self.assertEqual(self.run_main("serve", "m.gguf", "--engine-args", "--api-key", KEY)[0], 0)
+        self.assertEqual(serve.call_args[0][0].extra, ["--api-key", KEY])
 
 
 if __name__ == "__main__":

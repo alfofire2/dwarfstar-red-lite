@@ -54,6 +54,7 @@ and the hand tests are the owner's (`docs/REDLITE_DEV88_SERVICE.md`).
 - **Key files are checked before a server starts**, the same way for every engine: one line of 1 to 512 visible ASCII
   characters. With a key file that holds no usable line llama-server served without a key. `service install` refuses
   `--api-key`, and `service install` and `status` check that `/props` without a key answers 401.
+- **No subcommand takes `--api-key`:** it is refused before argparse can print the key in an error line.
 
 ## 0.11.0 — 2026-12-24
 

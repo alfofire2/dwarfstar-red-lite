@@ -48,6 +48,12 @@ def _loopback(host: str) -> bool:
 KEY_FILE_LIMIT = 4096
 
 
+def _is_api_key_flag(arg: str) -> bool:
+    """--api-key, or a short form argparse would read as --api-key-file, with or without =VALUE."""
+    flag = arg.split("=")[0].replace("_", "-")
+    return flag.startswith("--api") and "--api-key".startswith(flag)
+
+
 def _check_key_file(path) -> str:
     """dev88: the resolved path of a key file that every engine reads the same way, or one line saying why it is not
     one (never its content). llama-server takes every line that is not empty or a `#` comment as a key, trims nothing
@@ -845,8 +851,7 @@ def cmd_service(args) -> int:
     rest = args.serve_args[1:] if args.serve_args[:1] == ["--"] else args.serve_args   # argparse keeps it or not
     # before argparse, which reads --api-key as short for --api-key-file and would print the key as a missing path
     for arg in rest:
-        flag = arg.split("=")[0].replace("_", "-")
-        if flag.startswith("--api") and "--api-key".startswith(flag):
+        if _is_api_key_flag(arg):
             _die("redlite service: --api-key would write the key into the plist, readable by every user: put the key in "
                  "a file and use --api-key-file FILE")
     serve = build_parser().parse_args(["serve", *rest])
@@ -1295,6 +1300,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    # before argparse, which would print the key: as a missing --api-key-file, or among the unrecognized arguments
+    for arg in argv:
+        if arg in ("--", "--engine-args"):   # what follows goes to the engine (service install checks it itself)
+            break
+        if _is_api_key_flag(arg):
+            _die("redlite has no --api-key option; put the key in a file and pass --api-key-file FILE")
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args))
