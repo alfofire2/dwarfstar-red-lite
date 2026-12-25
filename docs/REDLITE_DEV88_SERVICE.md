@@ -43,10 +43,10 @@ runs `launchctl kickstart` once, which starts a cleanly stopped job and leaves a
 
 | Command | Exit code |
 | --- | --- |
-| `install` | 0 installed and `/health` answers (or `--dry-run`); 1 `launchctl bootstrap` failed, or no answer within 600 s; 2 refused (usage, no key, busy port, `--port 0`, a relative path, a check of `serve`) |
+| `install` | 0 installed and `/health` answers (or `--dry-run`); 1 `launchctl bootstrap` failed, or no answer within 600 s, or `/props` without a key did not answer 401; 2 refused (usage, no key or a bad key file, `--api-key`, busy port, a `--port` outside 1 to 65535, a relative path, a check of `serve`) |
 | `uninstall` | 0, also when nothing was installed |
 | `restart` | 0 asked, without waiting; 1 `launchctl` failed; 3 not installed |
-| `status` | 0 `/health` answers; 1 installed or loaded without an answer; 3 neither |
+| `status` | 0 `/health` answers; 1 installed or loaded without an answer, or `/props` without a key did not answer 401; 3 neither |
 | `logs` | `tail`'s; 1 when there is no log yet |
 
 Things later packages should know:
@@ -59,8 +59,8 @@ Things later packages should know:
 - A forgotten `--` gives argparse's `unrecognized arguments: --qwen4` (exit 2), not the service's own message.
 - `uninstall` waits 40 s for `bootout` and removes the plist whether or not the job has left by then.
 
-Tested: `tests/test_service.py` (a fake `launchctl`, a temporary `HOME`, a fake model file), one test in
-`tests/test_worker.py`, one in `tests/test_qwen4.py`. On the M4 Max 48 GiB (2026-12-25, macOS 27.3) `install
+Tested: `tests/test_service.py` (a fake `launchctl`, a temporary `HOME`, a fake model file, a fake HTTP server),
+`tests/test_key_file.py`, two tests in `tests/test_worker.py`, one in `tests/test_qwen4.py`. On the M4 Max 48 GiB (2026-12-25, macOS 27.3) `install
 --dry-run --no-api-key -- --qwen4 ista-iq3s --native` with the real models folder and native binary printed a plist
 that `plutil -lint` accepts, three notes about protected folders (the checkout is under `~/Downloads`), and left
 `~/Library/LaunchAgents` unchanged.
@@ -87,6 +87,34 @@ and 7 wait for B1.
 | 15 | The item's name under Login Items; switch it off, then `status` and `install` | What they print | |
 | 16 | `kill` the server's PID (a clean stop), wait 2 minutes, then `redlite delegate` | It stays stopped until `delegate`, which starts the service and uses it; one server process | |
 
+## Key file checks
+
+What the engines do with `--api-key-file`, read in the sources on 2026-12-25:
+
+- The native servers refuse a bad file themselves (`rl_server_read_api_key`, `native/redlite_native_server.c`, line
+  2482): missing, unreadable, an empty first line, longer than 512 bytes, a byte that is not visible ASCII. They read
+  the first line only and trim blanks and carriage returns (lines 2490 to 2501).
+- llama-server at the Qwen4 pin (`common/arg.cpp`, lines 3571 to 3584) skips empty lines and lines that start with
+  `#`, trims nothing and takes every other line as a key. With no key left the middleware lets every request through
+  (`tools/server/server-http.cpp`, line 349). So an empty key file served without a key.
+- `GET /props` without a key answers 401 on both when a key is set: the native core checks the key before routing for
+  everything but `GET /health` and `/v1/health` (lines 1557 and 1631); in llama-server `/props` is not among the
+  public endpoints (`server-http.cpp`, lines 338 to 345 and 354), and while the model loads it answers 503, as
+  `/health` does.
+
+What Red Lite does (`redlite/cli.py`, `redlite/service.py`; tested without a model):
+
+- `serve`, `service install` and `delegate` accept a key file only when it is a regular, readable file of at most 4096
+  bytes whose first line is 1 to 512 bytes of visible ASCII, not starting with `#`, with nothing but empty lines after
+  it. The same for every `--api-key-file` inside `--engine-args`. The refusal never shows the content. A file with two
+  keys, which llama-server itself would take, is refused.
+- `service install` refuses `--api-key`: the key would be in the plist, which every user can read.
+- With a key file, `service install` (after `/health` answers) and `service status` ask `/props` without a key and exit
+  1 on anything but 401. `install` leaves the service loaded then, and the line says how to stop it. `--no-api-key`
+  skips this.
+- Not covered: `LLAMA_API_KEY` and `LLAMA_ARG_API_KEY_FILE` in the environment of a `serve` in a terminal (the plist
+  does not carry them), and a key file that changes after the check, until the server reads it at its next start.
+
 ## B4. Other machines
 
 `redlite setup-pi [--qwen4] --base-url URL` points pi at a server behind an HTTPS address; the way to such an address
@@ -112,15 +140,4 @@ Not done yet.
 
 ## Entries for shared files
 
-CHANGELOG:
-- `redlite service install | uninstall | status | restart | logs`: `redlite serve --qwen4` as a login service
-  (launchd).
-- `redlite setup-pi --base-url URL` for a server behind an HTTPS address.
-
-CLAUDE.md (Commands):
-- `redlite service install [--keep-awake] [--no-api-key] [--dry-run] -- --qwen4 NAME [--native] --api-key-file FILE   # dev88: a LaunchAgent; uninstall, status, restart, logs`
-- `redlite setup-pi [--qwen4] --base-url URL [--api-key-file FILE]   # dev88: pi on another machine, e.g. through Tailscale Serve (docs/REDLITE_DEV86_SUBAGENT.md)`
-
-README.md, "Stop a server":
-- With the login service installed, `redlite service uninstall` stops it; a `kill` lasts until the next login or
-  `redlite delegate`.
+Moved into CHANGELOG.md, CLAUDE.md, README.md and docs/WHAT_DID_NOT_WORK.md (nothing for the roadmap).
