@@ -129,12 +129,51 @@ before `data: [DONE]`. `stream_options` of any other shape is ignored.
 Tests, against the fake backend: the A4 block of `tests/test_native_server_clients.py`, and one more condition in the
 server's `--selftest`. The Qwen4 server's moved line is in no test: it needs a model.
 
+## A5. Model information and health
+
+`GET /v1/models` on both native servers, with the fields both APIs' clients read (here the fake backend of the tests):
+
+```json
+{"object":"list","data":[{"id":"redlite-fake-echo","object":"model","created":0,"owned_by":"redlite","type":"model","display_name":"redlite-fake-echo","created_at":"1970-01-01T00:00:00Z","context_length":32768,"max_completion_tokens":32768,"default_max_tokens":256}],"first_id":"redlite-fake-echo","last_id":"redlite-fake-echo","has_more":false}
+```
+
+`GET /v1/models/{id}` (new) answers that one entry. The id is compared as sent, without URL decoding; any other id, the
+empty one included, is a 404 `model "X" not found`, and another method is a 405. Errors of `/v1/models` and below (401,
+404, 405) have Anthropic's shape when the request has an `anthropic-version` header, OpenAI's otherwise.
+
+The token fields:
+
+- `context_length`: the positions of state the server was started with (`--context`).
+- `max_completion_tokens`: the same number. The only limit on an answer is the room the prompt leaves, and a client
+  that takes the field as a ceiling must not cut its requests to the default.
+- `default_max_tokens`: the answer length used when a request names none.
+
+Known limit: a request without `max_tokens` is cut at that default, 4096 on the Qwen4 server (256 on `redlite-server`),
+the thinking included.
+
+`GET /health` and `/v1/health`, still without a key, with no file path:
+
+```json
+{"status":"ok","version":"dev","model":"redlite-fake-echo","context":32768,"loaded":true,"queued":0,"running":false}
+```
+
+`queued` counts the chat requests that wait, `running` says whether one is being generated, `loaded` is always `true`
+here (B1 changes it). The two servers report the `VERSION` file's version; `dev` is the fake's.
+
+`rl_server_backend` has two new fields, `context` and `version`, and the three initialisers name their fields: a field
+forgotten in one is silently 0 or NULL. `test_both_servers_describe_themselves` reads the two real servers' source for
+that; their answers on a model were not observed.
+
+Tests, against the fake backend: the A5 block of `tests/test_native_server_clients.py`, and the two `/health`
+comparisons in `tests/test_native_server.py`, which now read `status` and check that no key or path is in the body.
+
 ## Scope boundary
 
-Implemented: A1, A2, A3, A4. Tested without a model, on the Apple M4 Max (CPU only): the protocol tests above, all
-`tests/test_native_server*.py` (for A2 and A4 also against an ASan and UBSan build of the fake server; not repeated for A3), `make test`, and the
-build of the two real servers. Not run: a real model, a real
-client, `scripts/dev/local_ci.sh` (the track runs it once before the branch is handed over). Nothing was measured.
+Implemented: A1, A2, A3, A4, A5. Tested without a model, on the Apple M4 Max: the protocol tests above, all
+`tests/test_native_server*.py`, `make test`, the build of the two real servers, and on 2026-12-25 one
+`scripts/dev/local_ci.sh` at the A5 code commit (`LOCAL CI: PASS`; its sanitizer step runs the server tests against an
+ASan and UBSan build of the fake server, so all of A1 to A5 went through it). Not run: a real model, a real client.
+Nothing was measured.
 
 ## Entries for shared files
 
@@ -151,10 +190,17 @@ client, `scripts/dev/local_ci.sh` (the track runs it once before the branch is h
   and max.
 - `/v1/messages` usage separates reused prompt tokens (`cache_read_input_tokens`) from new ones: `input_tokens` alone is
   no longer the whole prompt; `stream_options.include_usage` is honoured.
+- `/v1/models` reports `context_length`, `max_completion_tokens` (the context) and `default_max_tokens`,
+  `GET /v1/models/ID` exists, `/health` reports version, model, context, queue length and whether a request runs (still
+  without a key).
 
 ### CLAUDE.md
 
-(nothing yet)
+In the Commands block:
+
+```bash
+curl -s localhost:8080/health   # dev88: status, version, model, context, loaded, queued, running
+```
 
 ### docs/WHAT_DID_NOT_WORK.md
 
