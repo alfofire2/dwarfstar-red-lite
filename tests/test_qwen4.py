@@ -283,6 +283,15 @@ class Qwen4Tests(unittest.TestCase):
                 self.assertIn("--api-key-file FILE", err.getvalue())
             for host in ("127.0.0.1", "localhost", "::1", "127.0.0.2"):
                 self.assertIn("redlite-qwen4-server", dry_run("--native", "--host", host))
+            # dev88: the server takes the last --host, also one among the engine arguments
+            for extra in (["--engine-args", "--host", "0.0.0.0"],
+                          ["--engine-args", "--host", "127.0.0.1", "--host", "mac.local"]):
+                with self.subTest(extra=extra), mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                        self.assertRaises(SystemExit):
+                    dry_run("--native", *extra)
+                self.assertIn("--api-key-file FILE", err.getvalue())
+            dry_run("--native", "--host", "0.0.0.0", "--engine-args", "--host", "127.0.0.1")
+            dry_run("--native", "--engine-args", "--host", "0.0.0.0", "--api-key-file", str(key))
             text = dry_run("--native", "--host", "0.0.0.0", "--api-key-file", str(key))
             self.assertIn(f"--api-key-file {key.resolve()}", text)
             self.assertNotIn("placeholder", text)   # the path goes to the server, never the key
