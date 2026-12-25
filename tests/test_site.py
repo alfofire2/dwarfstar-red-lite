@@ -1,6 +1,6 @@
 """The project site build (scripts/dev/build_site.py): every internal link and image of every page resolves.
 
-Skipped when markdown-it-py is not installed (only the Pages workflow needs it).
+Skipped when markdown-it-py is not installed. The Pages workflow and the hosted CI install it; CI fails if this is skipped.
 """
 import importlib.util
 import json
