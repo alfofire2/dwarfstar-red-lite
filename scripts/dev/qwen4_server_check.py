@@ -21,6 +21,8 @@
    Server 3, no --state-dir: that last request cold; its text must equal the restored one. Prints "QWEN4 STATE CHECK: YES".
 --disconnect (dev88, instead of 1 to 5): a client leaves while its prompt is read; the worker must be free within seconds and
    the same request again must reuse what was read and answer as a cold server. Prints "QWEN4 DISCONNECT CHECK: YES".
+With RL_QWEN4_GROW=N in the environment (dev88: the state grows in steps of N positions) checks 1 to 5 and --state also fail when
+no server's state grew (128 for 1 to 5, 1024 for --state).
 Prints "QWEN4 SERVER CHECK: YES" on success. One model process at a time: the servers run one after the other.
 """
 from __future__ import annotations
@@ -28,6 +30,7 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -43,6 +46,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from server_check import count_check, post, stream_chat  # noqa: E402
 
 BIN = ROOT / ".deps" / "redmetal"
+GROW = int(os.environ.get("RL_QWEN4_GROW") or 0)   # dev88: the step of the state; the run must then see it grow
+GROWS: list[int] = []                              # grows of every server stopped so far
 PROMPT = "Why is the sky blue? Answer in one sentence."
 FOLLOW_UP = "Now explain it to a five-year-old, in two sentences."
 WEATHER = {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city.",
@@ -75,7 +80,9 @@ def stop(srv) -> tuple[int, str]:
     except subprocess.TimeoutExpired:
         srv.kill()
         rc = -1
-    return rc, srv.stderr.read()
+    err = srv.stderr.read()
+    GROWS.append(sum(line.startswith("[redlite-qwen4] state grown") for line in err.splitlines()))
+    return rc, err
 
 
 def chat(port: int, body: dict) -> dict:
@@ -135,6 +142,9 @@ def state_check(args) -> bool:
         print(f"{'PASS' if r4 else 'FAIL'}  the restored answer equals the cold one; ttft restored {a3[3] * 1000:.0f} ms, cold {cold[3] * 1000:.0f} ms")
         print(f"       restart A: ttft {a2[3] * 1000:.0f} ms restored vs {a1[3] * 1000:.0f} ms cold")
         ok = r1 and r2 and r3 and r4
+        if GROW > 0:
+            ok = ok and sum(GROWS) > 0
+            print(f"{'PASS' if sum(GROWS) > 0 else 'FAIL'}  the state grew {sum(GROWS)} times at RL_QWEN4_GROW={GROW}")
     finally:
         if not args.state_dir:
             shutil.rmtree(state_dir, ignore_errors=True)
@@ -195,6 +205,8 @@ def main() -> int:
     ap.add_argument("--disconnect", action="store_true", help="dev88: only the check of a client that leaves while its prompt is read")
     ap.add_argument("--state-dir", help="--state: the checkpoint directory (emptied first, kept; default .deps/q4state-check, removed)")
     args = ap.parse_args()
+    if GROW > 0:
+        os.environ["RL_QWEN4_GROW_LOG"] = "1"
     if args.state:
         return 0 if state_check(args) else 1
     if args.disconnect:
@@ -285,6 +297,8 @@ def main() -> int:
           f"cold cached {cached(c3)}: {'identical' if warm3 == cold3 else 'DIFFERENT'} {warm3!r}")
     results["reuse"] = warm2 == cold2 and warm3 == cold3 and bool(warm2) and bool(warm3) and cached(u2) > 0 and cached(u3) > 0 \
         and cached(c2) == 0 and cached(c3) == 0 and crc == 0
+    if GROW > 0:
+        results["state grow"] = sum(GROWS) > 0
     for k, v in results.items():
         print(f"{'PASS' if v else 'FAIL'}  {k}")
     ok = all(results.values())

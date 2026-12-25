@@ -138,6 +138,14 @@ typedef struct {
     uint32_t gpu_select;                   /* 1: past the indexer's top-k the kept blocks are chosen on the GPU (stage 6) */
     uint32_t ex_spec;                      /* dev87: layers whose fused expert kernels are compiled for their weight types */
     uint32_t kv_f16;                       /* dev87: the K/V rows are stored in half (RL_QWEN4_KV_F16=1) */
+    uint32_t kept_buffers;                 /* dev88: Metal buffers the backend holds for the life of the session */
+    uint32_t mtp_kv_inflight;              /* dev88: K/V-only steps of the MTP block not waited for yet (0 to 2) */
+    uint64_t blk_score_bytes;              /* dev88: the indexer's block scores, 0 before the first pass past its top-k */
+    uint32_t attn_blocks;                  /* dev88: K/V blocks the attention partials have room for */
+    uint32_t state_positions;              /* dev88: positions the K/V rows and indexer keys have room for */
+    uint32_t state_grows;                  /* dev88: times they were replaced by longer ones (the first allocation not counted) */
+    uint64_t state_bytes;                  /* dev88: bytes of those buffers, the MTP block's too */
+    uint64_t state_copied;                 /* dev88: bytes the grows copied (the MTP block's only once the block has run) */
 } rl_qwen4_metal_stats;
 
 /* dev87: RL_QWEN4_KV_F16=1 in the environment stores the K/V rows of every attention layer and of the MTP block in half
@@ -215,6 +223,11 @@ int rl_qwen4_metal_rewind(rl_qwen4 *m, char *error, size_t cap);
 uint64_t rl_qwen4_metal_state_size(rl_qwen4 *m, uint32_t position, int with_mtp);
 int rl_qwen4_metal_state_save(rl_qwen4 *m, int with_mtp, FILE *f, char *error, size_t cap);
 int rl_qwen4_metal_state_load(rl_qwen4 *m, int with_mtp, FILE *f, uint64_t bytes, char *error, size_t cap);
+/* dev88: room in the Metal state for `positions` positions (clamped to the context), allocated now instead of by the pass
+ * that needs it. 1 done or already there; 0 with the reason: the session is then unchanged and can go on within the
+ * capacity it has. With RL_QWEN4_GROW=N the state starts at N positions and grows by itself in steps of N; the default, 0,
+ * is the whole context at open. */
+int rl_qwen4_metal_reserve(rl_qwen4 *m, uint32_t positions, char *error, size_t cap);
 /* dev87: the Metal trunk's state (and the MTP block's attention rows, when the file has the block) copied into the CPU
  * reference, which then steps from the same position: a parity aid for positions the reference cannot reach by itself in
  * reasonable time. What it shows is that the two agree from there on, not that the state copied is right. */

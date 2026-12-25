@@ -20,4 +20,5 @@ xcrun --sdk "${REDLITE_SDK:-macosx}" clang "${QWEN4_METAL_FLAGS[@]}" -mcpu="${RE
   "${QWEN4_METAL_LIBS[@]}" -o "$OUT/redlite-qwen4-metal-test"
 "$OUT/redlite-qwen4-metal-test"
 RL_QWEN4_STATE_SG=1 RL_QWEN4_ATTN_SPLIT=0 RL_QWEN4_IDX_MM=0 RL_QWEN4_IDX_M1=0 "$OUT/redlite-qwen4-metal-test"   # dev87: the whole suite on the one-row recurrence, without the chunk split and on the scalar block scores too
+RL_QWEN4_GROW=8 "$OUT/redlite-qwen4-metal-test"   # dev88: every check again with the state growing inside it
 echo "Built $OUT/redlite-qwen4-metal-test"

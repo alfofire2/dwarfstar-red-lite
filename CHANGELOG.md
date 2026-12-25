@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+**Memory (dev88).** The memory of the Qwen4 native runtime's context (`docs/REDLITE_DEV88_MEMORY.md`), measured on the
+M4 Max 48 GiB on 2026-12-25 with ISTA-DASLab IQ3_S at context 131072.
+
+- **A state that grows, opt-in:** `redlite-qwen4-server` and `redlite-qwen4` can take memory for the context in use
+  (`RL_QWEN4_GROW=16384`; unset, the whole context at open, as before). A 21,579-token prompt peaks at 21.25 GiB instead
+  of 26.02, outputs bit-identical. It is not the default: a full context peaks about 0.3 GiB higher while the state grows
+  for the last time, and two of the plan's limits were missed (26.468 GiB against 26.4 with MTP; 0.323 GiB above the
+  whole-context run without it, 0.1 allowed). Its cost in speed is not settled.
+- **Four memory fixes, Qwen4 Metal:** the indexer's block scores are sized from the positions in use; an MTP input buffer
+  replaced by a longer one is released; the attention partials of a context above 131072 take no more than at 131072; the
+  copy to the CPU reference waits for the MTP block's steps in flight.
+- **Two tools:** `scripts/dev/qwen4_ctx_mem.py` repeats the memory measurements of the Qwen4 server's context, and
+  `scripts/dev/metal_buffer_probe.m` measures what a shared Metal buffer costs.
+
 **Tokenizer (dev88).**
 
 - **One very long word no longer holds a server for minutes.** The BPE merge loop rescanned the whole word for every

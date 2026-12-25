@@ -574,8 +574,20 @@ them.
   process of its own) the same 351 tests took 188 s on that runner and the deadline held (2026-12-25, run
   51778829570). Only the totals were measured there, not one lookup. Two pull requests had been merged on the Linux
   check alone: after a merge, read `main`'s run.
+- **A footprint difference from before a process's first command buffer (dev88, trap).** It holds 161 MiB that Metal
+  keeps after every buffer is released (M4 Max, macOS 27.3.1, 2026-12-25; the same at 256, 1024 and 2048 MiB). The
+  plan's "given back" test, at most 5 % of three 1024 MiB buffers (154 MiB), reads it as not given back.
+- **A count of log lines anchored at the start of the line (dev88, trap)** missed 5 of 8: standard output, buffered, and
+  standard error went to one file, so a line of the second started in the middle of one of the first (M4 Max,
+  2026-12-25).
 
 ## Not reached, blocked or not attempted
+
+- **A growing Qwen4 state as the default (dev88): two memory limits of a full context missed.** The state grows one
+  buffer at a time (`RL_QWEN4_GROW=16384`, opt-in): with 128,421 tokens at context 131072 its footprint peaked at
+  26.468 GiB against a limit of 26.4, and without `--mtp` 0.323 GiB above the whole context at open against a limit of
+  0.1. The old K or V buffer (224 MiB) and the new one exist together during the last grow, and Metal gives a released
+  buffer back late (M4 Max 48 GiB, ISTA IQ3_S, 2026-12-25; `docs/REDLITE_DEV88_MEMORY.md`).
 
 - **Exact MTP speculation for Qwen4 on Metal (dev86, stage C): reached later the same day, short of llama.cpp.**
   The first plan was to run the pending token and the draft through the 1-row decode twice per round: two steps for

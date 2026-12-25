@@ -903,6 +903,7 @@ typedef struct {
                                                * expert down + sum + residual write (RL_QWEN4_FFN_FUSE=0: one per product) */
     int rows_wide;                            /* decode Q8_0 / F32 products: q4_rows_wide (RL_QWEN4_ROWS_WIDE=0: the engine's row kernels) */
     id<MTLBuffer> agate, attn_ml, attn_acc;
+    uint32_t attn_blocks;                     /* dev88: K/V blocks attn_ml / attn_acc have room for, per query head */
     id<MTLComputePipelineState> p_route;      /* the engine's rl_route (dev21): router top-k on the GPU from the residency table */
     id<MTLComputePipelineState> p_blk_select, p_kv_store;
     size_t kv_elem;                           /* bytes per K/V element: 4, or 2 with RL_QWEN4_KV_F16 */
@@ -936,6 +937,8 @@ typedef struct {
     int have_map;
     rl_native_metal_runtime *experts;
     uint32_t max_cells, ple_hist, ple_pos, position, scratch_tokens;
+    uint32_t state_cap, grow_step;            /* dev88: positions the attention state has room for; the step it grows by (0: the whole context at open) */
+    int mtp_used;                             /* dev88: the MTP block's rows were written (a pass of it, or a loaded state): a grow must keep them */
     int32_t prev[RL_QWEN4_MAX_NGRAM];
     rl_qwen4_metal_stats stats;
     id<MTLCommandBuffer> cb;            /* the open command buffer and encoder of a forward pass */
@@ -1086,7 +1089,7 @@ static int q4m_scratch(Q4Metal *g, const rl_qwen4_info *in, uint32_t tokens, cha
         {&g->gate, B * W}, {&g->mixed, B * H}, {&g->branch, B * H}, {&g->final, (B < 3u ? B : 3u) * H}, {&g->logits, (B < 3u ? B : 3u) * (size_t)in->vocab},
         {&g->qkvz, B * (channels + value_dim)}, {&g->ba, B * 2u * in->n_v_heads}, {&g->cs, B * channels}, {&g->core, B * value_dim},
         {&g->qfull, B * in->n_head * 2u * D}, {&g->kraw, B * kvw}, {&g->query, B * in->n_head * D}, {&g->gated, B * in->n_head * D}, {&g->agate, B * in->n_head * D},
-        {&g->qi, (B * in->idx_heads + 32u) * in->idx_dim}, {&g->idx_mean, nb * in->idx_dim}, {&g->blk_score, B * ((size_t)in->context / in->kpool + 1u)},
+        {&g->qi, (B * in->idx_heads + 32u) * in->idx_dim}, {&g->idx_mean, nb * in->idx_dim},
         {&g->cells, B * g->max_cells}, {&g->ncells, B}, {&g->att_sc, B * in->n_head * g->max_cells}, {&g->rope, B * in->rope_dims},
         {&g->pool_rope, nb * in->rope_dims}, {&g->router_logits, B * in->n_expert}, {&g->shg, B * FM}, {&g->shu, B * FM}, {&g->shact, B * FM},
         {&g->sh_out, B * H}, {&g->scalar, B}, {&g->routed, B * H},
@@ -1099,6 +1102,19 @@ static int q4m_scratch(Q4Metal *g, const rl_qwen4_info *in, uint32_t tokens, cha
         if (!*bufs[i].slot) { g->scratch_tokens = 0; snprintf(error, cap, "Qwen4 Metal scratch allocation failed (%u tokens)", tokens); return 0; }
     }
     g->scratch_tokens = tokens;
+    return 1;
+}
+
+/* dev88: the indexer's block scores of a pass of n tokens that ends at position `end`, a row of end / kpool blocks per
+ * token: sized from the positions in use in steps of 16384, not from the context. Called only for passes past the
+ * indexer's top-k, the only ones that read it. It carries nothing between passes, so the old one goes first, no copy. */
+static int q4m_blk_score(Q4Metal *g, const rl_qwen4_info *in, uint32_t n, uint32_t end, char *error, size_t cap) {
+    const uint64_t up = ((uint64_t)end + 16383u) / 16384u * 16384u;
+    const uint64_t bytes = (uint64_t)n * (MIN((uint64_t)in->context, up) / in->kpool + 1u) * sizeof(float);
+    if (g->blk_score.length >= bytes) return 1;
+    g->blk_score = nil;
+    g->blk_score = [g->eng->dev newBufferWithLength:(NSUInteger)bytes options:MTLResourceStorageModeShared];
+    if (!g->blk_score) { snprintf(error, cap, "Qwen4 Metal scratch allocation failed (%u tokens)", n); return 0; }
     return 1;
 }
 
@@ -1265,6 +1281,70 @@ static int q4m_kv_drain(Q4Metal *g, char *error, size_t cap) {
     return ok;
 }
 
+/* dev88: room for `need` positions in the K/V rows and indexer keys of every attention layer and of the MTP block. The
+ * capacity is `need` rounded up to a multiple of the step, at most the context. One buffer at a time is replaced by a longer
+ * one with the same bytes; a failure leaves the session valid at its old capacity (the buffers already replaced stay longer). */
+static int q4m_grow(rl_qwen4 *m, uint32_t need, char *error, size_t cap) {
+    Q4Metal *g = (__bridge Q4Metal *)m->metal;
+    const rl_qwen4_info *in = &m->info;
+    if (need <= g->state_cap) return 1;
+    const uint64_t step = g->grow_step ? g->grow_step : in->context, up = ((uint64_t)need + step - 1u) / step * step;
+    const uint32_t want = up < in->context ? (uint32_t)up : in->context;
+    /* test hooks: a grow past N positions fails; the K-th buffer a grow allocates (from 1) comes back nil */
+    const char *mx = getenv("RL_QWEN4_GROW_MAX"), *fl = getenv("RL_QWEN4_GROW_FAIL");
+    const unsigned long lim = mx ? strtoul(mx, NULL, 10) : 0ul, fail_at = fl ? strtoul(fl, NULL, 10) : 0ul;
+    unsigned long nth = 0;
+    if (lim && want > lim) { snprintf(error, cap, "attention cache allocation failed (%u positions)", want); return 0; }
+    if (!q4m_kv_drain(g, error, cap)) return 0;   /* they write these buffers; every other pass has been waited for */
+    const size_t kvw = (size_t)in->n_head_kv * in->head_dim * g->kv_elem, ix = (size_t)in->idx_dim * sizeof(float);
+    /* 32 positions more: attn_fa_b2 reads whole key blocks of 32 (masked); 33 blocks more: q4_idx_score_mm reads whole tiles */
+    const size_t bytes[4] = {((size_t)want + 32u) * kvw, ((size_t)want + 32u) * kvw, (size_t)want * ix, ((size_t)(want / in->kpool) + 33u) * ix};
+    const double t0 = q4m_ms();
+    uint64_t copied = 0;
+    for (uint32_t l = 0; l < in->n_layer + (in->has_mtp ? 1u : 0u); ++l) {
+        if (m->layers[l].recurrent) continue;
+        q4m_layer *t = &g->layers[l];
+        __unsafe_unretained id<MTLBuffer> *slot[4] = {&t->kcache, &t->vcache, &t->idx_raw, &t->idx_pool};
+        const int live = l < in->n_layer || g->mtp_used;   /* a block that never ran has nothing to keep and is not resident */
+        for (int k = 0; k < 4; ++k) {
+            @autoreleasepool {
+                id<MTLBuffer> old = *slot[k];   /* strong: alive to the end of this block */
+                if (old && old.length >= bytes[k]) continue;   /* a grow that failed half-way got this far */
+                id<MTLBuffer> b = ++nth == fail_at ? nil : q4m_buf(g, bytes[k]);
+                if (!b) { snprintf(error, cap, "attention cache allocation failed (%u positions)", want); return 0; }
+                /* the whole buffer, not the rows below the position: the MTP block writes ahead of the trunk. On the GPU: a
+                 * CPU copy into fresh pages takes four times as long (docs/REDLITE_DEV88_MEMORY.md) */
+                if (old && live) {
+                    id<MTLCommandBuffer> cb = [g->eng->queue commandBuffer];
+                    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+                    [blit copyFromBuffer:old sourceOffset:0 toBuffer:b destinationOffset:0 size:old.length];
+                    [blit endEncoding];
+                    [cb commit];
+                    [cb waitUntilCompleted];
+                    if (cb.status != MTLCommandBufferStatusCompleted) {
+                        snprintf(error, cap, "attention cache allocation failed (%u positions): copy: %s", want, cb.error.localizedDescription.UTF8String ?: "unknown");
+                        [g->keep removeObjectIdenticalTo:b];
+                        return 0;
+                    }
+                    copied += old.length;
+                }
+                *slot[k] = b;
+                if (old) [g->keep removeObjectIdenticalTo:old];
+            }
+        }
+    }
+    const uint32_t from = g->state_cap;
+    g->state_cap = want;
+    if (!from) return 1;
+    g->stats.state_grows++;
+    g->stats.state_copied += copied;
+    if (getenv("RL_QWEN4_GROW_LOG"))
+        fprintf(stderr, "[redlite-qwen4] state grown from %u to %u positions: %.0f MiB copied in %.1f ms, %.1f of %.1f GiB of GPU memory allocated\n",
+                from, want, (double)copied / 1048576.0, q4m_ms() - t0, (double)g->eng->dev.currentAllocatedSize / 1073741824.0,
+                (double)g->eng->dev.recommendedMaxWorkingSetSize / 1073741824.0);
+    return 1;
+}
+
 static int q4m_state_walk(rl_qwen4 *m, uint32_t pos, int with_mtp, FILE *f, int load, uint64_t *hash, uint64_t *total) {
     Q4Metal *g = (__bridge Q4Metal *)m->metal;
     char err[256];
@@ -1336,6 +1416,8 @@ int rl_qwen4_metal_state_load(rl_qwen4 *m, int with_mtp, FILE *f, uint64_t bytes
     uint64_t hash = 0xcbf29ce484222325ull, total = 0, want = 0;
     q4m_state_walk(m, h.position, with_mtp, NULL, 0, &want, &total);
     if (h.payload != total || bytes != sizeof(h) + total + sizeof(uint64_t)) { snprintf(error, cap, "state size does not match its header"); return 0; }
+    if (!q4m_grow(m, h.position, error, cap)) return 0;
+    if (with_mtp) g->mtp_used = 1;   /* the block's rows below: a grow before its first pass must keep them */
     uint64_t stored = 0;
     int ok = q4m_state_walk(m, h.position, with_mtp, f, 1, &hash, &total) && fread(&stored, sizeof(stored), 1, f) == 1 && stored == hash;
     if (!ok) { rl_qwen4_metal_reset(m); snprintf(error, cap, "state payload truncated or corrupt"); return 0; }
@@ -1347,6 +1429,7 @@ int rl_qwen4_metal_state_load(rl_qwen4 *m, int with_mtp, FILE *f, uint64_t bytes
 int rl_qwen4_metal_to_cpu(rl_qwen4 *m, char *error, size_t cap) {
     Q4Metal *g = m && m->metal ? (__bridge Q4Metal *)m->metal : nil;
     if (!g) { snprintf(error, cap, "the Qwen4 Metal backend is not open"); return 0; }
+    if (!q4m_kv_drain(g, error, cap)) return 0;   /* dev88: the MTP block's K/V steps in flight still write its rows */
     const rl_qwen4_info *in = &m->info;
     const size_t P = g->position, kvw = (size_t)in->n_head_kv * in->head_dim, D = in->idx_dim, W = (size_t)in->hc * in->hidden;
     for (uint32_t l = 0; l < in->n_layer + (in->has_mtp ? 1u : 0u); ++l) {
@@ -1375,6 +1458,11 @@ int rl_qwen4_metal_to_cpu(rl_qwen4 *m, char *error, size_t cap) {
     return 1;
 }
 
+int rl_qwen4_metal_reserve(rl_qwen4 *m, uint32_t positions, char *error, size_t cap) {
+    if (!m || !m->metal) { snprintf(error, cap, "the Qwen4 Metal backend is not open"); return 0; }
+    return q4m_grow(m, positions < m->info.context ? positions : m->info.context, error, cap);
+}
+
 uint32_t rl_qwen4_metal_position(const rl_qwen4 *m) {
     return m && m->metal ? ((__bridge Q4Metal *)m->metal)->position : 0u;
 }
@@ -1385,7 +1473,18 @@ size_t rl_qwen4_metal_mark_bytes(rl_qwen4 *m) {
 
 void rl_qwen4_metal_get_stats(const rl_qwen4 *m, rl_qwen4_metal_stats *out) {
     memset(out, 0, sizeof(*out));
-    if (m && m->metal) *out = ((__bridge Q4Metal *)m->metal)->stats;
+    if (!m || !m->metal) return;
+    const Q4Metal *g = (__bridge Q4Metal *)m->metal;
+    *out = g->stats;
+    out->kept_buffers = (uint32_t)g->keep.count;
+    out->mtp_kv_inflight = g->kv_n;
+    out->blk_score_bytes = g->blk_score.length;
+    out->attn_blocks = g->attn_blocks;
+    out->state_positions = g->state_cap;
+    for (uint32_t l = 0; g->layers && l < m->info.n_layer + (m->info.has_mtp ? 1u : 0u); ++l) {
+        const q4m_layer *t = &g->layers[l];
+        out->state_bytes += t->kcache.length + t->vcache.length + t->idx_raw.length + t->idx_pool.length;
+    }
 }
 
 /* dev87: with every expert resident, read the n-gram table once in the background so its pages sit in the page cache
@@ -1419,7 +1518,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
     if (!m || m->metal) { snprintf(error, cap, "invalid Qwen4 Metal open"); return 0; }
     const rl_qwen4_info *in = &m->info;
     const uint32_t H = in->hidden, hc = in->hc, W = hc * H, S = in->d_state, D = in->head_dim;
-    const uint32_t key_dim = S * in->n_k_heads, value_dim = S * in->n_v_heads, channels = 2u * key_dim + value_dim, kvw = in->n_head_kv * D;
+    const uint32_t key_dim = S * in->n_k_heads, value_dim = S * in->n_v_heads, channels = 2u * key_dim + value_dim;
     if (!rl_qwen4_metal_check(m, NULL, error, cap)) return 0;
     @autoreleasepool {
         Q4Metal *g = [Q4Metal new];
@@ -1433,6 +1532,8 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
         rl_kv_set_half(kf && atoi(kf) != 0);   /* before any library: the engine's attention kernels read the same type */
         g->kv_elem = rl_kv_elem_bytes();
         g->stats.kv_f16 = g->kv_elem == 2u;
+        const char *gr = getenv("RL_QWEN4_GROW");
+        g->grow_step = gr ? (uint32_t)MIN(strtoul(gr, NULL, 10), (unsigned long)UINT32_MAX) : 0u;   /* dev88: 16384 is the step measured in docs/REDLITE_DEV88_MEMORY.md, which says why it is not the default */
         const uint32_t n_blocks = in->n_layer + (in->has_mtp ? 1u : 0u);   /* the trunk and the MTP block */
         g->layers = (q4m_layer *)calloc(n_blocks, sizeof(q4m_layer));
         if (!e || !g->layers) { snprintf(error, cap, "Qwen4 Metal allocation failed"); goto fail; }
@@ -1517,12 +1618,6 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                 Q4M_WRAP(s->idx_q, t->idx_q, "indexer.q_proj"); Q4M_WRAP(s->idx_k, t->idx_k, "indexer.k_proj");
                 Q4M_FLOATS(s->q_norm, t->q_norm, D); Q4M_FLOATS(s->k_norm, t->k_norm, D);
                 Q4M_FLOATS(s->idx_q_norm, t->idx_q_norm, in->idx_dim); Q4M_FLOATS(s->idx_k_norm, t->idx_k_norm, in->idx_dim);
-                /* 32 positions more: attn_fa_b2 reads whole key blocks of 32 (masked) */
-                t->kcache = q4m_buf(g, ((size_t)in->context + 32u) * kvw * g->kv_elem);
-                t->vcache = q4m_buf(g, ((size_t)in->context + 32u) * kvw * g->kv_elem);
-                t->idx_raw = q4m_buf(g, (size_t)in->context * in->idx_dim * sizeof(float));
-                t->idx_pool = q4m_buf(g, ((size_t)(in->context / in->kpool) + 33u) * in->idx_dim * sizeof(float));   /* q4_idx_score_mm reads whole tiles of 32 */
-                if (!t->kcache || !t->vcache || !t->idx_raw || !t->idx_pool) { snprintf(error, cap, "attention cache allocation failed (%u positions)", in->context); goto fail; }
             }
             Q4M_WRAP(s->router, t->router, "ffn_gate_inp"); Q4M_WRAP(s->sh_gate, t->sh_gate, "ffn_gate_shexp"); Q4M_WRAP(s->sh_up, t->sh_up, "ffn_up_shexp");
             Q4M_WRAP(s->sh_down, t->sh_down, "ffn_down_shexp"); Q4M_WRAP(s->sh_gate_inp, t->sh_gate_inp, "ffn_gate_inp_shexp");
@@ -1532,6 +1627,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                 Q4M_FLOATS(s->ple_norm_conv, t->ple_norm_conv, W); Q4M_FLOATS(s->ple_conv, t->ple_conv, (size_t)W * in->ple_conv_kernel);
             }
         }
+        if (!q4m_grow(m, 1u, error, cap)) goto fail;   /* dev88: the attention layers' state: one step of it, or the whole context */
 #undef Q4M_WRAP
 #undef Q4M_FLOATS
         /* scratch of one token; a prefill chunk grows it (q4m_scratch) */
@@ -1542,7 +1638,10 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
         {   /* the engine's split-K partials (as redmetal_engine.m sizes them: blocks of down to 32 positions); its kernels
              * read K/V rows [position][kv head][head_dim] of RL_KV as this backend keeps them */
             const char *ae = getenv("RL_QWEN4_ATTN");
-            const size_t nblocks = ((size_t)in->context + 31u) / 32u;
+            /* dev88: decode attention cuts K/V in blocks of 128 positions below 12288 and of 256 above (rl_attn_auto_blk), so
+             * 4096 blocks, or a 256th of a context above 1048576, are enough. Fixed at open, whatever part of the context is in
+             * use: gb_room of the prefill's attention, and with it the kernels it picks, comes from this. */
+            g->attn_blocks = (uint32_t)MIN(((size_t)in->context + 31u) / 32u, MAX((size_t)4096u, ((size_t)in->context + 255u) / 256u));
             g->attn_engine = (!ae || atoi(ae) != 0) && D <= 256u;
             const char *fe = getenv("RL_QWEN4_ATTN_FA");
             g->attn_fa = (!fe || atoi(fe) != 0) && D == 256u && in->n_head % in->n_head_kv == 0u &&
@@ -1556,8 +1655,8 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                                 g->p_attn_gmerge.maxTotalThreadsPerThreadgroup >= D;
             const char *sp = getenv("RL_QWEN4_ATTN_SPLIT");
             g->attn_split = (!sp || atoi(sp) != 0) && g->attn_fa && g->prefill_gather;
-            g->attn_ml = q4m_buf(g, (size_t)in->n_head * nblocks * 2u * sizeof(float));
-            g->attn_acc = q4m_buf(g, (size_t)in->n_head * nblocks * D * sizeof(float));
+            g->attn_ml = q4m_buf(g, (size_t)in->n_head * g->attn_blocks * 2u * sizeof(float));
+            g->attn_acc = q4m_buf(g, (size_t)in->n_head * g->attn_blocks * D * sizeof(float));
             if (!g->attn_ml || !g->attn_acc) { snprintf(error, cap, "attention partial allocation failed"); goto fail; }
             const char *se = getenv("RL_QWEN4_STATE_SG");
             const int sv = se ? atoi(se) : 2;
@@ -2551,7 +2650,7 @@ static void q4m_attention(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *
     /* the chunk's first nd tokens attend every position 0..own ((pos + 1) / kpool <= top-k blocks): the whole chunk, or
      * (dev87) the part of a chunk that crosses that position before it, when the rest has the split-K path below */
     const uint32_t gb_blk = 256u, gb_nbmax = (g->max_cells + gb_blk - 1u) / gb_blk;
-    const uint32_t gb_room = (uint32_t)(((size_t)in->context + 31u) / 32u / gb_nbmax);   /* tokens whose partials fit attn_ml / attn_acc */
+    const uint32_t gb_room = g->attn_blocks / gb_nbmax;   /* tokens whose partials fit attn_ml / attn_acc */
     const uint32_t dense_end = (in->idx_top_k / in->kpool + 1u) * in->kpool - 1u;
     uint32_t nd = ntok > 1u && g->attn_fa && p0 < dense_end ? (ntok < dense_end - p0 ? ntok : dense_end - p0) : 0u;
     if (nd < ntok && !(g->attn_split && gb_room >= 1u)) nd = 0u;
@@ -2797,10 +2896,15 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
     for (uint32_t i = 0; i < n; ++i) if (tokens[i] >= in->vocab) { snprintf(error, cap, "token %u outside the vocabulary", tokens[i]); return 0; }
     if (p0 >= in->context || n > in->context - p0) { snprintf(error, cap, "context of %u positions is full", in->context); return 0; }
     if ((uint64_t)n * K > 512u * 64u) { snprintf(error, cap, "a chunk of %u tokens is more than the batched expert executor takes (%u)", n, 512u * 64u / K); return 0; }
+    if (!q4m_grow(m, p0 + n, error, cap)) return 0;
+    if (mtp) g->mtp_used = 1;
     if (!q4m_scratch(g, in, n, error, cap)) return 0;
+    if ((p0 + n) / kp > in->idx_top_k / kp && !q4m_blk_score(g, in, n, p0 + n, error, cap)) return 0;
     if (mtp && g->mtp_in.length < (NSUInteger)n * W * 2u * sizeof(float)) {   /* eh_proj's input of every token */
-        g->mtp_in = q4m_buf(g, (size_t)n * W * 2u * sizeof(float));
-        if (!g->mtp_in) { snprintf(error, cap, "Qwen4 Metal allocation failed"); return 0; }
+        id<MTLBuffer> longer = q4m_buf(g, (size_t)n * W * 2u * sizeof(float)), old = g->mtp_in;
+        if (!longer) { snprintf(error, cap, "Qwen4 Metal allocation failed"); return 0; }   /* the old one stays */
+        g->mtp_in = longer;
+        if (old) [g->keep removeObjectIdenticalTo:old];
     }
     const int kv = mtp && mtp->kv;
     if (g->kv_n && (!mtp || n > 1u || (kv && g->kv_n == 2u)) && !q4m_kv_drain(g, error, cap)) return 0;

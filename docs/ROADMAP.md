@@ -83,8 +83,10 @@ llama.cpp stays the default engine of `redlite serve --qwen4`.
 
 1. **Two drafts as fast as llama.cpp's.** The extra rows of the verify pass cost too much: three kernel attempts
    were measured and not kept ([REDLITE_DEV87_VERIFY.md](REDLITE_DEV87_VERIFY.md)).
-2. **A 262144 context as a default.** Half K/V fits it in 48 GiB but fails the strict parity check; a state that
-   grows with the used context is a memory candidate, not built.
+2. **A 262144 context as a default.** Half K/V fits it in 48 GiB but fails the strict parity check. A state that
+   grows with the used context is built and opt-in (`RL_QWEN4_GROW=16384`, dev88). Whether it becomes the default is
+   open: it waits for the speed pairs on a Mac at its normal speed, and means about 0.3 GiB more at the peak of a full
+   context for 4.77 GiB less at 21,579 tokens ([REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md), "Memory").
 3. **The supervised evaluation with a planner:** the xhard suite with Claude Code planning and reviewing (`--driver
    claude`). It ran on three tasks only; its full run was invalid (the planner's account hit its usage limit).
 4. **More agent-suite runs per configuration** before any claim of a gain or a loss between two of them.
