@@ -384,6 +384,9 @@ New text, all of it pointers. Line numbers are those of the README at `00eaa0a`.
 | "Charts: decode, ingestion." | README, Measured performance | `docs/img/decode_m4max.svg`, `docs/img/prefill_m4max.svg`, the plan page's G5 Decisions |
 | one row per new page, and the README's row rewritten | `docs/README.md`, "Start here" | the pages themselves |
 
+Three moved lines also lost their em dash after the review, as the track's rule asks of added lines: two empty table
+cells in `PERFORMANCE_RECORDS.md` now hold a hyphen, and one dash in `USAGE.md` is a colon.
+
 ### Tests
 
 `SplitReadmeTests` keeps the README at 270 lines or less and every new page linked from it and from the index. Two

@@ -240,7 +240,7 @@ class QuickStartTests(unittest.TestCase):
         readme = read("README.md")
         self.assertNotIn("download mtp", readme.split("<!-- quickstart:a -->")[1].split("```")[1])
         self.assertIn("brew install redlite node", readme.split("<!-- quickstart:b -->")[1].split("```")[1])
-        self.assertIn("pip install -U huggingface_hub\nexport PATH=", readme)      # the tarball block
+        self.assertIn("pip install -U huggingface_hub\nexport PATH=", read("docs/INSTALL.md"))      # the tarball block
         after_b = read("README.md").split("<!-- quickstart:b -->")[1].split("```", 2)[2][:600]
         self.assertIn("kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)", after_b)
         entry = re.search(r'^\s+"24": \{.*$', read("site/index.html"), re.M).group(0)

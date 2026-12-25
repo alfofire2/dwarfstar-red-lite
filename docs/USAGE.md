@@ -75,7 +75,7 @@ the native binaries is built by `scripts/package_release.sh`.
 
 **Chat defaults.**
 
-- Model (when no path is given): the best file in `models/` for this machine — G2, then IQ3_XXS,
+- Model (when no path is given): the best file in `models/` for this machine: G2, then IQ3_XXS,
   when RAM ≥ 40 GiB and its experts plus dense weights plus the context's KV cache stay below 70 % of RAM
   (with MTP, its head too, or MTP is turned off); else F2, E3 or IQ2_XXS.
 - Context: 4096 positions (`--context`).
