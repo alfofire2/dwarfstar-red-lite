@@ -18,7 +18,8 @@
 #            resident) on the same 1100 and 8192 prefill ids and 256 greedy tokens after the same chat
 #            prompt; not part of the default set (needs scripts/dev/build_ref_llama.sh)
 # --cache-mib N replaces the decode22 cache (the full-residency cache of another GGUF).
-# Prints every run and the median. Numbers are only meaningful on an otherwise idle machine.
+# Prints every run and the median. Numbers are only meaningful on an otherwise idle machine; scripts/dev/gpu_clamp.sh
+# runs first and a GPU held back by the thermal manager ends the script (exit 3) unless REDLITE_ANY_GPU=1.
 # --cool S sleeps S seconds before every run: back-to-back prefill runs on the M4 Max 48 GiB throttle the GPU
 # (dense GPU time x3 after four runs, 2026-09-30), so prefill numbers are taken with --cool 90.
 set -uo pipefail
@@ -41,6 +42,12 @@ while [[ $# -gt 0 ]]; do
 done
 PROMPT="Write a detailed, step by step explanation of how a rainbow forms, covering refraction, dispersion and reflection."
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+
+# dev88: a number taken on a GPU that macOS's thermal manager holds back is not a measurement (docs/WHAT_DID_NOT_WORK.md)
+"$ROOT/scripts/dev/gpu_clamp.sh" 8
+if [[ $? == 1 && -z "${REDLITE_ANY_GPU:-}" ]]; then
+  echo "the GPU is held back: not measuring (REDLITE_ANY_GPU=1 measures anyway)" >&2; exit 3
+fi
 
 median() { python3 -c "import statistics,sys; v=[float(x) for x in sys.argv[1:]]; print(f'{statistics.median(v):.2f}')" "$@"; }
 

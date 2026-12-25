@@ -138,6 +138,15 @@ and the hand tests are the owner's (`docs/REDLITE_DEV88_SERVICE.md`).
 - **`tests/test_public_text.py`** fails when an old sentence comes back, a documented `redlite` command no longer parses
   or an M4 Pro speed it knows about loses its mark.
 
+**A check of the GPU before a measurement (dev88).** `scripts/dev/gpu_clamp.sh` runs a fixed GPU job for ten seconds
+and reads what macOS's controllers did during it (the GPU's performance states, the state its boost controller asked
+for, the states the thermal manager imposed, the peak-power target, the fans, the kernel's thermal power budget):
+exit 0 when the GPU ran at what was asked, 1 when it ran more than one state below it. `scripts/dev/bench_m4.sh` and
+`scripts/dev/xhard_run.sh` run it first and stop on a held-back GPU (`REDLITE_ANY_GPU=1` measures anyway);
+`xhard_run.sh` also writes its verdict before and after a run. Written after a day of timings on a GPU the thermal
+manager held at a third of its speed with the fans at 0 rpm (M4 Max, 2026-12-25, `docs/WHAT_DID_NOT_WORK.md`).
+Observed in the held-back state only: the verdict of a healthy GPU is still to be recorded.
+
 **Evidence tools (dev88 track E).** Tested with fake launchers, `pi` and `claude` scripts, without a model, except two
 things run on the Apple M4 Max 48 GiB: a smoke of `xhard_run.sh` (one task per engine) and one run of the ten tasks per
 engine at release 0.11.0, which ranks neither (`docs/REDLITE_DEV88_EVIDENCE.md`). Not run: the real `claude` CLI was
