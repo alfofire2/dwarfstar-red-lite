@@ -47,6 +47,30 @@ class FakeServer:
             raise RuntimeError(f"server did not start: {line!r} {self.proc.stderr.read()}")
         self.port = int(m.group(1))
 
+    def busy(self) -> int | None:
+        """Generations queued or running, or None when /health does not answer (no free reader)."""
+        try:
+            resp, data = self.request("GET", "/health")
+        except (OSError, http.client.HTTPException):
+            return None
+        health = json.loads(data)
+        return health["queued"] + health["running"] if resp.status == 200 else None
+
+    def send_queued(self, send) -> None:
+        """send() a generation request and wait until the server has queued or started it: requests are read in
+        parallel, so only then is one sent later sure to run after it. Gives up after 2 s."""
+        before = self.busy()
+        send()
+        deadline = time.monotonic() + 2
+        while before is not None and time.monotonic() < deadline:
+            now = self.busy()
+            if now is None:
+                break
+            if now > before:
+                return
+            time.sleep(0.01)
+        time.sleep(0.05)
+
     def request(self, method: str, path: str, body=None, raw: bytes | None = None, headers: dict | None = None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         payload = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)

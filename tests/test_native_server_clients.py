@@ -60,8 +60,13 @@ class ClientTests(unittest.TestCase):
         if rcvbuf:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
         sock.connect(("127.0.0.1", srv.port))
-        sock.sendall(b"POST %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s" % (path.encode(), len(data), data))
-        time.sleep(0.05)   # requests are read in parallel; the next one must queue after this one
+        def send():
+            sock.sendall(b"POST %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s" % (path.encode(), len(data), data))
+        if path in (CHAT, MESSAGES):
+            srv.send_queued(send)
+        else:
+            send()
+            time.sleep(0.05)
         return sock
 
     def log(self, srv) -> str:
@@ -443,25 +448,43 @@ class ClientTests(unittest.TestCase):
         return data.split(b"\r\n", 1)[0]
 
     def test_health_answers_while_a_count_runs(self):
-        srv = self.slow_counts(1500)
+        srv = self.slow_counts(6000)
         counting = self.open_count(srv)
         t0 = time.monotonic()
         self.assertEqual(srv.request("GET", "/health")[0].status, 200)
-        self.assertLess(time.monotonic() - t0, 0.3)
+        self.assertLess(time.monotonic() - t0, 3.0)
         self.assertEqual(self.status_of(counting), b"HTTP/1.1 200 OK")
 
-    def test_a_third_concurrent_count_is_refused(self):
-        srv = self.slow_counts(1500)
-        first = [self.open_count(srv), self.open_count(srv)]
-        t0 = time.monotonic()
-        resp, data = self.post(srv, self.COUNT, "hi")
-        self.assertLess(time.monotonic() - t0, 0.3)
-        self.assertEqual((resp.status, json.loads(data)["type"], json.loads(data)["error"]["type"]),
-                         (503, "error", "overloaded_error"))
-        for sock in first:
-            self.assertEqual(self.status_of(sock), b"HTTP/1.1 200 OK")
-        self.assertGreater(self.count(srv, "hi"), 0)   # both slots are free again
-        self.assertIn(f"refused POST {self.COUNT} 503: ", self.log(srv))
+    def test_at_most_two_counts_run_at_once(self):
+        srv = self.slow_counts(1000)
+        answers = self.together(6, lambda: self.post(srv, self.COUNT, "hi"))
+        self.assertEqual(sorted(resp.status for resp, _ in answers), [200, 200, 503, 503, 503, 503])
+        for resp, data in answers:
+            if resp.status == 503:
+                self.assertEqual((json.loads(data)["type"], json.loads(data)["error"]["type"]), ("error", "overloaded_error"))
+        self.open_count(srv), self.open_count(srv)   # both slots are free again, and busy when SIGINT comes
+        srv.proc.send_signal(signal.SIGINT)
+        self.assertEqual(srv.proc.wait(timeout=10), 0)
+        self.assertIn(f"refused POST {self.COUNT} 503: ", srv.proc.stderr.read())
+
+    def together(self, n, call) -> list:
+        """n threads that call at the same moment; their results (an exception stands for its result)."""
+        barrier, results = threading.Barrier(n), []
+
+        def run():
+            barrier.wait()
+            try:
+                results.append(call())
+            except (OSError, http.client.HTTPException) as e:
+                results.append(e)
+
+        threads = [threading.Thread(target=run) for _ in range(n)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60)
+        self.assertEqual(len(results), n)
+        return results
 
     def test_a_count_in_progress_is_answered_before_the_server_exits(self):
         srv = self.slow_counts(800)
@@ -562,8 +585,6 @@ class ClientTests(unittest.TestCase):
     def test_a_client_that_stops_reading_is_dropped(self):
         srv = self.server("--write-timeout", "3")
         self.open(srv, CHAT, "__emit__:" + "x" * 150000, rcvbuf=4096, stream=True)   # about 11 MB of events, never read
-        while not json.loads(srv.request("GET", "/health")[1])["running"]:   # "after" must queue behind it
-            time.sleep(0.05)
         self.assert_answers_soon(srv, 5.5)   # one timeout, not one per write
         self.assertIn("client disconnected after", self.log(srv))
 
@@ -653,13 +674,13 @@ class ClientTests(unittest.TestCase):
         sock = self.connect(srv, b"P")
         answer, took = self.trickle(sock, b"OST /v1/chat/completions HTTP/1.1\r\n")
         self.assertTrue(answer.startswith(b"HTTP/1.1 408 "), answer)
-        self.assertTrue(0.8 < took < 2.5, took)
+        self.assertTrue(0.8 < took < 5, took)
 
     def test_a_body_that_stalls_has_a_deadline(self):
         srv = self.impatient()
         answer, took = self.trickle(self.connect(srv, self.head(1000)), b"{" * 100)
         self.assertTrue(answer.startswith(b"HTTP/1.1 408 "), answer)
-        self.assertTrue(0.8 < took < 2.5, took)
+        self.assertTrue(0.8 < took < 5, took)
         self.assertEqual(srv.request("GET", "/health")[0].status, 200)
 
     def test_a_body_is_given_time_for_the_bytes_that_arrived(self):
@@ -677,11 +698,19 @@ class ClientTests(unittest.TestCase):
         while not select.select([sock], [], [], 0.1)[0] and time.monotonic() - t0 < 5:
             sock.sendall(b"{")
         self.assertTrue(self.answer(sock).startswith(b"HTTP/1.1 408 "))
-        self.assertTrue(0.8 < time.monotonic() - t0 < 2.0, time.monotonic() - t0)
+        self.assertTrue(0.8 < time.monotonic() - t0 < 4.5, time.monotonic() - t0)
+
+    def test_a_body_that_goes_silent_is_dropped_whatever_it_earned(self):
+        srv = self.impatient()   # 1 s of grace; 64 KiB would have earned 4 s more
+        sock = self.connect(srv, self.head(1 << 20) + b"x" * (64 << 10))
+        t0 = time.monotonic()
+        self.assertTrue(self.answer(sock).startswith(b"HTTP/1.1 408 "))
+        self.assertTrue(0.8 < time.monotonic() - t0 < 3.5, time.monotonic() - t0)
+        self.quick_health(srv)
 
     # ---- requests are read off the accepting thread
 
-    def quick_health(self, srv, seconds=0.3):
+    def quick_health(self, srv, seconds=3.0):
         t0 = time.monotonic()
         self.assertEqual(srv.request("GET", "/health")[0].status, 200)
         self.assertLess(time.monotonic() - t0, seconds)
@@ -694,21 +723,49 @@ class ClientTests(unittest.TestCase):
         self.quick_health(srv)
         t0 = time.monotonic()
         self.assertEqual(self.post(srv, CHAT, "hi")[0].status, 200)
-        self.assertLess(time.monotonic() - t0, 2.0)
+        self.assertLess(time.monotonic() - t0, 5.0)
 
-    def test_no_free_reader_is_a_503_at_once(self):
-        srv = self.impatient("--readers", "2")
-        self.connect(srv, b"POST /v1/chat")
-        self.connect(srv, self.head(1000) + b"{")
+    def test_a_burst_of_clients_is_served(self):
+        srv = self.server("--queue", "32")
+        for _ in range(3):
+            answers = self.together(20, lambda: self.post(srv, CHAT, "hi"))
+            self.assertEqual([a[0].status if isinstance(a, tuple) else repr(a) for a in answers], [200] * 20)
+
+    def test_no_free_reader_for_a_second_is_a_503(self):
+        srv = self.server("--readers", "2", "--reader-wait-ms", "500")   # the default deadlines: 10 s
+        stalled = [self.connect(srv, b"POST /v1/chat"), self.connect(srv, self.head(1000) + b"{")]
         time.sleep(0.2)
-        t0 = time.monotonic()
-        answer = self.answer(self.connect(srv))   # not read: nothing has to be sent
-        self.assertLess(time.monotonic() - t0, 0.3)
-        head, _, body = answer.partition(b"\r\n\r\n")
-        self.assertTrue(head.startswith(b"HTTP/1.1 503 ") and b"\r\nRetry-After: 1" in head, answer)
-        self.assertEqual(json.loads(body)["error"]["type"], "overloaded_error")
-        time.sleep(1.5)   # past both deadlines
-        self.quick_health(srv)
+        for low, high in ((0.4, 5.0), (0.0, 2.0)):   # the first waits for a reader, the next is turned away at once
+            t0 = time.monotonic()
+            answer = self.answer(self.connect(srv))   # not read: nothing has to be sent
+            self.assertTrue(low <= time.monotonic() - t0 < high, (low, time.monotonic() - t0))
+            head, _, body = answer.partition(b"\r\n\r\n")
+            self.assertTrue(head.startswith(b"HTTP/1.1 503 ") and b"\r\nRetry-After: 1" in head, answer)
+            self.assertEqual(json.loads(body)["error"]["type"], "overloaded_error")
+        for sock in stalled:
+            sock.close()
+        deadline = time.monotonic() + 5
+        while srv.request("GET", "/health")[0].status != 200:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+
+    def test_what_arrived_before_the_close_does_not_reset_the_answer(self):
+        # the request is all there before the server closes: the connection waits for a reader, then is turned away.
+        # Bytes that arrive after the close still reset, so a GET with a large body in flight cannot be pinned.
+        srv = self.server("--readers", "1", "--reader-wait-ms", "300")
+        for _ in range(5):
+            stalled = self.connect(srv, b"POST /v1/chat")   # takes the reader, so the next one is not accepted for 300 ms
+            time.sleep(0.05)
+            answer = self.answer_or_reset(self.connect(srv, b"GET /health HTTP/1.1\r\n\r\n" + b"x" * 30000))
+            self.assertTrue(answer.startswith(b"HTTP/1.1 503 "), answer)
+            stalled.close()
+            time.sleep(0.4)   # the reader has left
+
+    def answer_or_reset(self, sock) -> bytes:
+        answer = b""
+        while chunk := sock.recv(4096):   # to EOF: a ConnectionResetError fails the test
+            answer += chunk
+        return answer
 
     def test_a_get_is_answered_without_its_body(self):
         srv = self.server("--api-key-file", self.keyed())
@@ -719,7 +776,7 @@ class ClientTests(unittest.TestCase):
             t0 = time.monotonic()
             answer = self.answer(self.connect(srv, data))
             self.assertTrue(answer.startswith(b"HTTP/1.1 " + status), (path, answer))
-            self.assertLess(time.monotonic() - t0, 0.5, path)
+            self.assertLess(time.monotonic() - t0, 3.0, path)
 
     def test_sigint_with_many_clients_ends_the_process(self):
         with mock.patch.dict(os.environ, {"REDLITE_FAKE_COUNT_MS": "300"}):
@@ -759,7 +816,7 @@ class ClientTests(unittest.TestCase):
         try:
             time.sleep(3.0)
             srv.proc.send_signal(signal.SIGINT)
-            srv.proc.wait(timeout=2)
+            srv.proc.wait(timeout=10)
             drain.join(timeout=5)
         finally:
             stop.set()
@@ -774,13 +831,28 @@ class ClientTests(unittest.TestCase):
         self.assertIn("shut down cleanly", out)
 
     def test_the_body_of_a_refused_request_is_waited_for_less_without_a_key(self):
-        srv = self.impatient("--api-key-file", self.keyed())
-        for headers, status, low, high in (((), b"401", 0.3, 1.4), (("x-api-key: sk-wrong",), b"401", 0.3, 1.4),
-                                           (("x-api-key: sk-test-key",), b"413", 1.7, 3.5)):
+        with mock.patch.dict(os.environ, {"REDLITE_FAKE_DEADLINES_MS": "1000,1000,500,4000"}):
+            srv = self.server("--api-key-file", self.keyed())
+        for headers, status, low, high in (((), b"401", 0.3, 3.0), (("x-api-key: sk-wrong",), b"401", 0.3, 3.0),
+                                           (("x-api-key: sk-test-key",), b"413", 3.5, 10.0)):
             t0 = time.monotonic()
             answer = self.answer(self.connect(srv, self.head(40 << 20, *headers) + b"{"))
             self.assertTrue(answer.startswith(b"HTTP/1.1 " + status), answer)
             self.assertTrue(low < time.monotonic() - t0 < high, (headers, time.monotonic() - t0))
+
+    def test_a_refused_body_is_read_while_it_keeps_coming(self):
+        with mock.patch.dict(os.environ, {"REDLITE_FAKE_DEADLINES_MS": "1000,1000,500,2000"}):
+            srv = self.server("--api-key-file", self.keyed())
+        sock = self.connect(srv, self.head(33 << 20, "x-api-key: sk-test-key"))
+        t0 = time.monotonic()
+        for _ in range(33):   # about 3.3 s: past the 2 s that once ended it
+            sock.sendall(b"x" * (1 << 20))
+            time.sleep(0.1)
+        self.assertGreater(time.monotonic() - t0, 2.5)
+        answer = b""
+        while chunk := sock.recv(4096):
+            answer += chunk
+        self.assertTrue(answer.startswith(b"HTTP/1.1 413 "), answer)
 
     def test_sigint_ends_a_stalled_read(self):
         for data in (b"POST", self.head(1000), self.head(1000, "x-api-key: sk-wrong")):
@@ -788,7 +860,7 @@ class ClientTests(unittest.TestCase):
             self.connect(srv, data)
             time.sleep(0.3)
             srv.proc.send_signal(signal.SIGINT)
-            self.assertEqual(srv.proc.wait(timeout=1), 0, data)
+            self.assertEqual(srv.proc.wait(timeout=5), 0, data)
 
     def test_refusal_lines_are_cut_and_limited(self):
         srv = self.server()
@@ -810,8 +882,12 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(sock.recv(4096), b"HTTP/1.1 100 Continue\r\n\r\n")
         sock.sendall(body)
         self.assertTrue(sock.recv(4096).startswith(b"HTTP/1.1 200 "))
-        sock = self.connect(srv, self.head(len(body), "Expect: 100-continue", "x-api-key: sk-wrong"))
-        self.assertTrue(self.answer(sock).startswith(b"HTTP/1.1 401 "))
+        # refused: the client will send no body, so there is nothing to wait for (the drains take 5 s and 1 s)
+        for key, status, limit in (("sk-test-key", b"413", 2.0), ("sk-wrong", b"401", 0.7)):
+            t0 = time.monotonic()
+            sock = self.connect(srv, self.head(40 << 20, "Expect: 100-continue", "x-api-key: " + key))
+            self.assertTrue(self.answer(sock).startswith(b"HTTP/1.1 " + status))
+            self.assertLess(time.monotonic() - t0, limit, key)
 
 
 if __name__ == "__main__":

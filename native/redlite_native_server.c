@@ -1647,13 +1647,16 @@ static ssize_t recv_by(int fd, char *buf, size_t n, double deadline, volatile si
 }
 
 /* dev88: reads and drops the body of a refused request (have bytes of it came with the headers), so that the client reads the
- * answer and not a reset, for at most ms. A body of more than twice the limit is not waited for. 0 when *stop was set. */
-static int drain_body(int fd, char *buf, size_t have, long long content_length, uint32_t ms, volatile sig_atomic_t *stop) {
+ * answer and not a reset, until no byte has come for idle_ms or total_ms have passed. A body of more than twice the limit is
+ * not waited for. 0 when *stop was set. */
+static int drain_body(int fd, char *buf, size_t have, long long content_length, double idle_ms, double total_ms,
+                      volatile sig_atomic_t *stop) {
     if (content_length > 2ll * (long long)RL_SERVER_MAX_BODY) return 1;
-    const double deadline = mono_ms() + (double)ms;
+    const double end = mono_ms() + total_ms;
     size_t left = content_length > (long long)have ? (size_t)content_length - have : 0u;
     while (left) {
-        const ssize_t r = recv_by(fd, buf, left < RL_SERVER_MAX_HEADER ? left : RL_SERVER_MAX_HEADER, deadline, stop);
+        const double idle = mono_ms() + idle_ms;
+        const ssize_t r = recv_by(fd, buf, left < RL_SERVER_MAX_HEADER ? left : RL_SERVER_MAX_HEADER, idle < end ? idle : end, stop);
         if (r <= 0) return !(r < 0 && errno == ECANCELED);
         left -= (size_t)r;
     }
@@ -1662,7 +1665,7 @@ static int drain_body(int fd, char *buf, size_t have, long long content_length, 
 
 /* Returns 0 on success, otherwise the HTTP status to answer with (-1: connection unusable). With api_key set, a request
  * without the right key (GET /health excepted) is answered 401 before its body is read into memory or parsed. The header
- * block has one deadline (rl_server_config), a body the time its bytes have earned. A GET's body is not read. */
+ * block has one deadline, a body the time its bytes have earned (rl_server_config). A GET's body is not read. */
 static int read_request(int fd, http_request *req, const rl_server_config *cfg, volatile sig_atomic_t *stop,
                         char *msg, size_t msg_cap) {
     const char *api_key = cfg->api_key;
@@ -1737,10 +1740,12 @@ static int read_request(int fd, http_request *req, const rl_server_config *cfg, 
         }
         h = e + 2;
     }
+    /* a client that waits for 100 Continue and has sent nothing sends no body after a refusal: nothing to drain */
+    const int unsent = expect && len == header_len;
     if (api_key && !(auth_headers == 1 && auth_ok) && !(xkey_headers == 1 && xkey_ok) && !is_health(req)) {
         /* drop a body that came with the headers or follows them (bounded), so the client reads the 401, not a reset */
-        const int drained = chunked || bad_length ||
-                            drain_body(fd, buf, len - header_len, content_length, cfg->drain_nokey_ms, stop);
+        const int drained = chunked || bad_length || unsent ||
+                            drain_body(fd, buf, len - header_len, content_length, cfg->drain_nokey_ms, cfg->drain_nokey_ms, stop);
         free(buf);
         if (!drained) return -1;
         set_error(msg, msg_cap, auth_headers || xkey_headers ? "invalid API key" : "missing API key: send Authorization: Bearer KEY or x-api-key: KEY");
@@ -1751,7 +1756,7 @@ static int read_request(int fd, http_request *req, const rl_server_config *cfg, 
     if (chunked) { free(buf); set_error(msg, msg_cap, "chunked request bodies are not supported"); return 501; }
     if (content_length < 0) content_length = 0;
     if (content_length > (long long)RL_SERVER_MAX_BODY) {
-        const int drained = drain_body(fd, buf, len - header_len, content_length, cfg->drain_ms, stop);
+        const int drained = unsent || drain_body(fd, buf, len - header_len, content_length, cfg->drain_ms, 6.0 * cfg->drain_ms, stop);
         free(buf);
         if (!drained) return -1;
         set_error(msg, msg_cap, "request body too large"); return 413;
@@ -1765,10 +1770,13 @@ static int read_request(int fd, http_request *req, const rl_server_config *cfg, 
     memcpy(body, buf + header_len, have);
     free(buf);
     if (expect && have < body_len) send_all(fd, "HTTP/1.1 100 Continue\r\n\r\n", 25u);
-    /* time is earned by the bytes that arrived, not by the length the client declares */
+    /* time is earned by the bytes that arrived, not by the length the client declares, and cannot be saved up: the body
+     * averages 16 KiB/s after its grace and is never silent for longer than the grace */
     const double body_start = mono_ms() + (double)cfg->body_grace_ms;
     while (have < body_len) {
-        const ssize_t r = recv_by(fd, body + have, body_len - have, body_start + (double)have * 1000.0 / RL_SERVER_BODY_BYTES_PER_S, stop);
+        const double earned = body_start + (double)have * 1000.0 / RL_SERVER_BODY_BYTES_PER_S;
+        const double silent = mono_ms() + (double)cfg->body_grace_ms;
+        const ssize_t r = recv_by(fd, body + have, body_len - have, earned < silent ? earned : silent, stop);
         if (r < 0 && errno == ETIMEDOUT) { free(body); set_error(msg, msg_cap, "request timed out"); return 408; }
         if (r <= 0) { free(body); return -1; }
         have += (size_t)r;
@@ -2500,6 +2508,9 @@ typedef struct {
 } chat_queue;
 
 static void close_client(int fd) {
+    /* dev88: what has arrived and was not read (the body of a GET) would reset the connection and lose the answer */
+    char unread[16384];
+    for (int i = 0; i < 64 && recv(fd, unread, sizeof(unread), MSG_DONTWAIT) > 0; ++i) {}
     shutdown(fd, SHUT_WR);
     close(fd);
 }
@@ -2820,7 +2831,8 @@ typedef struct {
 
 static void reader_leaves(chat_queue *q) {
     pthread_mutex_lock(&q->mu);
-    if (--q->readers == 0) pthread_cond_signal(&q->idle);
+    q->readers--;
+    pthread_cond_signal(&q->idle);   /* the accept loop waits for a place, the shutdown for the last one */
     pthread_mutex_unlock(&q->mu);
 }
 
@@ -2835,14 +2847,36 @@ static void *reader_main(void *user) {
 /* A connection no reader can take is not read: a fixed 503, sent without waiting. */
 static void turn_away(int fd) {
 #define BUSY "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"server busy: too many requests are being read\"}}"
-    char out[512], in[4096];
+    char out[512];
     const int n = snprintf(out, sizeof(out), "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n"
                            "Content-Length: %zu\r\nRetry-After: 1\r\nConnection: close\r\n\r\n%s", sizeof(BUSY) - 1u, BUSY);
 #undef BUSY
     log_refusal("- - 503: too many requests are being read");
     (void)send(fd, out, (size_t)n, MSG_DONTWAIT | MSG_NOSIGNAL);
-    for (int i = 0; i < 16 && recv(fd, in, sizeof(in), MSG_DONTWAIT) > 0; ++i) {}   /* unread bytes would reset the answer */
     close_client(fd);
+}
+
+/* dev88: called by the accepting thread with a connection pending. While every reader is busy it is left in the listen
+ * backlog: 0 until a reader leaves or reader_wait_ms have passed since there was last a free one (*full_since, 0 while
+ * there is). Each call waits at most 250 ms, so the accept loop keeps its pings and sees *stop. */
+static int reader_ready(const rl_server_config *cfg, chat_queue *q, double *full_since) {
+    const uint32_t most = cfg->readers ? cfg->readers : RL_SERVER_READERS;
+    pthread_mutex_lock(&q->mu);
+    if (q->readers >= most) {
+        if (*full_since == 0.0) *full_since = mono_ms();
+        const double left = *full_since + (double)cfg->reader_wait_ms - mono_ms();
+        if (left > 0.0) {
+            struct timespec until;
+            clock_gettime(CLOCK_REALTIME, &until);
+            until.tv_nsec += (long)((left < 250.0 ? left : 250.0) * 1e6) + 1;
+            if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
+            pthread_cond_timedwait(&q->idle, &q->mu, &until);
+        }
+    }
+    const int room = q->readers < most;
+    pthread_mutex_unlock(&q->mu);
+    if (room) *full_since = 0.0;
+    return room || mono_ms() >= *full_since + (double)cfg->reader_wait_ms;
 }
 
 /* Called by the accepting thread. */
@@ -2915,6 +2949,7 @@ void rl_server_config_default(rl_server_config *cfg) {
     cfg->write_timeout_s = 30;
     cfg->queue_max = 16;
     cfg->readers = RL_SERVER_READERS;
+    cfg->reader_wait_ms = 1000;
 }
 
 int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
@@ -2978,13 +3013,14 @@ int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
     fflush(stdout);
 
     unsigned long request_no = 0;
+    double full_since = 0.0;
     int rc = 1;
     while (!(stop && *stop)) {
         if (q.ping_ms) ping_queued(&q);
         struct pollfd p = {lfd, POLLIN, 0};
         const int pr = poll(&p, 1, 250);
         if (pr < 0 && errno != EINTR) { set_error(error, error_cap, "poll failed: %s", strerror(errno)); rc = 0; break; }
-        if (pr <= 0) continue;
+        if (pr <= 0 || !reader_ready(cfg, &q, &full_since)) continue;
         const int cfd = accept(lfd, NULL, NULL);
         if (cfd < 0) continue;
 #ifdef SO_NOSIGPIPE
