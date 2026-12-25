@@ -156,13 +156,4 @@ Left as it is, not settled here:
 
 ## Entries for shared files
 
-**CHANGELOG.md**, under "Unreleased":
-
-- Docs: README and site corrected (see `docs/REDLITE_DEV88_PUBLIC.md`).
-- Docs: every headline speed names its file, machine, date and llama.cpp commit; M4 Pro speeds are marked as dated
-  observations.
-
-**CLAUDE.md**: nothing required by G1 or G2. Its first paragraph still says "one model family"; whether it follows the
-public pages is the integrator's choice.
-
-**docs/ROADMAP.md**, **docs/WHAT_DID_NOT_WORK.md**: nothing.
+Moved to `CHANGELOG.md`, under "Unreleased".

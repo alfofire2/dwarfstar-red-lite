@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repo is
 
-DwarfStar Red Lite runs **one model family on one hardware family**: Qwen3-Next-80B-A3B
-(sparse MoE, 80B total / ~3B active) on Apple Silicon Macs, targeting 24 GiB unified
-memory. It is not a generic model runner. The reference GGUF is the Bartowski
+DwarfStar Red Lite runs **a few Qwen models on one hardware family**: Qwen3-Next-80B-A3B
+(sparse MoE, 80B total / ~3B active), targeting 24 GiB unified memory, and, since 0.10.0,
+Qwen4-35B-A3B, both on Apple Silicon Macs. It is not a generic model runner. The reference GGUF is the Bartowski
 `Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2_XXS.gguf` (~17.97 GiB), normally kept in
 `models/` (gitignored).
 
