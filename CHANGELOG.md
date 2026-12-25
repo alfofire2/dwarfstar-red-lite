@@ -66,6 +66,21 @@ and the hand tests are the owner's (`docs/REDLITE_DEV88_SERVICE.md`).
 - **`tests/test_public_text.py`** fails when an old sentence comes back, a documented `redlite` command no longer parses
   or an M4 Pro speed it knows about loses its mark.
 
+**Evidence tools (dev88 track E).** Tested with fake launchers, `pi` and `claude` scripts, without a model, except two
+things run on the Apple M4 Max 48 GiB: a smoke of `xhard_run.sh` (one task per engine) and one run of the ten tasks per
+engine at release 0.11.0, which ranks neither (`docs/REDLITE_DEV88_EVIDENCE.md`). Not run: the real `claude` CLI was
+never started, so the `claude` and `alone` drivers are tested against fake scripts only.
+
+- **`scripts/dev/xhard_run.sh`**, one command for a full agent run per engine. `agent_eval.py` records nothing for a
+  task whose server stopped answering (exit 69) and refuses a task id that is not in the suite.
+- **`redlite delegate`'s report** lists files that were already modified or that the worker committed, is capped with a
+  pointer to the event log, marks a run without a closing message and shows the last commands with their exit status.
+  The `redlite-worker` skill passes `--quiet` (run `redlite setup-claude-code` again to update an installed copy).
+- **`agent_eval.py`'s `claude` driver** runs in an isolated environment with a pinned model and effort, records the
+  planner's usage and the worker's runs, aborts on a usage limit and resumes; its kept transcript leaves out the lines
+  that carry a text in pieces, past which a secret could get through the redaction.
+- **`agent_eval.py --driver alone`** runs the planner without the worker.
+
 ## 0.11.0 — 2026-12-24
 
 **The native Qwen4 server: a 131,072-token context, session state on disk, an Anthropic endpoint, faster prompts and

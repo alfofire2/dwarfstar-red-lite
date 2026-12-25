@@ -159,9 +159,9 @@ Limits, seen and left as they are:
 
 - An installed `redlite` elsewhere on `PATH` (a Homebrew copy, for example) stays reachable, and it finds a server
   that already runs on its default port. The development Mac has one: an editable `pip` install of the main checkout,
-  so take it off `PATH` for E4 or expect to read `redlite_commands`. A record with `redlite_commands` above 0 is to be rejected. The counter is any
-  shell command that contains `redlite`: no `xhard` task mentions it, but in the `hard` and `repo` suites a path of
-  the repository counts too.
+  so take it off `PATH` for E4 or expect to read `redlite_commands`. A record with `redlite_commands` above 0 is to be
+  rejected. The counter is any shell command that contains `redlite`: no `xhard` task mentions it, but in the `hard` and
+  `repo` suites a path of the repository counts too.
 - The planner's tools are not confined to the task directory, so `saw_solutions` can be set here too.
 - llama.cpp's `/metrics` is still read on `--port` when something answers there: the token and draft counts of an
   `alone` record would then be that server's (zero unless something else uses it during the task).
@@ -211,24 +211,4 @@ every prompt token). Per task record: `benchmarks/m4max-dev88-qwen4-xhard-0.11.0
 
 ## Entries for shared files
 
-CLAUDE.md, under Commands:
-
-```
-scripts/dev/xhard_run.sh native|llama RUN [serve args]   # dev88: the ten xhard tasks with the worker, run through $GPU; files under $REDLITE_EVAL_OUT (.deps/eval)
-python3 scripts/dev/agent_eval.py --qwen4 --driver claude --supervisor-model ID --supervisor-effort E --claude-config DIR --keep DIR [--resume] ...   # dev88: isolated planner; exit 75 on a usage limit
-```
-
-CHANGELOG.md:
-
-- Added `scripts/dev/xhard_run.sh`, one command for a full agent run per engine. `agent_eval.py` records nothing for a
-  task whose server stopped answering (exit 69).
-- `redlite delegate`'s report lists files that were already modified or that the worker committed, is capped with a
-  pointer to the event log, marks a run without a closing message and shows the last commands with their exit status.
-  The `redlite-worker` skill passes `--quiet` (run `redlite setup-claude-code` again to update an installed copy).
-- `agent_eval.py`'s `claude` driver runs in an isolated environment with a pinned model and effort, records the
-  planner's usage and the worker's runs, aborts on a usage limit and resumes.
-- `agent_eval.py --driver alone` runs the planner without the worker.
-
-docs/ROADMAP.md, docs/WHAT_DID_NOT_WORK.md: none from E0, E1, E2 or E3. The plan page asked for a ROADMAP line saying that
-`scripts/dev/gpu_job.sh` frees the lock while its job goes on when signalled: the script on `main` already forwards
-TERM and releases the lock when the job has ended (checked with a private lock and a `sleep` job).
+Moved into `CHANGELOG.md` and `CLAUDE.md`; none for `docs/ROADMAP.md` or `docs/WHAT_DID_NOT_WORK.md`.
