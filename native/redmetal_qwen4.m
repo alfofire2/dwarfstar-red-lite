@@ -1811,6 +1811,10 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
             [blit endEncoding];
             [warm commit];
             [warm waitUntilCompleted];
+            if (warm.status != MTLCommandBufferStatusCompleted) {   /* dev88: unread, the open succeeded and every request failed */
+                snprintf(error, cap, "the GPU could not hold the model: %s", warm.error.localizedDescription.UTF8String ?: "unknown");
+                goto fail;
+            }
             q4m_table_warm(m);
         }
         {
