@@ -50,6 +50,11 @@ and the hand tests are the owner's (`docs/REDLITE_DEV88_SERVICE.md`).
 
 - **`redlite service install | uninstall | status | restart | logs`:** `redlite serve --qwen4` as a login service
   (launchd). `redlite delegate` waits for a loaded service instead of starting a second server.
+- **No `--native` service yet:** `service install` refuses it until dev88 B1, because that server loads its model
+  before it takes its port. `--host localhost` is installed as `127.0.0.1`, `--host ::1` is refused, and so are
+  `--hf-token`, `-hft` and `--api...` options other than `--api-key-file`.
+- **`uninstall` and `install` tell the truth about a job that stays loaded** (a failed `bootout`, a start that never
+  answered, another server on the port); `delegate` names the options a running service overrides.
 - **`redlite setup-pi --base-url URL`** for a server behind an HTTPS address, with the Tailscale Serve recipe
   (`docs/REDLITE_DEV86_SUBAGENT.md`).
 - **Key files are checked before a server starts**, the same way for every engine: one line of 1 to 512 visible ASCII

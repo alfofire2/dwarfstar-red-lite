@@ -226,6 +226,10 @@ them.
 
 ## Correctness traps (found, fixed or guarded)
 
+- **A launchd `KeepAlive` job around a server that loads its model before it binds its port reloads the model for ever
+  on a taken port** (dev88, found by reading, never run). `redlite-qwen4-server` also checks `--state-dir` only after
+  the load. `redlite service install` refuses `--native` until the bind comes first (B1).
+
 - **llama-server with a key file that holds no usable line serves without a key** (dev88, found in review). At the
   Qwen4 pin `--api-key-file` skips empty lines and `#` lines, and with no key left the middleware asks for none.
   `redlite serve` checked only that the file exists; it now checks its content (`docs/REDLITE_DEV88_SERVICE.md`).
