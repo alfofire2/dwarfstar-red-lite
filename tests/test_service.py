@@ -19,12 +19,24 @@ from redlite import cli, runner, service
 GIB = 1024 ** 3
 KEY = "fake-key-for-tests-0123456789"
 REAL_HEALTH, REAL_RUN, REAL_PROPS = service.health, subprocess.run, service.props_status
+# Files in FAKE_DIR choose the failure: nogui, bootstrap_rc, bootout_fails (exit 5, the job stays), polls (the job leaves
+# after that many prints), print (what `print` of the loaded job says)
 FAKE_LAUNCHCTL = """#!/bin/sh
 echo "$@" >> "$FAKE_DIR/calls"
+cd "$FAKE_DIR"
 case "$1" in
-  print) [ -f "$FAKE_DIR/loaded" ] || exit 113 ;;
-  bootstrap) if [ -f "$FAKE_DIR/leaving" ]; then rm "$FAKE_DIR/leaving"; exit 5; fi; touch "$FAKE_DIR/loaded" ;;
-  bootout) rm -f "$FAKE_DIR/loaded" ;;
+  print)
+    case "$2" in */com.redlite.server) ;; *) [ -f nogui ] && exit 112; exit 0 ;; esac
+    if [ -f polls ]; then n=$(cat polls); if [ "$n" -gt 0 ]; then echo $((n - 1)) > polls; else rm polls loaded; fi; fi
+    [ -f loaded ] || exit 113
+    [ -f print ] && cat print ;;
+  bootstrap)
+    [ -f bootstrap_rc ] && exit "$(cat bootstrap_rc)"
+    if [ -f leaving ]; then rm leaving; exit 5; fi
+    touch loaded ;;
+  bootout)
+    [ -f bootout_fails ] && exit 5
+    if [ -f slow ]; then echo 3 > polls; else rm -f loaded; fi ;;
 esac
 exit 0
 """
@@ -111,7 +123,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.run_cli("status")[0], 3)
         self.calls()
         rc, out, err = self.run_cli("install", "--", *self.serve)
-        self.assertEqual((rc, self.calls()), (0, [f"print {self.target}", self.enable, self.bootstrap]), err)
+        self.assertEqual((rc, self.calls()), (0, [f"print {self.target}", self.enable, self.bootstrap, f"print {self.target}"]), err)
         self.assertEqual(self.plist.stat().st_mode & 0o777, 0o644)
         self.assertEqual(service.installed_address(), ("127.0.0.1", self.port))
         self.assertNotIn(KEY, self.plist.read_text() + out + err)
@@ -137,7 +149,7 @@ class ServiceTests(unittest.TestCase):
         (self.d / "leaving").touch()   # the first bootstrap after the bootout fails
         self.assertEqual(self.run_cli("install", "--", *self.serve, "--context", "65536")[0], 0)
         self.assertEqual(self.calls(), [f"print {self.target}", f"bootout {self.target}", f"print {self.target}",
-                                        self.enable, self.bootstrap, self.bootstrap])
+                                        self.enable, self.bootstrap, self.bootstrap, f"print {self.target}"])
         self.assertIn("65536", plistlib.loads(self.plist.read_bytes())["ProgramArguments"])
 
     def test_a_service_that_never_answers_is_reported(self):
@@ -328,6 +340,108 @@ class ServiceTests(unittest.TestCase):
             self.assertIn("RL_QWEN4_KV_F16, RL_SOMETHING", err)
             self.assertNotIn(KEY, out + err)
 
+    def test_health_of_another_server_is_not_our_own(self):
+        (self.d / "print").write_text("x = {\n\tstate = spawn scheduled\n\trc = {\n\t\tstate = running\n\t}\n}\n")
+        rc, out, err = self.run_cli("install", "--", *self.serve)
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn("service answers on", out)
+        for word in ("something else answers", "is not running", "redlite service uninstall"):
+            self.assertIn(word, err)
+        for text in ("x = {\n\tstate = running\n\truns = 1\n}\n", "nothing to parse\n"):
+            (self.d / "print").write_text(text)
+            self.assertEqual(self.run_cli("install", "--", *self.serve)[0], 0, text)
+
+    def test_an_interrupted_or_unanswered_install_says_the_job_stays(self):
+        for health, rc in ((mock.Mock(return_value=None), 1), (mock.Mock(side_effect=KeyboardInterrupt), 130)):
+            with mock.patch.object(service, "health", health):
+                got, _, err = self.run_cli("install", "--", *self.serve)
+            self.assertEqual(got, rc, err)
+            for word in ("stays loaded", "keeps starting it", "redlite service logs", "redlite service uninstall"):
+                self.assertIn(word, err)
+
+    def test_a_server_that_launchd_started_again_ends_the_wait(self):
+        (self.d / "print").write_text("x = {\n\tstate = spawn scheduled\n\truns = 3\n}\n")
+        health = mock.Mock(return_value=None)
+        with mock.patch.object(service, "health", health):
+            rc, _, err = self.run_cli("install", "--", *self.serve)
+        self.assertEqual((rc, health.call_count), (1, 1))
+        self.assertIn("the server exited 2 times", err)
+        self.assertIn("stays loaded", err)
+
+    def test_uninstall_keeps_the_plist_of_a_job_that_stays(self):
+        self.assertEqual(self.run_cli("install", "--", *self.serve)[0], 0)
+        (self.d / "bootout_fails").touch()
+        rc, out, err = self.run_cli("uninstall")
+        self.assertEqual((rc, self.plist.exists(), out), (1, True, ""), err)
+        for word in ("still loaded", "exit 5", f"launchctl bootout {self.target}", "log out"):
+            self.assertIn(word, err)
+        written = self.plist.read_bytes()
+        self.calls()
+        rc, _, err = self.run_cli("install", "--", *self.serve, "--context", "65536")
+        self.assertEqual((rc, self.plist.read_bytes()), (1, written), err)
+        self.assertIn("did not stop", err)
+        self.assertNotIn(self.bootstrap, self.calls())
+        (self.d / "bootout_fails").unlink()
+        (self.d / "slow").touch()   # the job stays loaded for a few polls
+        self.assertEqual((self.run_cli("uninstall")[0], self.plist.exists()), (0, False))
+
+    def test_a_reinstall_waits_for_the_old_process_to_give_up_the_port(self):
+        self.assertEqual(self.run_cli("install", "--", *self.serve)[0], 0)
+        with mock.patch.object(service, "port_busy", side_effect=["taken", "taken", None]):
+            self.assertEqual(self.run_cli("install", "--", *self.serve)[0], 0)
+        with mock.patch.object(service, "port_busy", return_value="taken") as busy:
+            rc, _, err = self.run_cli("install", "--", *self.serve)
+        self.assertEqual((rc, busy.call_count), (2, 10))
+        for word in ("taken", "old service was stopped", "redlite service restart"):
+            self.assertIn(word, err)
+
+    def test_a_plist_deleted_by_hand(self):
+        self.assertEqual(self.run_cli("install", "--", *self.serve)[0], 0)
+        self.plist.unlink()
+        with mock.patch.object(service, "health", side_effect=AssertionError("which port?")):
+            rc, out, _ = self.run_cli("status")
+        self.assertEqual(rc, 1)
+        self.assertIn("plist is missing", out)
+        with socket.socket() as other:
+            other.bind(("127.0.0.1", self.port))
+            other.listen()
+            rc, _, err = self.run_cli("install", "--", *self.serve)
+        self.assertEqual(rc, 2)
+        self.assertIn("redlite service uninstall", err)
+        rc, out, _ = self.run_cli("uninstall")
+        self.assertEqual(rc, 0)
+        self.assertIn("stopped", out)
+        self.assertNotIn("no service installed", out)
+        self.assertIn("no service installed", self.run_cli("uninstall")[1])
+
+    def test_port_busy_on_every_interface_sees_an_ipv4_listener(self):
+        for held in ("127.0.0.1", "0.0.0.0"):
+            with self.subTest(held=held), socket.socket() as other:
+                other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                other.bind((held, self.port))
+                other.listen()
+                self.assertIsNotNone(service.port_busy("::", self.port))
+
+    def test_restart_enables_a_loaded_job_too(self):
+        self.assertEqual(self.run_cli("install", "--", *self.serve)[0], 0)
+        self.calls()
+        self.assertEqual(self.run_cli("restart")[0], 0)
+        self.assertEqual(self.calls(), [f"print {self.target}", self.enable, f"kickstart -k {self.target}"])
+        out = self.run_cli("restart", "--dry-run")[1]
+        self.assertLess(out.index(f"launchctl {self.enable}"), out.index("launchctl kickstart -k"))
+
+    def test_no_gui_login_session(self):
+        for name, content in (("bootstrap_rc", "125"), ("bootstrap_rc", "5"), ):
+            (self.d / name).write_text(content)
+            if content == "5":
+                (self.d / "nogui").touch()
+            for argv in (("install", "--", *self.serve), ("restart",)):
+                rc, _, err = self.run_cli(*argv)
+                self.assertEqual((rc, self.plist.exists()), (1, True), argv)
+                for word in (f"exit {content}", "no GUI login session", "at the next login"):
+                    self.assertIn(word, err)
+                self.assertNotIn("redlite service restart", err)
+
     def test_logs(self):
         rc, _, err = self.run_cli("logs")
         self.assertEqual(rc, 1)
@@ -352,7 +466,9 @@ class ServiceTests(unittest.TestCase):
             self.assertIn(f"$ launchctl {line}\n", out)
         self.assertEqual(self.run_cli("restart")[0], 0)
         self.assertEqual(self.calls(), [f"print {self.target}", self.enable, self.bootstrap])
-        with mock.patch.object(service, "launchctl", return_value=5):
+        def refused(*args):
+            return 5 if args[0] == "bootstrap" else 113 if args == ("print", self.target) else 0
+        with mock.patch.object(service, "launchctl", side_effect=refused):
             for argv in (("install", "--", *self.serve), ("restart",)):
                 rc, _, err = self.run_cli(*argv)
                 self.assertEqual((rc, self.plist.exists()), (1, True), argv)
@@ -360,7 +476,8 @@ class ServiceTests(unittest.TestCase):
         with mock.patch.object(service, "loaded", return_value=True), mock.patch.object(service, "health", return_value=None):
             rc, out, _ = self.run_cli("status")
         self.assertEqual(rc, 1)
-        self.assertIn("redlite service restart", out)
+        for words in ("may still be loading its model", "redlite service logs", "only if the log shows it stopped"):
+            self.assertIn(words, out)
 
     def test_a_loaded_service_is_kept_when_the_new_port_is_busy(self):
         self.assertEqual(self.run_cli("install", "--", *self.serve)[0], 0)

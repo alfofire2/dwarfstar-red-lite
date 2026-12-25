@@ -1226,7 +1226,8 @@ def build_parser() -> argparse.ArgumentParser:
         actions.add_parser(name, help=text).add_argument("--dry-run", action="store_true",
                                                          help="print the commands, change nothing")
     actions.add_parser("status", help="installed, loaded, and what /health answers")
-    a = actions.add_parser("logs", help="the server's log")
+    a = actions.add_parser("logs", help="the server's log", description="The server's log. It grows while the service "
+                           "runs; redlite service restart (and install) renames it server.log.1 above 10 MiB.")
     a.add_argument("-n", dest="lines", type=int, default=50, help="lines from the end (default 50)")
     a.add_argument("-f", dest="follow", action="store_true", help="follow the log")
 
