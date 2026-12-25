@@ -189,13 +189,48 @@ left alone, an answer during a generation, the request forms, 300 mutated bodies
 `test_count_tokens_and_get_is_refused` in `tests/test_native_server_anthropic.py`. The two real servers' functions are
 only read from the source (`test_both_servers_count`) and compiled: no count was compared on a model.
 
+## A7. Clients that leave
+
+A client that crashed, was closed or stopped reading no longer keeps the only worker busy. One rule covers thinking,
+text, a tool call being captured, a request that is not streamed and the Qwen4 prefill: at most every 250 ms, when the
+backend hands the server a token (or an empty call during the prefill), the server asks whether the client closed or
+reset its side, and stops the generation if it did. A client that shuts down only its sending side and waits for the
+answer counts as gone, as it already did when its request left the queue. A client that stops reading is dropped after
+30 s on one write (`write_timeout_s` in `rl_server_config`, `SO_SNDTIMEO`). The real servers have no option for it; the
+fake has `--write-timeout S`.
+
+The Qwen4 server used to read a prompt to its end for a client that had left, and the same request sent again reused
+nothing (the state held the whole prompt, and reuse needs a longer one). It now stops at the next chunk boundary (2048
+tokens by default) and keeps the ids read so far as its history. The same request, or any longer one that starts with
+those ids, goes on from there, cutting its chunks as the cold run would, and with `--state-dir` the checkpoints are still
+stored. No mark is taken at a stop. Ctrl-C during a prefill stops at the same place; the answer is then empty.
+
+Not covered:
+
+- A client that leaves during the last chunk: the state holds the whole prompt and the same request starts over (from a
+  `--state-dir` checkpoint when there is one).
+- The Qwen3-Next server asks nothing while it reads a prompt.
+- A client that sent bytes after its body and then left is noticed only at the next write.
+- On Qwen4 the prefill is also cut at the checkpoint positions (the first user turn, the end rounded down to 512), and
+  the server does not ask at such a cut: a client that left just before one is noticed one chunk later, and a prompt
+  whose pieces are each no longer than one chunk is read to the end.
+- With `--batch` above 512 and not a multiple of 512, a resumed prefill can cut its chunks differently from a cold one
+  (`prefill_stored` cuts at checkpoints only from a position on the 512 grid). The default 2048 is not affected.
+
+Tests, against the fake backend: the A7 block of `tests/test_native_server_clients.py` (a client that leaves a request
+that is not streamed, one that leaves a tool call being written, one that leaves during the prefill, one that never
+reads). The Qwen4 server's part is **implemented, not tested**: it compiles, one test reads its source, and
+`scripts/dev/qwen4_server_check.py MODEL --ple TABLE --disconnect [--mtp]` is the check on a model, which has not been
+run.
+
 ## Scope boundary
 
-Implemented: A1, A2, A3, A4, A5, A6. Tested without a model, on the Apple M4 Max: the protocol tests above, all
+Implemented: A1, A2, A3, A4, A5, A6, A7. Tested without a model, on the Apple M4 Max: the protocol tests above, all
 `tests/test_native_server*.py`, `make test`, the build of the two real servers, and on 2026-12-25 one
 `scripts/dev/local_ci.sh` at the A5 code commit (`LOCAL CI: PASS`; its sanitizer step runs the server tests against an
 ASan and UBSan build of the fake server, so all of A1 to A5 went through it). A6 had the same run at its code commit
-`7de01e5` on 2026-12-25 (`LOCAL CI: PASS`). Not run: a real model, a real client.
+`7de01e5` on 2026-12-25 (`LOCAL CI: PASS`), and A7 at `e6d8ee0` on 2026-12-25 (`LOCAL CI: PASS`). Not run: a real
+model, a real client, and so the Qwen4 server's part of A7 on a model.
 Nothing was measured.
 
 ## Entries for shared files
@@ -217,6 +252,9 @@ Nothing was measured.
   `GET /v1/models/ID` exists, `/health` reports version, model, context, queue length and whether a request runs (still
   without a key).
 - `POST /v1/messages/count_tokens` on both native servers, with the server's own template and tokenizer.
+- A client that disconnects is noticed within 250 ms of generation on every path, and one that stops reading is dropped
+  after 30 s. The Qwen4 server stops reading a prompt when its client leaves, and the same request again goes on from
+  there.
 
 ### CLAUDE.md
 
@@ -224,6 +262,7 @@ In the Commands block:
 
 ```bash
 curl -s localhost:8080/health   # dev88: status, version, model, context, loaded, queued, running
+python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --disconnect [--mtp]   # dev88: a client leaves while its prompt is read, the retry reuses it
 ```
 
 ### docs/WHAT_DID_NOT_WORK.md
