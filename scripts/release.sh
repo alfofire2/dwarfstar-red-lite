@@ -200,7 +200,7 @@ case "$CMD" in
     assert_tarball
     UNPROVEN=""
     echo "build: OK $TARBALL"
-    echo "now run one real-model answer with the tarball's binaries (README, What a release carries)";;
+    echo "now run one real-model answer with the tarball's binaries (docs/DEVELOPMENT.md, What a release carries)";;
   publish)
     assert_tarball
     publish;;
