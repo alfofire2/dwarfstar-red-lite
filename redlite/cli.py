@@ -854,10 +854,18 @@ def cmd_service(args) -> int:
         if _is_api_key_flag(arg):
             _die("redlite service: --api-key would write the key into the plist, readable by every user: put the key in "
                  "a file and use --api-key-file FILE")
+        flag = arg.split("=")[0].replace("_", "-")   # the value is never echoed
+        if flag in ("--hf-token", "-hft") or (flag.startswith("--api") and flag != "--api-key-file"):
+            _die(f"redlite service: {flag} would write a secret into the plist, readable by every user: the service "
+                 "takes no token, and a key only as --api-key-file FILE")
     serve = build_parser().parse_args(["serve", *rest])
     if not serve.qwen4:
         _die("redlite service runs redlite serve --qwen4: put its options after --, for example redlite service install "
-             "-- --qwen4 ista-iq3s --native --api-key-file FILE")
+             "-- --qwen4 ista-iq3s --api-key-file FILE")
+    if serve.native:   # until dev88 B1: it loads the model, then takes its port
+        _die("redlite service does not install --native yet: that server loads its model before it takes its port, so "
+             "under launchd a taken port or a bad --state-dir would reload the model every minute (waits for dev88 B1).\n"
+             "Until then: install without --native, or run redlite serve --qwen4 NAME --native by hand")
     if serve.dry_run:
         _die("--dry-run goes before --: redlite service install --dry-run -- --qwen4 NAME ...")
     for value in serve.extra:
@@ -1213,7 +1221,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--no-api-key", action="store_true", help="install without --api-key-file (loopback --host only)")
     a.add_argument("--dry-run", action="store_true", help="print the plist and the launchctl commands, change nothing")
     a.add_argument("serve_args", nargs=argparse.REMAINDER, metavar="-- SERVE ARGS",
-                   help="what one would type after redlite serve, --qwen4 included")
+                   help="what one would type after redlite serve, --qwen4 included (--native not until dev88 B1)")
     for name, text in (("uninstall", "stop the server and remove the LaunchAgent"), ("restart", "start it again")):
         actions.add_parser(name, help=text).add_argument("--dry-run", action="store_true",
                                                          help="print the commands, change nothing")

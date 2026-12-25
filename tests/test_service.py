@@ -63,7 +63,7 @@ class ServiceTests(unittest.TestCase):
             self.port = s.getsockname()[1]
         self.plist = d / "home" / "Library" / "LaunchAgents" / "com.redlite.server.plist"
         self.logfile = d / "home" / "Library" / "Logs" / "redlite" / "server.log"
-        self.serve = ["--qwen4", str(d / "models" / "m.gguf"), "--native", "--port", str(self.port), "--api-key-file", str(d / "key")]
+        self.serve = ["--qwen4", str(d / "models" / "m.gguf"), "--port", str(self.port), "--api-key-file", str(d / "key")]
         self.target = f"gui/{os.getuid()}/com.redlite.server"
         self.enable = f"enable {self.target}"
         self.bootstrap = f"bootstrap gui/{os.getuid()} {self.plist}"
@@ -93,12 +93,11 @@ class ServiceTests(unittest.TestCase):
         self.addCleanup(os.chdir, cwd)
         os.chdir(self.d)
         with mock.patch.dict(os.environ, {"RL_QWEN4_KV_F16": "1", "HF_TOKEN": "secret"}):
-            p, text = self.dry_plist("--", "--qwen4", "models/m.gguf", "--native", "--api-key-file", "key", "--state-dir", "state")
+            p, text = self.dry_plist("--", "--qwen4", "models/m.gguf", "--api-key-file", "key")
         args, env = p.pop("ProgramArguments"), p.pop("EnvironmentVariables")
-        self.assertTrue(args[0].startswith("/") and args[0].endswith("/redlite-qwen4-server"), args)
-        self.assertEqual(args[1], str(self.d / "models" / "m.gguf"))
+        self.assertTrue(args[0].startswith("/") and args[0].endswith("/llama-server"), args)
+        self.assertEqual(args[args.index("-m") + 1], str(self.d / "models" / "m.gguf"))
         self.assertEqual(args[args.index("--api-key-file") + 1], str(self.d / "key"))
-        self.assertEqual(args[args.index("--state-dir") + 1], str(self.d / "state"))
         self.assertEqual(p, {"Label": "com.redlite.server", "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False},
                              "ThrottleInterval": 60, "ExitTimeOut": 30, "ProcessType": "Interactive", "Umask": 0o077,
                              "StandardOutPath": str(self.logfile), "StandardErrorPath": str(self.logfile)})
@@ -174,14 +173,14 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("--api-key-file FILE", err)
         self.assertNotIn("--api-key-file", self.dry_plist("--no-api-key", "--", *bare)[0]["ProgramArguments"])
-        llama = [a for a in bare if a != "--native"] + ["--host", "0.0.0.0"]
+        llama = bare + ["--host", "0.0.0.0"]
         for argv in (llama, [*bare, "--engine-args", "--host", "0.0.0.0"]):   # the engine takes the last --host
             rc, _, err = self.run_cli("install", "--dry-run", "--no-api-key", "--", *argv)
             self.assertEqual(rc, 2, argv)
             self.assertIn("loopback", err)
 
     def test_llama_cpp_and_keep_awake(self):
-        args = self.dry_plist("--keep-awake", "--", *[a for a in self.serve if a != "--native"])[0]["ProgramArguments"]
+        args = self.dry_plist("--keep-awake", "--", *self.serve)[0]["ProgramArguments"]
         self.assertEqual(args[:2], ["/usr/bin/caffeinate", "-s"])
         self.assertTrue(args[2].endswith("/llama-server"), args)
         self.assertEqual(args[args.index("--api-key-file") + 1], str(self.d / "key"))
@@ -191,7 +190,7 @@ class ServiceTests(unittest.TestCase):
         os.chdir(self.d)
         for argv, word in (((), "--qwen4"), (("--", "--native"), "--qwen4"), (("--", *self.serve, "--dry-run"), "--dry-run"),
                            (("--", *self.serve, "--engine-args", "--state-dir", "state"), "full path"),
-                           (("--", *[a for a in self.serve if a != "--native"], "--state-dir", "state"), "--state-dir"),
+                           (("--", *self.serve, "--state-dir", "state"), "--state-dir"),
                            (("--", *self.serve, "--port", "0"), "port")):
             rc, _, err = self.run_cli("install", *argv)
             self.assertEqual((rc, self.plist.exists()), (2, False), argv)
@@ -231,8 +230,7 @@ class ServiceTests(unittest.TestCase):
 
     def test_engine_arguments_hold_a_checked_key_file(self):
         (self.d / "empty").write_text("")
-        llama = [a for a in self.serve[:-2] if a != "--native"]
-        for serve in (llama, self.serve[:-2], self.serve):   # also after a good --api-key-file of serve itself
+        for serve in (self.serve[:-2], self.serve):   # also after a good --api-key-file of serve itself
             for extra, word in ((["--api-key-file", str(self.d / "empty")], "empty first line"),
                                 (["--api-key-file"], "needs a file"),
                                 (["--api_key_file", str(self.d / "empty")], "empty first line")):
@@ -242,10 +240,11 @@ class ServiceTests(unittest.TestCase):
 
     def test_an_empty_key_file_stops_serve_and_install(self):
         (self.d / "key").write_text("")
-        for serve in (self.serve, [a for a in self.serve if a != "--native"]):
-            rc, out, err = self.run_cli("install", "--dry-run", "--", *serve)
-            self.assertEqual((rc, out), (2, ""))
-            self.assertIn("empty first line", err)
+        for serve in (self.serve, [*self.serve, "--native"]):
+            if "--native" not in serve:
+                rc, out, err = self.run_cli("install", "--dry-run", "--", *serve)
+                self.assertEqual((rc, out), (2, ""))
+                self.assertIn("empty first line", err)
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 cli.main(["serve", *serve, "--dry-run"])
 
@@ -291,6 +290,43 @@ class ServiceTests(unittest.TestCase):
         with mock.patch.object(service, "props_status", side_effect=AssertionError("asked")):
             self.assertEqual(self.run_cli("install", "--no-api-key", "--", *self.serve[:-2])[0], 0)
             self.assertEqual(self.run_cli("status")[0], 0)
+
+    def test_the_native_server_is_not_a_service_until_it_binds_first(self):
+        for flags in (["--dry-run"], []):
+            rc, out, err = self.run_cli("install", *flags, "--", *self.serve, "--native")
+            self.assertEqual((rc, out, self.plist.exists(), self.calls()), (2, "", False, []), flags)
+            for word in ("--native", "before it takes its port", "B1", "redlite serve --qwen4"):
+                self.assertIn(word, err)
+
+    def test_localhost_is_installed_as_127_0_0_1_and_ipv6_loopback_is_refused(self):
+        p, text = self.dry_plist("--", *self.serve, "--host", "localhost")
+        args = p["ProgramArguments"]
+        self.assertEqual(args[args.index("--host") + 1], "127.0.0.1")
+        self.assertNotIn("localhost", args)
+        self.assertIn("--host localhost is installed as 127.0.0.1", text)
+        self.assertNotIn("would start its own", text)
+        for extra in (["--host", "::1"], ["--engine-args", "--host", "::1"]):
+            rc, _, err = self.run_cli("install", "--", *self.serve, *extra)
+            self.assertEqual((rc, self.plist.exists(), self.calls()), (2, False, []), extra)
+            self.assertIn("use 127.0.0.1", err)
+
+    def test_other_secrets_on_the_command_line_are_refused(self):
+        for extra in (["--apikey", KEY], ["--hf-token", KEY], [f"--hf_token={KEY}"], ["-hft", KEY], [f"--api_secret={KEY}"]):
+            for serve in (["--engine-args", *extra], extra):
+                rc, out, err = self.run_cli("install", "--dry-run", "--", *self.serve, *serve)
+                self.assertEqual((rc, out, self.calls()), (2, "", []), serve)
+                self.assertIn("readable by every user", err)
+                self.assertNotIn(KEY, err)
+
+    def test_the_copied_variables_are_named_without_their_values(self):
+        with mock.patch.dict(os.environ, {"RL_QWEN4_KV_F16": "1", "RL_SOMETHING": KEY}):
+            _, out, err = self.run_cli("install", "--dry-run", "--", *self.serve)
+            self.assertIn("RL_QWEN4_KV_F16, RL_SOMETHING", err)
+            self.assertNotIn(KEY, err)
+            rc, out, err = self.run_cli("install", "--", *self.serve)
+            self.assertEqual(rc, 0, err)
+            self.assertIn("RL_QWEN4_KV_F16, RL_SOMETHING", err)
+            self.assertNotIn(KEY, out + err)
 
     def test_logs(self):
         rc, _, err = self.run_cli("logs")

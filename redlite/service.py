@@ -199,7 +199,13 @@ def install(cmd: list[str], keep_awake: bool = False, dry_run: bool = False) -> 
     for flag, value in zip(cmd, cmd[1:]):
         if flag == "--port" and not (value.isdigit() and 1 <= int(value) <= 65535):
             return _fail(f"--port {value}: name a port from 1 to 65535 (0 would take another at every start)", 2)
+    if any(f == "--host" and v.lower() == "localhost" for f, v in zip(cmd, cmd[1:])):
+        cmd = [cmd[0], *("127.0.0.1" if f == "--host" and v.lower() == "localhost" else v for f, v in zip(cmd, cmd[1:]))]
+        print("[redlite] note: --host localhost is installed as 127.0.0.1 (a server told localhost listens on ::1 only, "
+              "where redlite delegate does not look)", file=sys.stderr)
     host, port = address(cmd)
+    if host == "::1":
+        return _fail("--host ::1: use 127.0.0.1, where redlite delegate looks for the service", 2)
     protected = [Path.home() / d for d in PROTECTED] + [Path("/Volumes")]
     for path in cmd:
         if path.startswith("/") and any(Path(path).is_relative_to(d) for d in protected):
@@ -208,7 +214,11 @@ def install(cmd: list[str], keep_awake: bool = False, dry_run: bool = False) -> 
     if host not in ("127.0.0.1", "0.0.0.0", "::"):
         print(f"[redlite] note: redlite delegate on this Mac asks 127.0.0.1 and will not find a server on {host}: it "
               "would start its own", file=sys.stderr)
-    plist = plistlib.dumps(plist_dict(cmd, keep_awake))
+    agent = plist_dict(cmd, keep_awake)
+    if copied := sorted(k for k in agent["EnvironmentVariables"] if k != "PATH"):   # names only, never values
+        print(f"[redlite] note: copied into the plist from this shell, readable by every user: {', '.join(copied)}",
+              file=sys.stderr)
+    plist = plistlib.dumps(agent)
     if dry_run:
         print(plist.decode(), end="")
         print(f"$ launchctl enable {target()}\n$ launchctl bootstrap gui/{os.getuid()} {plist_path()}")
