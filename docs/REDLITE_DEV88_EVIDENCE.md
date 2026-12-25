@@ -14,8 +14,8 @@ Track E of [REDLITE_DEV88_PLAN.md](REDLITE_DEV88_PLAN.md) (plan page:
   fake `claude` (`tests/test_agent_eval.py`) and made-up result files (`tests/test_xhard_report.py`): the real
   `claude` CLI was never started, so its flags, its environment variables and the shape of its events are not checked
   against a live version. E3, with the same fake `claude` (`tests/test_agent_eval.py`), SIGTERM included.
-- Run on the real model: E0's smoke, one task per engine on an Apple M4 Max 48 GiB (below). Nothing was measured: no
-  number in this page is a benchmark.
+- Run on the real model: E0's smoke, one task per engine, and one run of the ten tasks per engine at release 0.11.0,
+  both on an Apple M4 Max 48 GiB (below). No number in this page is a benchmark.
 
 ## E0. Runner scripts
 
@@ -172,7 +172,42 @@ Not run.
 
 ## E5. Suite runs per engine
 
-Not run.
+Not run as the plan page asks (at least five runs per engine). One run per engine exists, below.
+
+## Runs at release 0.11.0
+
+2026-12-24, Apple M4 Max 48 GiB, macOS 27.3.1, release 0.11.0 (checkout `ee851cb`, main after the tag, no engine code
+changed since it), ISTA-DASLab IQ3_S with unsloth's n-gram table, the ten `xhard` tasks, thinking high, driver
+`delegate`, 1200 s per task, context 131072, 100 W charger. A field observation, not a benchmark of this plan.
+
+Serve arguments:
+
+- native: `redlite serve --qwen4 ISTA-IQ3_S --native --port 8091`, which starts `redlite-qwen4-server` with
+  `--context 131072 --cache-mib 18432 --ple TABLE --mtp --mtp-depth 2 --mtp-pmin1 0.7`;
+- llama.cpp: `redlite serve --qwen4 MODEL --port 8091 --context 131072 --engine-args --metrics` (llama.cpp `3a4d304`,
+  MTP head `mtp-Qwen4-35B-A3B-Q8_0.gguf`, the launcher's defaults).
+
+| file | effort | driver | passed per run | hidden tests | wall min | tokens written (K) | GPU kJ | stops |
+|---|---|---|---|---:|---:|---:|---:|---|
+| ISTA-IQ3_S-llama-0110 | high | delegate | 8/10 | 99.4 % | 56 | 283 | 127 | config_parser: timeout |
+| ISTA-IQ3_S-native-0110 | high | delegate | 10/10 | 100.0 % | 60 | 258 | 109 | none |
+
+| task | ISTA-IQ3_S-llama-0110 high delegate | ISTA-IQ3_S-native-0110 high delegate |
+|---|---|---|
+| interp | 79/79 | 79/79 |
+| refactor_split | 30/32 | 32/32 |
+| stale_report | 18/18 | 18/18 |
+| c_port | 36/36 | 36/36 |
+| worker_pool | 16/16 | 16/16 |
+| db_migrate | 29/29 | 29/29 |
+| cli_report | 30/30 | 30/30 |
+| fast_timeline | 23/23 | 23/23 |
+| config_parser | 75/75 | 75/75 |
+| house_rules | 22/22 | 22/22 |
+
+One run per engine ranks nothing: 28 earlier runs spread over about 1.25 tasks of standard deviation. Prompt token
+counts are not comparable between the engines (llama.cpp's `/metrics` counts the tokens it evaluated, the native log
+every prompt token). Per task record: `benchmarks/m4max-dev88-qwen4-xhard-0.11.0.json`.
 
 ## Entries for shared files
 
