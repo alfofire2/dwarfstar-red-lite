@@ -31,8 +31,9 @@ Pages, one help string and the site builder, after release 0.11.0; nothing in th
   Anthropic endpoint was tried with one Claude Code task and not with an Anthropic SDK client, which the release
   notes left out.
 
-**Release tools and CI (dev88 track F).** Tested without a model; the new `ci.yml` and `bottle.yml` have not run on
-GitHub and no release was made with the script (`docs/REDLITE_DEV88_RELEASE.md`).
+**Release tools and CI (dev88 track F).** Tested without a model; on GitHub the new `ci.yml` passed on `main` and a dry
+run of `bottle.yml` built a bottle of 0.11.0 and poured it on three macOS images without developer tools; no bottle was
+published and no release was made with the script (`docs/REDLITE_DEV88_RELEASE.md`).
 
 - **`scripts/release.sh check|build|publish`:** a release is refused from a branch other than `main`, a dirty or stale
   checkout, disagreeing versions, a missing changelog heading, a misplaced tag, an existing dist file or without a
