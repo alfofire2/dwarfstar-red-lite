@@ -1087,7 +1087,7 @@ static int q4m_scratch(Q4Metal *g, const rl_qwen4_info *in, uint32_t tokens, cha
         {&g->gate, B * W}, {&g->mixed, B * H}, {&g->branch, B * H}, {&g->final, (B < 3u ? B : 3u) * H}, {&g->logits, (B < 3u ? B : 3u) * (size_t)in->vocab},
         {&g->qkvz, B * (channels + value_dim)}, {&g->ba, B * 2u * in->n_v_heads}, {&g->cs, B * channels}, {&g->core, B * value_dim},
         {&g->qfull, B * in->n_head * 2u * D}, {&g->kraw, B * kvw}, {&g->query, B * in->n_head * D}, {&g->gated, B * in->n_head * D}, {&g->agate, B * in->n_head * D},
-        {&g->qi, (B * in->idx_heads + 32u) * in->idx_dim}, {&g->idx_mean, nb * in->idx_dim}, {&g->blk_score, B * ((size_t)in->context / in->kpool + 1u)},
+        {&g->qi, (B * in->idx_heads + 32u) * in->idx_dim}, {&g->idx_mean, nb * in->idx_dim},
         {&g->cells, B * g->max_cells}, {&g->ncells, B}, {&g->att_sc, B * in->n_head * g->max_cells}, {&g->rope, B * in->rope_dims},
         {&g->pool_rope, nb * in->rope_dims}, {&g->router_logits, B * in->n_expert}, {&g->shg, B * FM}, {&g->shu, B * FM}, {&g->shact, B * FM},
         {&g->sh_out, B * H}, {&g->scalar, B}, {&g->routed, B * H},
@@ -1100,6 +1100,19 @@ static int q4m_scratch(Q4Metal *g, const rl_qwen4_info *in, uint32_t tokens, cha
         if (!*bufs[i].slot) { g->scratch_tokens = 0; snprintf(error, cap, "Qwen4 Metal scratch allocation failed (%u tokens)", tokens); return 0; }
     }
     g->scratch_tokens = tokens;
+    return 1;
+}
+
+/* dev88: the indexer's block scores of a pass of n tokens that ends at position `end`, a row of end / kpool blocks per
+ * token: sized from the positions in use in steps of 16384, not from the context. Called only for passes past the
+ * indexer's top-k, the only ones that read it. It carries nothing between passes, so the old one goes first, no copy. */
+static int q4m_blk_score(Q4Metal *g, const rl_qwen4_info *in, uint32_t n, uint32_t end, char *error, size_t cap) {
+    const uint64_t up = ((uint64_t)end + 16383u) / 16384u * 16384u;
+    const uint64_t bytes = (uint64_t)n * (MIN((uint64_t)in->context, up) / in->kpool + 1u) * sizeof(float);
+    if (g->blk_score.length >= bytes) return 1;
+    g->blk_score = nil;
+    g->blk_score = [g->eng->dev newBufferWithLength:(NSUInteger)bytes options:MTLResourceStorageModeShared];
+    if (!g->blk_score) { snprintf(error, cap, "Qwen4 Metal scratch allocation failed (%u tokens)", n); return 0; }
     return 1;
 }
 
@@ -2809,6 +2822,7 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
     if (p0 >= in->context || n > in->context - p0) { snprintf(error, cap, "context of %u positions is full", in->context); return 0; }
     if ((uint64_t)n * K > 512u * 64u) { snprintf(error, cap, "a chunk of %u tokens is more than the batched expert executor takes (%u)", n, 512u * 64u / K); return 0; }
     if (!q4m_scratch(g, in, n, error, cap)) return 0;
+    if ((p0 + n) / kp > in->idx_top_k / kp && !q4m_blk_score(g, in, n, p0 + n, error, cap)) return 0;
     if (mtp && g->mtp_in.length < (NSUInteger)n * W * 2u * sizeof(float)) {   /* eh_proj's input of every token */
         id<MTLBuffer> longer = q4m_buf(g, (size_t)n * W * 2u * sizeof(float)), old = g->mtp_in;
         if (!longer) { snprintf(error, cap, "Qwen4 Metal allocation failed"); return 0; }   /* the old one stays */

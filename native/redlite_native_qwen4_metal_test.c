@@ -989,7 +989,18 @@ static int long_check(const char *path, const rl_qwen4_fixture *base, uint32_t P
     rl_qwen4_metal_close(m); rl_qwen4_close(m); m = NULL;
 
     if (!rl_qwen4_open(path, NULL, P + LONG_N, 4, &m, err, sizeof(err)) || !rl_qwen4_metal_open(m, 64u, err, sizeof(err))) LFAIL("open: %s", err);
-    if (!long_prefill(m, 0u, P, err, sizeof(err)) || !rl_qwen4_metal_to_cpu(m, err, sizeof(err)) || !rl_qwen4_metal_mark(m, err, sizeof(err))) LFAIL("prefix: %s", err);
+    uint32_t done = 0;
+    if (P >= 4096u) {   /* dev88: block scores for the positions in use: none within the top-k, then 2048 rows of 16384 / 4 + 1 */
+        rl_qwen4_metal_stats sb;
+        if (!long_prefill(m, 0u, 2048u, err, sizeof(err))) LFAIL("prefix: %s", err);
+        rl_qwen4_metal_get_stats(m, &sb);
+        if (sb.blk_score_bytes != 0u) LFAIL("%llu bytes of block scores before the top-k", (unsigned long long)sb.blk_score_bytes);
+        if (!long_prefill(m, 2048u, 2048u, err, sizeof(err))) LFAIL("prefix: %s", err);
+        rl_qwen4_metal_get_stats(m, &sb);
+        if (sb.blk_score_bytes != 33562624u) LFAIL("%llu bytes of block scores at 4096", (unsigned long long)sb.blk_score_bytes);
+        done = 4096u;
+    }
+    if (!long_prefill(m, done, P - done, err, sizeof(err)) || !rl_qwen4_metal_to_cpu(m, err, sizeof(err)) || !rl_qwen4_metal_mark(m, err, sizeof(err))) LFAIL("prefix: %s", err);
     double worst_lay = 0.0, worst_log = 0.0;
     uint32_t ties = 0, sel_ties = 0;
     float gap = 0.0f;
