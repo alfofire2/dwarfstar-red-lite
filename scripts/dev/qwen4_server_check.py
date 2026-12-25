@@ -12,6 +12,7 @@
    must equal those of a server started with --no-reuse (cached 0), which runs after this one stops
 4. a tool call round trip with thinking on: the model calls get_weather (finish_reason tool_calls, reasoning_content
    present), the result goes back as a tool message, the final answer uses it
+   then (dev88) POST /v1/messages/count_tokens must report the input tokens the same body reports as a message with max_tokens 1
 5. SIGINT during a long streamed answer: the stream ends, the server exits 0 ("shut down cleanly")
 --state (dev87, instead of 1 to 5): conversations A (a system prompt of about 5000 tokens, a tool, a question of about 1000 more), B (another system
    prompt) on servers with --state-dir DIR, greedy and thinking off. Server 1: A, B, A again (the third request restores A's
@@ -47,6 +48,24 @@ FOLLOW_UP = "Now explain it to a five-year-old, in two sentences."
 WEATHER = {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city.",
            "parameters": {"type": "object", "properties": {"city": {"type": "string", "description": "City name"}},
                           "required": ["city"]}}}
+
+
+def count_check(port: int) -> bool:
+    """dev88: the server's token count against the usage of the same Anthropic body as a message."""
+    body = {"model": "m", "system": "Use the tools when they help.", "thinking": {"type": "disabled"},
+            "tools": [{"name": "get_weather", "description": WEATHER["function"]["description"],
+                       "input_schema": WEATHER["function"]["parameters"]}],
+            "messages": [{"role": "user", "content": "What is the weather in Rome? Perch\u00e9 il cielo \u00e8 blu?"}]}
+    got = []
+    for path, extra in (("/v1/messages/count_tokens", {}), ("/v1/messages", {"max_tokens": 1, "temperature": 0})):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
+        conn.request("POST", path, body=json.dumps({**body, **extra}).encode(), headers={"Content-Type": "application/json"})
+        got.append(json.loads(conn.getresponse().read()))
+        conn.close()
+    counted, usage = got[0].get("input_tokens"), got[1].get("usage", {})
+    used = usage.get("input_tokens", 0) + usage.get("cache_read_input_tokens", 0)
+    print(f"count_tokens: {counted}; the same body as a message: input {used} {usage}")
+    return bool(counted) and counted == used
 
 
 def mtp_tag(args) -> str:
@@ -248,6 +267,7 @@ def main() -> int:
             ok_tool = out2["choices"][0]["finish_reason"] == "stop" and "18" in (msg2.get("content") or "") and \
                 out2["usage"]["prompt_tokens_details"]["cached_tokens"] > 0
         results["tool round trip"] = ok_tool
+        results["count_tokens"] = count_check(port)
         # 5. SIGINT during a long answer
         got = {}
 
