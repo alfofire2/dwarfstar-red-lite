@@ -6,6 +6,7 @@ tests/test_native_server_sdk.py.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import signal
@@ -13,6 +14,7 @@ import socket
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from test_native_server import FakeServer, NATIVE, _compiler, fake_binary, parse_sse
 from test_native_server_anthropic import CALL, WEATHER, WEATHER_OAI, parse_events
@@ -372,6 +374,57 @@ class ClientTests(unittest.TestCase):
         t0 = time.monotonic()
         self.count(srv, "hi")
         self.assertLess(time.monotonic() - t0, 2.0)
+
+    def slow_counts(self, ms) -> FakeServer:
+        with mock.patch.dict(os.environ, {"REDLITE_FAKE_COUNT_MS": str(ms)}):
+            return self.server()
+
+    def open_count(self, srv) -> socket.socket:
+        sock = self.open(srv, self.COUNT, "hi")
+        time.sleep(0.2)   # accepted and handed to its thread
+        return sock
+
+    def status_of(self, sock) -> bytes:
+        data = b""
+        while chunk := sock.recv(4096):
+            data += chunk
+        return data.split(b"\r\n", 1)[0]
+
+    def test_health_answers_while_a_count_runs(self):
+        srv = self.slow_counts(1500)
+        counting = self.open_count(srv)
+        t0 = time.monotonic()
+        self.assertEqual(srv.request("GET", "/health")[0].status, 200)
+        self.assertLess(time.monotonic() - t0, 0.3)
+        self.assertEqual(self.status_of(counting), b"HTTP/1.1 200 OK")
+
+    def test_a_third_concurrent_count_is_refused(self):
+        srv = self.slow_counts(1500)
+        first = [self.open_count(srv), self.open_count(srv)]
+        t0 = time.monotonic()
+        resp, data = self.post(srv, self.COUNT, "hi")
+        self.assertLess(time.monotonic() - t0, 0.3)
+        self.assertEqual((resp.status, json.loads(data)["type"], json.loads(data)["error"]["type"]),
+                         (503, "error", "overloaded_error"))
+        for sock in first:
+            self.assertEqual(self.status_of(sock), b"HTTP/1.1 200 OK")
+        self.assertGreater(self.count(srv, "hi"), 0)   # both slots are free again
+        self.assertIn(f"refused POST {self.COUNT} 503: ", self.log(srv))
+
+    def test_a_count_in_progress_is_answered_before_the_server_exits(self):
+        srv = self.slow_counts(800)
+        counting = self.open_count(srv)
+        srv.proc.send_signal(signal.SIGINT)
+        self.assertEqual(self.status_of(counting), b"HTTP/1.1 200 OK")
+        self.assertEqual(srv.proc.wait(timeout=10), 0)
+
+    def test_count_refuses_a_prompt_far_longer_than_the_context(self):
+        srv = self.server()   # context 32768: at most 262144 rendered bytes
+        self.assertGreater(self.count(srv, "x" * 261000), 261000)
+        resp, data = self.post(srv, self.COUNT, "x" * 263000)
+        err = json.loads(data)["error"]
+        self.assertEqual((resp.status, err["type"]), (413, "request_too_large"))
+        self.assertIn("262144", err["message"])
 
     def test_count_request_forms(self):
         srv = self.server()

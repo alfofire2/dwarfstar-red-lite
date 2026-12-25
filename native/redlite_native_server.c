@@ -29,6 +29,8 @@
 #define RL_SERVER_MAX_HEADER (64u * 1024u)
 #define RL_SERVER_MAX_BODY (32u * 1024u * 1024u)
 #define RL_JSON_MAX_DEPTH 64
+#define RL_SERVER_COUNTS 2u               /* dev88: token counts that run at the same time */
+#define RL_SERVER_COUNT_BYTES_PER_TOKEN 8u /* dev88: rendered bytes per token of context above which a count is a 413 */
 
 static void set_error(char *error, size_t cap, const char *fmt, ...) {
     if (!error || !cap) return;
@@ -2423,6 +2425,8 @@ typedef struct {
     volatile sig_atomic_t *stop;
     uint32_t workers;
     uint32_t ping_ms;
+    pthread_t counter[RL_SERVER_COUNTS];     /* dev88: the threads of count_tokens */
+    int counter_state[RL_SERVER_COUNTS];     /* under mu: 0 never started, 1 counting, 2 counted and to be joined */
 } chat_queue;
 
 static void close_client(int fd) {
@@ -2504,22 +2508,88 @@ static void put_model(sb *b, const rl_server_backend *be, const rl_server_config
               be->context, be->context, cfg->default_max_tokens);
 }
 
-/* dev88: POST /v1/messages/count_tokens, answered on the accepting thread, so also while a generation runs.
- * ponytail: a very long prompt delays other connections while it is tokenized; queue it for a worker if that shows */
-static void count_tokens(int fd, const http_request *req, const rl_server_backend *backend) {
+/* dev88: POST /v1/messages/count_tokens runs on a thread of its own (RL_SERVER_COUNTS at a time), so it answers during a
+ * generation and a slow one does not stop /health or new connections. What it touches beside a generation: its own request,
+ * backend fields set before rl_server_run, and the renderer and tokenizer, which keep no shared buffer or cache (the
+ * tokenizer is const after creation and allocates per call). */
+typedef struct {
+    int fd;
+    http_request req;
+    const rl_server_backend *backend;
+    chat_queue *q;
+    unsigned slot;
+} count_job;
+
+/* The status of the answer: 200 with *tokens set, else error holds the message. The length of the rendered prompt is
+ * bounded before it is tokenized: the tokenizer's time grows with the square of the longest word. */
+static int count_prompt(const rl_server_backend *be, const rl_chat_request *chat, uint32_t *tokens, char *error, size_t cap) {
+    if (be->tool_format != RL_TOOLS_QWEN4 || rl_server_qwen4_effort(chat, NULL, 0)) {   /* else the backend's 400 */
+        char *prompt = rl_server_prompt(chat, be->tool_format);
+        if (!prompt) { set_error(error, cap, "out of memory"); return 500; }
+        const size_t len = strlen(prompt), most = (size_t)be->context * RL_SERVER_COUNT_BYTES_PER_TOKEN;
+        free(prompt);
+        if (len > most) {
+            set_error(error, cap, "the prompt has %zu bytes; count_tokens takes at most %zu (%u bytes per token of the context)",
+                      len, most, RL_SERVER_COUNT_BYTES_PER_TOKEN);
+            return 413;
+        }
+    }
+    int status = 500;
+    if (be->count_tokens(be->ctx, chat, tokens, &status, error, cap)) return 200;
+    return status == 400 ? 400 : 500;
+}
+
+static void *count_worker(void *user) {
+    count_job *c = (count_job *)user;
     rl_chat_request chat;
     char error[512] = {0};
-    int status = 500;
+    int status = 400;
     uint32_t tokens = 0;
-    if (!messages_parse(req->body, req->body_len, &chat, 1, error, sizeof(error))) { refuse(fd, req, 400, error, 1); return; }
-    if (!backend->count_tokens(backend->ctx, &chat, &tokens, &status, error, sizeof(error))) {
-        refuse(fd, req, status == 400 ? 400 : 500, error, 1);
-    } else {
+    if (messages_parse(c->req.body, c->req.body_len, &chat, 1, error, sizeof(error))) {
+        status = count_prompt(c->backend, &chat, &tokens, error, sizeof(error));
+        rl_chat_request_free(&chat);
+    }
+    pthread_mutex_lock(&c->q->mu);   /* before the answer: the client's next count finds the place free */
+    c->q->counter_state[c->slot] = 2;
+    pthread_mutex_unlock(&c->q->mu);
+    if (status == 200) {
         char out[48];
         const int n = snprintf(out, sizeof(out), "{\"input_tokens\":%u}", tokens);
-        send_response(fd, 200, "application/json", out, (size_t)n);
+        send_response(c->fd, 200, "application/json", out, (size_t)n);
+    } else {
+        refuse(c->fd, &c->req, status, error, 1);
     }
-    rl_chat_request_free(&chat);
+    free(c->req.body);
+    close_client(c->fd);
+    free(c);
+    return NULL;
+}
+
+/* Called by the accepting thread; takes fd and req->body. */
+static void start_count(int fd, const http_request *req, const rl_server_backend *backend, chat_queue *q) {
+    unsigned slot = 0;
+    pthread_mutex_lock(&q->mu);
+    while (slot < RL_SERVER_COUNTS && q->counter_state[slot] == 1) slot++;
+    const int before = slot < RL_SERVER_COUNTS ? q->counter_state[slot] : 0;
+    if (slot < RL_SERVER_COUNTS) q->counter_state[slot] = 1;
+    pthread_mutex_unlock(&q->mu);
+    if (slot == RL_SERVER_COUNTS) {
+        refuse(fd, req, 503, "server busy: too many token counts are running", 1);
+    } else {
+        if (before == 2) pthread_join(q->counter[slot], NULL);
+        count_job *c = (count_job *)malloc(sizeof(*c));
+        if (c) {
+            *c = (count_job){fd, *req, backend, q, slot};
+            if (pthread_create(&q->counter[slot], NULL, count_worker, c) == 0) return;
+            free(c);
+        }
+        pthread_mutex_lock(&q->mu);
+        q->counter_state[slot] = 0;
+        pthread_mutex_unlock(&q->mu);
+        refuse(fd, req, 500, "cannot start the token count", 1);
+    }
+    free(req->body);
+    close_client(fd);
 }
 
 static void handle_connection(int fd, const rl_server_config *cfg, const rl_server_backend *backend,
@@ -2576,7 +2646,7 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
     } else if (strcmp(req.path, "/v1/messages/count_tokens") == 0) {
         if (!backend->count_tokens) refuse(fd, &req, 404, "count_tokens is not supported", 1);
         else if (strcmp(req.method, "POST") != 0) refuse(fd, &req, 405, "use POST", 1);
-        else count_tokens(fd, &req, backend);
+        else { start_count(fd, &req, backend, q); return; }
     } else if (strcmp(req.path, "/v1/chat/completions") == 0 || strcmp(req.path, "/v1/messages") == 0) {
         if (strcmp(req.method, "POST") != 0) { refuse(fd, &req, 405, "use POST", anth); free(req.body); close_client(fd); return; }
         chat_job *job = (chat_job *)calloc(1u, sizeof(chat_job));
@@ -2763,6 +2833,12 @@ int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
     pthread_cond_broadcast(&q.cv);
     pthread_mutex_unlock(&q.mu);
     for (uint32_t w = 0; w < started; ++w) pthread_join(worker[w], NULL);
+    for (unsigned i = 0; i < RL_SERVER_COUNTS; ++i) {   /* dev88: counts in progress are answered */
+        pthread_mutex_lock(&q.mu);
+        const int counted = q.counter_state[i];
+        pthread_mutex_unlock(&q.mu);
+        if (counted) pthread_join(q.counter[i], NULL);
+    }
     pthread_cond_destroy(&q.cv);
     pthread_mutex_destroy(&q.mu);
     return rc;

@@ -178,15 +178,29 @@ The body is parsed as `/v1/messages` parses it, with the same errors, except tha
 assistant's. There is no context check: a prompt that is too long is counted. POST only (405 `use POST`). A backend
 without a tokenizer (`count_tokens` NULL in `rl_server_backend`) still answers 404.
 
-It runs on the accepting thread, so it answers while a generation runs on the worker, and it reads nothing but the
-request and the tokenizer: no model, no state, which is left as it was. The other side of that: a very long prompt
-delays other connections while it is tokenized (marked `ponytail:` in the code). The delay on a real tokenizer was not
-measured.
+A count runs on a thread of its own, at most two at a time: the accepting thread reads the request and hands the
+connection over, so `/health`, new connections and a running generation go on. A third concurrent count is a 503
+`overloaded_error`. A count reads its own request, the backend's start-up fields, the renderer and the tokenizer, which
+is const after it is created and allocates per call: no model, no state, nothing shared that is written. On shutdown the
+server waits for the counts in progress and answers them.
+
+A rendered prompt of more than 8 bytes per token of the context (1 MiB at 131072) is refused with a 413
+(`request_too_large`) before it is tokenized. The plan page had the count on the accepting thread with no bound; an
+automated review after A6 found that one large request then stalled `/health` and every new connection.
+
+Known limit: the tokenizer's time grows with the square of the longest word without a blank (each BPE merge scans the
+whole word again). `redlite-qwen4 tokenize` with ISTA-DASLab's IQ3_S vocabulary on one word of random lower-case
+letters, CPU only, one run each on the Apple M4 Max 48 GiB on 2026-12-25: 20,000 bytes 1.6 s, 100,000 bytes 53 s,
+200,000 bytes 215 s. So a word near the bound holds its count thread for an hour or more (extrapolated, not run), and a
+shutdown waits for it. A chat request with such a word holds the worker the same way, as it did before dev88. The
+tokenizer was not changed: its ids are checked against an oracle.
 
 Tests, against the fake backend (its "tokens" are the prompt's bytes): the A6 block of
 `tests/test_native_server_clients.py` (equal to the usage of the same body with the json and qwen4 formats, the state
 left alone, an answer during a generation, the request forms, 300 mutated bodies that get 200 or 400), and
-`test_count_tokens_and_get_is_refused` in `tests/test_native_server_anthropic.py`. The two real servers' functions are
+`test_count_tokens_and_get_is_refused` in `tests/test_native_server_anthropic.py`. For the threads: `/health` within
+300 ms during a count, the third count's 503, a count answered at shutdown, the byte bound (the fake's
+`REDLITE_FAKE_COUNT_MS` makes a count slow). The two real servers' functions are
 only read from the source (`test_both_servers_count`) and compiled: no count was compared on a model.
 
 ## A7. Clients that leave

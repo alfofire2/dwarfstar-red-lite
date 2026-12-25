@@ -19,6 +19,7 @@
  *   "__prompt__"       dev59: replies with the prompt as rendered for the model (--tool-format json|xml), in hex
  *                      (the tools prompt contains <tool_call>, which would otherwise be read as a call)
  *   "__emit__:TEXT"    dev59: replies with TEXT verbatim, as if the model had written it (tool-call outputs)
+ * dev88: REDLITE_FAKE_COUNT_MS in the environment at start makes every token count take that long.
  */
 
 #include "redlite_native_server.h"
@@ -44,6 +45,7 @@ typedef struct {
     size_t state_len;
     pthread_mutex_t mu; /* dev56: --workers N runs generations at the same time */
     int tool_format;    /* dev59: --tool-format json|xml (dev86: qwen4) */
+    unsigned count_ms;  /* dev88: REDLITE_FAKE_COUNT_MS, how long a token count takes */
 } fake_ctx;
 
 static void state_append(fake_ctx *f, const char *p, size_t n) {
@@ -68,6 +70,7 @@ static int fake_count_tokens(void *ctx, const rl_chat_request *req, uint32_t *to
     if (!prompt) { snprintf(error, cap, "out of memory"); return 0; }
     *tokens = (uint32_t)strlen(prompt);
     free(prompt);
+    sleep_ms(f->count_ms);
     return 1;
 }
 
@@ -150,6 +153,8 @@ int main(int argc, char **argv) {
     rl_server_config cfg;
     rl_server_config_default(&cfg);
     fake_ctx ctx = {0};
+    const char *count_ms = getenv("REDLITE_FAKE_COUNT_MS");
+    if (count_ms) ctx.count_ms = (unsigned)strtoul(count_ms, NULL, 10);
     pthread_mutex_init(&ctx.mu, NULL);
     static char api_key[RL_SERVER_MAX_API_KEY + 1u];
     for (int i = 1; i < argc; ++i) {

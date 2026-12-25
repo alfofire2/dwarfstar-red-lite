@@ -88,7 +88,8 @@ llama.cpp stays the default engine of `redlite serve --qwen4`.
 3. **The supervised evaluation with a planner:** the xhard suite with Claude Code planning and reviewing (`--driver
    claude`). It ran on three tasks only; its full run was invalid (the planner's account hit its usage limit).
 4. **More agent-suite runs per configuration** before any claim of a gain or a loss between two of them.
-5. **The Anthropic endpoint with an SDK client** (one Claude Code task ran through it), images and token counting.
+5. **A tokenizer linear in the longest word.** 215 s for one 200,000-byte word today (M4 Max, 2026-12-25).
+6. **The Anthropic endpoint with an agent client** (one Claude Code task ran through it) and images.
 
 Also open on Qwen3-Next: faster first ingestion of long prompts (24 minutes at 256K on the M4 Max at 0.9.1; three
 rewrites of the prefill attention since then were measured and not kept, `WHAT_DID_NOT_WORK.md`).
