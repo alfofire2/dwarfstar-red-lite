@@ -827,7 +827,8 @@ out:
 static int grow_fail_check(const char *path, const rl_qwen4_fixture *fx) {
     static const char *const hook[][2] = {{"RL_QWEN4_GROW_MAX", "16"}, {"RL_QWEN4_GROW_FAIL", "1"}, {"RL_QWEN4_GROW_FAIL", "3"}, {"RL_QWEN4_GROW_FAIL", "6"}};
     static float ref[VOCAB], lg[VOCAB];
-    char err[512] = "";
+    char err[512] = "", *blob = NULL;
+    size_t len = 0;
     rl_qwen4 *m = NULL;
     rl_qwen4_metal_stats st;
     uint32_t toks[G_CTX], kept = 0;
@@ -844,11 +845,40 @@ static int grow_fail_check(const char *path, const rl_qwen4_fixture *fx) {
     OPEN();
     G(rl_qwen4_metal_prefill(m, toks, 12u, lg, NULL, err, sizeof(err)));
     G(rl_qwen4_metal_prefill(m, toks + 12, 4u, lg, NULL, err, sizeof(err)));
+    {   /* the state at position 16, for the refused and failing loads below */
+        FILE *f = open_memstream(&blob, &len);
+        const int ok = f && rl_qwen4_metal_state_save(m, 1, f, err, sizeof(err));
+        if (f) fclose(f);
+        if (!ok) GFAIL("save: %s", err);
+    }
     G(rl_qwen4_metal_step(m, toks[16], ref, NULL, err, sizeof(err)));
     rl_qwen4_metal_get_stats(m, &st);
     kept = st.kept_buffers;
     CLOSE();
     setenv("RL_QWEN4_GROW", "8", 1);
+    /* a stored state: a header or a size that is refused grows nothing; a grow that fails refuses a good one, the session usable */
+    at = "RL_QWEN4_GROW_FAIL"; val = "1, loading a state";
+    OPEN();
+    for (int k = 0; k < 3; ++k) {   /* 0: wrong with_mtp; 1: one byte short; 2: a good stream, no memory for the grow */
+        static const char *const want[] = {"state holds the MTP block's rows", "state size does not match its header", "attention cache allocation failed (16 positions)"};
+        if (k == 2) setenv(at, "1", 1);
+        FILE *f = fmemopen(blob, len, "rb");
+        const int ok = f && rl_qwen4_metal_state_load(m, k != 0, f, len - (k == 1), err, sizeof(err));
+        if (f) fclose(f);
+        rl_qwen4_metal_get_stats(m, &st);
+        if (ok || strcmp(err, want[k]) != 0 || rl_qwen4_metal_position(m) != 0u || st.state_positions != 8u || st.state_grows != 0u)
+            GFAIL("load %d: %s; position %u, room for %u positions, %u grows", k, ok ? "accepted" : err, rl_qwen4_metal_position(m), st.state_positions, st.state_grows);
+    }
+    unsetenv(at);
+    {
+        FILE *f = fmemopen(blob, len, "rb");
+        const int ok = f && rl_qwen4_metal_state_load(m, 1, f, len, err, sizeof(err));
+        if (f) fclose(f);
+        if (!ok) GFAIL("the load after the failure: %s", err);
+    }
+    G(rl_qwen4_metal_step(m, toks[16], lg, NULL, err, sizeof(err)));
+    if (memcmp(lg, ref, sizeof(lg)) != 0) GFAIL("the step after the load differs");
+    CLOSE();
     for (size_t i = 0; i < sizeof(hook) / sizeof(hook[0]); ++i) {
         at = hook[i][0]; val = hook[i][1];
         OPEN();
@@ -875,7 +905,7 @@ static int grow_fail_check(const char *path, const rl_qwen4_fixture *fx) {
         CLOSE();
     }
     printf("redlite-qwen4 Metal state growth failure test: OK (pooled blocks of %u; refused at 24 positions, or no memory for the 1st, 3rd or 6th buffer: the session\n"
-           "  goes on at its capacity, the next grow completes, the next logits bit-identical, no buffer left behind)\n", fx->kpool);
+           "  goes on at its capacity, the next grow completes, the next logits bit-identical, no buffer left behind; a stored state refused by its header or size grows nothing)\n", fx->kpool);
     rc = 0;
 out:
 #undef GFAIL
@@ -885,6 +915,7 @@ out:
     grow_env_put(&was);
     unsetenv("RL_QWEN4_GROW_MAX"); unsetenv("RL_QWEN4_GROW_FAIL");
     if (m) { rl_qwen4_metal_close(m); rl_qwen4_close(m); }
+    free(blob);
     return rc;
 }
 
