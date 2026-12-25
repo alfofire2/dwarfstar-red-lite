@@ -6,14 +6,14 @@ Track E of [REDLITE_DEV88_PLAN.md](REDLITE_DEV88_PLAN.md) (plan page:
 ## Scope boundary
 
 - Implemented: E0 (the runner script and the harness stopping on a lost server), E1 (the `redlite delegate`
-  report, the `redlite-worker` skill text, the planner's tools and counters in `agent_eval.py`) and E2 (the isolated,
-  restartable `claude` driver and the planner table of `xhard_report.py`).
+  report, the `redlite-worker` skill text, the planner's tools and counters in `agent_eval.py`), E2 (the isolated,
+  restartable `claude` driver and the planner table of `xhard_report.py`) and E3 (the driver `alone`).
 - Tested without a model: E0, with a fake launcher and a fake evaluator (`tests/test_xhard_run.py`) and with fake
   drivers (`tests/test_agent_eval.py`). E1, with fake `pi` event streams and temporary git trees
   (`tests/test_worker.py`, `tests/test_agent_eval.py`): no real `pi` or `claude` run, no server, no model. E2, with a
   fake `claude` (`tests/test_agent_eval.py`) and made-up result files (`tests/test_xhard_report.py`): the real
   `claude` CLI was never started, so its flags, its environment variables and the shape of its events are not checked
-  against a live version.
+  against a live version. E3, with the same fake `claude` (`tests/test_agent_eval.py`), SIGTERM included.
 - Run on the real model: E0's smoke, one task per engine on an Apple M4 Max 48 GiB (below). Nothing was measured: no
   number in this page is a benchmark.
 
@@ -125,7 +125,37 @@ Limits, seen and left as they are:
 
 ## E3. Driver `alone`
 
-Not run.
+```bash
+python3 scripts/dev/agent_eval.py --driver alone --supervisor-model ID --supervisor-effort E \
+    --claude-config DIR --keep DIR [--resume] --server-log /dev/null --json OUT ...
+```
+
+The planner of E2 on a task by itself. Tested with a fake `claude`. Nothing was measured and the arm was not run.
+
+Same as `claude`: every flag of the planner's command, the model, the effort, the tool list, the environment, the time
+limit, the record and the abort rules. The differences between the two planner arms:
+
+| | `claude` | `alone` |
+| --- | --- | --- |
+| Skill text (`--append-system-prompt`) | the `redlite-worker` skill | none |
+| Prompt | supervise the local model, at most three rounds of corrections | do the task and report |
+| `PATH` | this checkout's `bin` first | this checkout's `bin` taken out |
+| `REDLITE_PORT` | the server's port | not set |
+| Server | `--qwen4`, checked before and after each task | none, not checked |
+| Record | with `worker_*` keys | without them |
+
+The skill text is part of the product, so its tokens are counted in the planner's usage of the `claude` arm.
+`REDLITE_MODELS` still names a directory that does not exist, so an installed `redlite` cannot start a server.
+
+Limits, seen and left as they are:
+
+- An installed `redlite` elsewhere on `PATH` (a Homebrew copy, for example) stays reachable, and it finds a server
+  that already runs on its default port. A record with `redlite_commands` above 0 is to be rejected. The counter is any
+  shell command that contains `redlite`: no `xhard` task mentions it, but in the `hard` and `repo` suites a path of
+  the repository counts too.
+- The planner's tools are not confined to the task directory, so `saw_solutions` can be set here too.
+- llama.cpp's `/metrics` is still read on `--port` when something answers there: the token and draft counts of an
+  `alone` record would then be that server's (zero unless something else uses it during the task).
 
 ## E4. The three arms
 
@@ -153,7 +183,8 @@ CHANGELOG.md:
   The `redlite-worker` skill passes `--quiet` (run `redlite setup-claude-code` again to update an installed copy).
 - `agent_eval.py`'s `claude` driver runs in an isolated environment with a pinned model and effort, records the
   planner's usage and the worker's runs, aborts on a usage limit and resumes.
+- `agent_eval.py --driver alone` runs the planner without the worker.
 
-docs/ROADMAP.md, docs/WHAT_DID_NOT_WORK.md: none from E0, E1 or E2. The plan page asked for a ROADMAP line saying that
+docs/ROADMAP.md, docs/WHAT_DID_NOT_WORK.md: none from E0, E1, E2 or E3. The plan page asked for a ROADMAP line saying that
 `scripts/dev/gpu_job.sh` frees the lock while its job goes on when signalled: the script on `main` already forwards
 TERM and releases the lock when the job has ended (checked with a private lock and a `sleep` job).
