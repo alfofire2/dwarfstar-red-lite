@@ -174,6 +174,32 @@ class SetupPiTests(unittest.TestCase):
             self.assertEqual(out.returncode, 2)
             self.assertIn("API key file not found", out.stderr)
 
+    def test_base_url(self):
+        import json
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            env = {**os.environ, "PI_CODING_AGENT_DIR": d}
+            def setup(*argv):
+                return subprocess.run([sys.executable, "-m", "redlite.cli", "setup-pi", *argv], env=env, capture_output=True, text=True)
+            for bad in ("https://m.example", "m.example/v1", "ftp://m.example/v1", "https:///v1", "https://[::1/v1",
+                        "https://m.example/?x=/v1", "https://m.example/#/v1", "https://m.example:abc/v1",
+                        "https://m.example:99999/v1", "https://exa mple/v1"):
+                out = setup("--qwen4", "--base-url", bad)
+                self.assertEqual(out.returncode, 2, bad)
+                self.assertIn("ending in /v1", out.stderr)
+            self.assertFalse((Path(d) / "models.json").exists())
+            for flags, name in ((["--qwen4"], "redlite-qwen4"), ([], "redlite")):
+                out = setup(*flags, "--host", "other", "--port", "9", "--base-url", "https://m.example/v1/")
+                self.assertEqual(out.returncode, 0, out.stderr)
+                cfg = json.loads((Path(d) / "models.json").read_text())["providers"][name]
+                self.assertEqual(cfg["baseUrl"], "https://m.example/v1")
+                self.assertIn("https://m.example/v1", out.stdout)
+                self.assertNotIn("start the server", out.stdout)
+
     def test_permissions_are_kept_or_private(self):
         import os
         import stat
@@ -247,6 +273,35 @@ class DoctorTests(unittest.TestCase):
             self.assertTrue(report["dependencies"]["pi"])
             self.assertFalse(report["engines"]["qwen4_llama_server"])
 
+    def test_macos_below_14_warns(self):
+        import json
+        import tempfile
+        from unittest import mock
+        from redlite import cli
+        warning = ("WARNING       : macOS 13.6.1 is older than 14: the released binaries and the Homebrew formula need "
+                   "macOS 14 or later\n")
+        for version, old in (("13.6.1", True), ("14.0", False), ("26.7", False)):
+            with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project, \
+                    mock.patch.object(cli.platform, "system", return_value="Darwin"), \
+                    mock.patch.object(cli.platform, "mac_ver", return_value=(version, ("", "", ""), "arm64")):
+                rc, text = self.run_doctor(home, project, {"native_redlite_generate": True}, True)
+                self.assertEqual(rc, 0)
+                self.assertEqual("is older than 14" in text, old, version)
+                self.assertEqual(warning in text, old, version)
+                report = json.loads(self.run_doctor(home, project, {"native_redlite_generate": True}, True, "--json")[1])
+                self.assertEqual((report["macos"], report["macos_supported"]), (version, not old))
+
+
+    def test_macos_is_null_off_macos(self):
+        import json
+        import tempfile
+        from unittest import mock
+        from redlite import cli
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project, \
+                mock.patch.object(cli.platform, "system", return_value="Linux"):
+            report = json.loads(self.run_doctor(home, project, {"native_redlite_generate": True}, True, "--json")[1])
+        self.assertEqual((report["macos"], report["macos_supported"]), (None, None))
+
 
 class ServeNativeEngineArgsTests(unittest.TestCase):
     def test_qwen3_native_refuses_engine_args(self):
@@ -257,3 +312,22 @@ class ServeNativeEngineArgsTests(unittest.TestCase):
         with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit):
             cli.main(["serve", "--native", "m.gguf", "--dry-run", "--engine-args", "--foo"])
         self.assertIn("--engine-args is not passed to redlite-server", err.getvalue())
+
+
+class OldPythonTests(unittest.TestCase):
+    """dev88: below Python 3.10 every entry point stops with one line."""
+
+    def test_old_python_gets_one_line(self):
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        code = ("import runpy, sys; sys.version_info = (3, 9, 6, 'final', 0); "
+                "runpy.run_module(sys.argv[1], run_name='__main__')")
+        for module in ("redlite.cli", "redlite.stream_cli", "redlite.ffn_cli", "redlite.topk_cli"):
+            r = subprocess.run([sys.executable, "-c", code, module], cwd=root, capture_output=True, text=True,
+                               env={**os.environ, "PYTHONPATH": str(root)})
+            self.assertEqual(r.returncode, 1, module)
+            self.assertEqual(r.stdout, "")
+            self.assertRegex(r.stderr, r"^redlite: Python 3\.10 or later is required, this is Python 3\.9 \(.+\); [^\n]+\n$")

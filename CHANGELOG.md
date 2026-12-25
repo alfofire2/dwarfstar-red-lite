@@ -31,6 +31,61 @@ Pages, one help string and the site builder, after release 0.11.0; nothing in th
   Anthropic endpoint was tried with one Claude Code task and not with an Anthropic SDK client, which the release
   notes left out.
 
+**Release tools and CI (dev88 track F).** Tested without a model; on GitHub the new `ci.yml` passed on `main` and a dry
+run of `bottle.yml` built a bottle of 0.11.0 and poured it on three macOS images without developer tools; no bottle was
+published and no release was made with the script (`docs/REDLITE_DEV88_RELEASE.md`).
+
+- **`scripts/release.sh check|build|publish`:** a release is refused from a branch other than `main`, a dirty or stale
+  checkout, disagreeing versions, a missing changelog heading, a misplaced tag, an existing dist file or without a
+  hosted CI pass.
+- **Hosted CI:** pushes run only on `main` (pull requests as before), `main` runs are not cancelled, the three tests
+  that were skipped run, the macOS job packages the release on `main`.
+- **A `bottle` workflow** (manual) builds and pour-tests a Homebrew bottle; `brew_formula.py` keeps a bottle block for
+  the same tarball; the formula asks for macOS 14 or later.
+- **Start-time checks:** below Python 3.10 the launcher stops with one line; `redlite doctor` warns on macOS older than
+  14 and reports `macos` in `--json`.
+
+**Login service and remote use (dev88 track B).** Tested without launchd and without a model; nothing was installed,
+and the hand tests are the owner's (`docs/REDLITE_DEV88_SERVICE.md`).
+
+- **`redlite service install | uninstall | status | restart | logs`:** `redlite serve --qwen4` as a login service
+  (launchd). `redlite delegate` waits for a loaded service instead of starting a second server.
+- **No `--native` service yet:** `service install` refuses it until dev88 B1, because that server loads its model
+  before it takes its port. `--host localhost` is installed as `127.0.0.1`, `--host ::1` is refused, and so are
+  `--hf-token`, `-hft` and `--api...` options other than `--api-key-file`.
+- **`uninstall` and `install` tell the truth about a job that stays loaded** (a failed `bootout`, a start that never
+  answered, another server on the port); `delegate` names the options a running service overrides.
+- **`redlite setup-pi --base-url URL`** for a server behind an HTTPS address, with the Tailscale Serve recipe
+  (`docs/REDLITE_DEV86_SUBAGENT.md`).
+- **Key files are checked before a server starts**, the same way for every engine: one line of 1 to 512 visible ASCII
+  characters. With a key file that holds no usable line llama-server served without a key. `service install` refuses
+  `--api-key`, and `service install` and `status` check that `/props` without a key answers 401.
+- **No subcommand takes `--api-key`:** it is refused before argparse can print the key in an error line.
+
+**Public text (dev88 track G).** Text and tests only; nothing was measured (`docs/REDLITE_DEV88_PUBLIC.md`).
+
+- **README and site corrected:** false and stale statements (which models run, what CI checks, the regression count,
+  the checked files, the launcher quick start and others) now match the records in the repository.
+- **Like for like:** headline speeds name their file, machine, release or date and llama.cpp commit; M4 Pro speeds are
+  marked as dated observations of a machine that is no longer available.
+- **`tests/test_public_text.py`** fails when an old sentence comes back, a documented `redlite` command no longer parses
+  or an M4 Pro speed it knows about loses its mark.
+
+**Evidence tools (dev88 track E).** Tested with fake launchers, `pi` and `claude` scripts, without a model, except two
+things run on the Apple M4 Max 48 GiB: a smoke of `xhard_run.sh` (one task per engine) and one run of the ten tasks per
+engine at release 0.11.0, which ranks neither (`docs/REDLITE_DEV88_EVIDENCE.md`). Not run: the real `claude` CLI was
+never started, so the `claude` and `alone` drivers are tested against fake scripts only.
+
+- **`scripts/dev/xhard_run.sh`**, one command for a full agent run per engine. `agent_eval.py` records nothing for a
+  task whose server stopped answering (exit 69) and refuses a task id that is not in the suite.
+- **`redlite delegate`'s report** lists files that were already modified or that the worker committed, is capped with a
+  pointer to the event log, marks a run without a closing message and shows the last commands with their exit status.
+  The `redlite-worker` skill passes `--quiet` (run `redlite setup-claude-code` again to update an installed copy).
+- **`agent_eval.py`'s `claude` driver** runs in an isolated environment with a pinned model and effort, records the
+  planner's usage and the worker's runs, aborts on a usage limit and resumes; its kept transcript leaves out the lines
+  that carry a text in pieces, past which a secret could get through the redaction.
+- **`agent_eval.py --driver alone`** runs the planner without the worker.
+
 ## 0.11.0 — 2026-12-24
 
 **The native Qwen4 server: a 131,072-token context, session state on disk, an Anthropic endpoint, faster prompts and

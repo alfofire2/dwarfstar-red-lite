@@ -13,13 +13,17 @@ worker has failed the same point twice.
 ## How to run it
 
 ```bash
-redlite delegate --cwd /path/to/project --session NAME --task-file - <<'TASK'
+redlite delegate --cwd /path/to/project --session NAME --quiet --task-file - <<'TASK'
 <the brief>
 TASK
 ```
 
-- One task at a time: the server has one slot. A task usually takes 1 to 15 minutes; run the command in the
-  background when you expect more than a couple of minutes, and do not start a second one meanwhile.
+- One task at a time: the server has one slot. A task usually takes 1 to 15 minutes, and Claude Code stops a
+  foreground command after 10 minutes unless `BASH_MAX_TIMEOUT_MS` raises that: run the command in the background and
+  wait to be told it has finished. Where your session has no background tasks, run it in the foreground with the
+  longest tool timeout you are allowed and pass `--timeout` about a minute below it (540 for 10 minutes). Do not poll
+  it with `sleep`, and do not start a second one meanwhile. `--quiet` leaves out the progress lines, which you do not
+  need.
 - `--session NAME` keeps the worker's conversation: use the same name for every follow-up on the same piece of work
   (it remembers what it read and wrote, and a correction costs seconds). Use a new name for unrelated work.
 - `--thinking high` is the default. `low` when energy or time matters: on ten hard tasks it passed as many as `high`
@@ -72,6 +76,9 @@ The worker's summary is a claim. Before accepting:
 - read the diff (`git diff`, and new files in full);
 - run the tests or the verification command yourself;
 - check each acceptance criterion against the code, edge cases first.
+
+The report lists the worker's last commands with their exit status: a claim that something passes with no such command
+there is unverified. `(no closing report: ...)` means the run ended without a final message.
 
 Send corrections with the same `--session`: name the file, quote the wrong lines, state what is expected, one point
 per line. Up to three rounds per piece of work. If a point survives two corrections, fix that point yourself and say

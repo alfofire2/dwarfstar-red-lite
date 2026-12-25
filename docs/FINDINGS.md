@@ -10,6 +10,9 @@ Machines: an **Apple M4 Max with 48 GiB** (the development machine) and an **App
 target class, used until 2026-12-20, when it stopped being available: its numbers stay as dated measurements, and
 nothing newer is measured on 24 GiB). No result is carried over from one to the other.
 
+Every M4 Pro 24 GiB number on this page was measured before 2026-12-20. That machine is no longer available, so these are dated
+observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.
+
 ## 1. The idea: an 80B model that touches 3 % of itself per token
 
 Qwen3-Next-80B-A3B has 48 layers. Each layer ends in a mixture of 512 experts, of which a token uses 10.
@@ -177,7 +180,8 @@ every boot (recipe in `docs/REDLITE_DEV51_24GB_DECODE.md`), and `redlite doctor`
 Pro: the limit is applied, and Metal then reports 21.23 GiB.
 
 Since the dev18 build of September (27.8 tok/s decode; prompts ingested one token at a time at 16 tok/s), the
-24 GiB numbers rose to 46–53 tok/s decode and about 360 tok/s ingestion.
+24 GiB numbers rose to 53.3 tok/s decode on the same IQ2_XXS file (59.1 with Qwen3-Coder-Next CF2, which read a
+1,405-token prompt at 447 tok/s), every expert resident (release 0.9.3, M4 Pro, 8 October 2026).
 
 **The better file from the SSD** (dev61).
 - **What runs:** a 24 GiB Mac at the default GPU limit can stream the 29.6 GiB IQ3_XXS file (perplexity 14.29)
@@ -246,8 +250,8 @@ the M4 Max, and at 62K and 127K on the 24 GiB M4 Pro with experts streamed from 
 - **Model-free tests.** Every native stage has a CPU reference in double precision, and Metal is compared with
   it.
 - **Real-model checks against llama.cpp.** The pinned llama.cpp is used only as an oracle, never linked into a
-  runtime binary. Each change is checked against it on the real model: tokenizer, logits, 24 greedy tokens and a
-  1200-token long context. `scripts/regress_m4.sh` runs 51 such checks.
+  runtime binary. Each native change is checked against it on the real model: tokenizer, logits, 24 greedy tokens
+  and a 1200-token long context. `scripts/regress_m4.sh` runs 60 such checks.
 - **Router mismatches are hard failures.** If the selected experts differ between the CPU and Metal, the change
   is reverted. Small floating-point drift is compared across the whole stack, not stage by stage.
 - **Against the model maker's own API (dev48).** 235 prompts, compared word for word with Alibaba Cloud's Qwen3-Next.
@@ -257,9 +261,9 @@ the M4 Max, and at 62K and 127K on the 24 GiB M4 Pro with experts streamed from 
 
   <p align="center"><img src="img/api_agreement.svg" alt="Agreement with the Qwen API"></p>
 
-- **The 24 GiB Mac.** llama.cpp itself runs out of GPU memory there with the whole model resident. Instead, the
-  M4 Pro's own outputs were compared with the M4 Max's (which match llama.cpp), and they are bit-identical:
-  logits, the long-context dump, greedy tokens and tokenizer.
+- **The 24 GiB Mac.** The llama.cpp oracle (`redlite-ref-llama`) runs out of GPU memory there with the whole model
+  resident. Instead, the M4 Pro's own outputs were compared with the M4 Max's (which match llama.cpp), and they are
+  bit-identical: logits, the long-context dump, greedy tokens and tokenizer.
 
 ## 8. A better file at the same size
 
@@ -420,7 +424,7 @@ files apart (CF2 and Bartowski's IQ3_XXS both passed 16 of 18), so dev85 measure
   for CF2.
   - Its code perplexity is 1.870, against 1.917 and 2.537.
   - It hit the 6,144-token answer limit 6 times, as IQ3_XXS did; CF2 hit it 21 times.
-  - With pi on the hard agent suite at 64K, CG2 passed 12 of 12 tasks and CF2 9 of 12, two of its failures loops to
+  - With pi on the hard agent suite at 64K, CG2 passed all six tasks in both of two runs and CF2 5 and 4 of 6, two of its failures loops to
     the time limit. CG2 decoded at 79–98 tok/s depending on the context.
 - **The gap is wider than perplexity suggests.** The agent tasks were mostly short edits, while each exercise asks
   for a whole working solution in one answer.

@@ -3,6 +3,7 @@ import http.server
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -23,6 +24,15 @@ def event(kind, **kw):
 def assistant(*parts, output=10):
     return event("message_end", message={"role": "assistant", "content": list(parts),
                                          "usage": {"input": 100, "output": output, "cacheRead": 50}})
+
+
+REPORT_BASE = {"ok": True, "exit": 0, "changed": [], "wall_s": 1, "turns": 1, "tool_calls": 0, "tool_errors": 0,
+               "pi_output_tokens": 1, "thinking_chars": 0, "session": "", "stopped": "", "logs": ["/s/run.jsonl"]}
+
+
+def git(cwd, *a):
+    subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True,
+                   capture_output=True)
 
 
 class WorkerTests(unittest.TestCase):
@@ -87,6 +97,162 @@ class WorkerTests(unittest.TestCase):
             (cwd / "new.py").write_text("1\n")
             # what was dirty before the run is not the model's doing
             self.assertEqual(worker.changed_files(cwd, before_git, before), ["?? new.py"])
+
+    def test_changed_files_includes_a_file_that_was_dirty_before(self):
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d)
+            (top / "sub").mkdir()
+            git(top, "init", "-q")
+            names = ("a.py", "b.py", "sub/c.py", "sub/d.py")
+            for n in names:
+                (top / n).write_text("1\n")
+            git(top, "add", "-A")
+            git(top, "commit", "-qm", "one")
+            for n in names:
+                (top / n).write_text("22\n")
+            (top / "my file.py").write_text("u\n")
+            before_git, before, head = worker.file_state(top / "sub")
+            (top / "a.py").write_text("333\n")
+            (top / "sub" / "c.py").write_text("1\n")       # reverted to HEAD
+            (top / "sub" / "d.py").unlink()
+            (top / "my file.py").write_text("uu\n")
+            (top / "new.py").write_text("n\n")
+            self.assertEqual(worker.changed_files(top / "sub", before_git, before, head),
+                             [" D sub/d.py", " M a.py", " M sub/c.py", "?? my file.py", "?? new.py"])
+
+    def test_changed_files_includes_what_the_worker_committed(self):
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d)
+            git(top, "init", "-q")
+            (top / "a.py").write_text("1\n")
+            git(top, "add", "-A")
+            git(top, "commit", "-qm", "one")
+            before_git, before, head = worker.file_state(top)
+            (top / "a.py").write_text("22\n")
+            (top / "n.py").write_text("n\n")
+            git(top, "add", "-A")
+            git(top, "commit", "-qm", "two")
+            self.assertEqual(worker.changed_files(top, before_git, before, head), ["A  n.py", "M  a.py"])
+        with tempfile.TemporaryDirectory() as d:        # no commit yet
+            top = Path(d)
+            git(top, "init", "-q")
+            before_git, before, head = worker.file_state(top)
+            self.assertEqual(head, worker.EMPTY_TREE)
+            (top / "n.py").write_text("n\n")
+            git(top, "add", "-A")
+            git(top, "commit", "-qm", "one")
+            self.assertEqual(worker.changed_files(top, before_git, before, head), ["A  n.py"])
+        self.assertIn("HEAD moved during the run: aaaaaaa..bbbbbbb",
+                      worker.format_report({**REPORT_BASE, "final": "f", "commits": "aaaaaaa..bbbbbbb"}))
+
+    def test_a_git_status_that_fails_after_the_run_lists_no_false_changes(self):
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d)
+            git(top, "init", "-q")
+            (top / "a.py").write_text("1\n")
+            (top / "b.py").write_text("1\n")
+            git(top, "add", "-A")
+            git(top, "commit", "-qm", "one")
+            (top / "a.py").write_text("22\n")
+            before_git, before, head = worker.file_state(top)
+            shutil.rmtree(top / ".git")
+            self.assertEqual(worker.changed_files(top, before_git, before, head),
+                             ["(file list unavailable: git status failed after the run)"])
+
+    def test_delegate_reports_files_commits_and_commands_from_a_subdirectory(self):
+        pi = ("#!/usr/bin/env python3\n"
+              "import json, subprocess\n"
+              "open('c.py', 'w').write('333\\n')\n"                     # dirty before the call, written again
+              "open('n.py', 'w').write('n\\n')\n"
+              "git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@t']\n"
+              "subprocess.run(git + ['add', 'n.py'], check=True)\n"
+              "subprocess.run(git + ['commit', '-qm', 'two'], check=True)\n"
+              "def say(**e): print(json.dumps(e), flush=True)\n"
+              "say(type='tool_execution_start', toolCallId='1', toolName='bash', args={'command': 'make'})\n"
+              "say(type='tool_execution_end', toolCallId='1', toolName='bash', isError=False, result={'content': []})\n"
+              "say(type='message_end', message={'role': 'assistant', 'content': [{'type': 'text', 'text': 'done'}]})\n")
+        with tempfile.TemporaryDirectory() as d:
+            bin_dir, top = Path(d) / "bin", Path(d) / "work"
+            bin_dir.mkdir()
+            (top / "sub").mkdir(parents=True)
+            (bin_dir / "pi").write_text(pi)
+            (bin_dir / "pi").chmod(0o755)
+            git(top, "init", "-q")
+            (top / "sub" / "c.py").write_text("1\n")
+            git(top, "add", "-A")
+            git(top, "commit", "-qm", "one")
+            (top / "sub" / "c.py").write_text("22\n")
+            with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}), \
+                    mock.patch.object(worker, "server_ok", return_value=True):
+                r = worker.delegate("task", top / "sub", port=8099, timeout=60, log_dir=Path(d) / "logs")
+        self.assertEqual(r["changed"], [" M sub/c.py", "A  sub/n.py"])
+        self.assertRegex(r["commits"], r"^[0-9a-f]{7}\.\.[0-9a-f]{7}$")
+        self.assertEqual((r["closed"], r["commands"]), (True, [{"command": "make", "status": "ok"}]))
+
+    def test_bash_arguments_that_are_not_an_object_do_not_lose_the_report(self):
+        for args in ("ls", ["ls"], None):
+            r = worker.read_pi_events(event("tool_execution_start", toolCallId="1", toolName="bash", args=args))
+            self.assertEqual(r["commands"], [{"command": "", "status": "did not finish"}])
+
+    def test_the_report_is_capped_and_points_at_the_log(self):
+        text = worker.format_report({**REPORT_BASE, "final": "A" * 1400 + "B" * 3000 + "C" * 600})
+        self.assertIn("A" * 1400 + "\n[... 3000 characters left out", text)
+        self.assertIn("in /s/run.jsonl ...]\n" + "C" * 600, text)
+        self.assertNotIn("BB", text)
+        self.assertIn("A" * 2000, worker.format_report({**REPORT_BASE, "final": "A" * 2000}))
+
+    def test_a_run_without_a_closing_message_is_marked(self):
+        narrate = assistant({"type": "text", "text": "Now I run the tests."}, {"type": "toolCall", "name": "bash"})
+        r = worker.read_pi_events(narrate)
+        self.assertEqual((r["closed"], r["final"]), (False, "Now I run the tests."))
+        text = worker.format_report({**REPORT_BASE, "final": r["final"], "closed": False})
+        self.assertIn("(no closing report: the run ended without a final message", text)
+        self.assertIn("Now I run the tests.", text)
+        self.assertIn("the model wrote no text", worker.format_report({**REPORT_BASE, "final": "", "closed": False}))
+        self.assertTrue(worker.read_pi_events(narrate + "\n" + assistant({"type": "text", "text": "Done."}))["closed"])
+        self.assertFalse(worker.read_pi_events(assistant({"type": "thinking", "thinking": "hm"}))["closed"])
+
+    def test_the_last_commands_are_listed_with_their_exit_status(self):
+        def start(i, c):
+            return event("tool_execution_start", toolCallId=i, toolName="bash", args={"command": c})
+
+        def end(i, t, bad):
+            return event("tool_execution_end", toolCallId=i, toolName="bash", isError=bad,
+                         result={"content": [{"type": "text", "text": t}]})
+
+        r = worker.read_pi_events("\n".join([
+            start("1", "a"), end("1", "fine", False), start("2", "python3 t.py\necho"),
+            end("2", "boom\n\nCommand exited with code 1", True), start("3", "x"), end("3", "aborted", True),
+            start("4", "sleep 999")]))
+        self.assertEqual(r["commands"], [{"command": "a", "status": "ok"},
+                                         {"command": "python3 t.py echo", "status": "exit 1"},
+                                         {"command": "x", "status": "failed"},
+                                         {"command": "sleep 999", "status": "did not finish"}])
+        many = [x for i in range(7) for x in (start(str(i), f"c{i}"), end(str(i), "", False))]
+        self.assertEqual([c["command"] for c in worker.read_pi_events("\n".join(many))["commands"]],
+                         ["c2", "c3", "c4", "c5", "c6"])
+        self.assertIn("- exit 1: python3 t.py echo",
+                      worker.format_report({**REPORT_BASE, "final": "f", "commands": r["commands"]}))
+        self.assertIn("(the worker ran no command)",
+                      worker.format_report({**REPORT_BASE, "final": "f", "commands": []}))
+
+    def test_a_fix_round_brings_its_own_commands(self):
+        first = {"ok": True, "exit": 0, "final": "did it", "changed": [], "wall_s": 1, "closed": False,
+                 "commands": [{"command": "a", "status": "ok"}]}
+        review = {"ok": True, "final": "1. a.py: wrong", "changed": [], "wall_s": 1}
+        fix = {"ok": True, "exit": 0, "final": "fixed", "changed": [], "wall_s": 1, "closed": True,
+               "commands": [{"command": "b", "status": "exit 1"}]}
+        with mock.patch.object(worker, "delegate", side_effect=[first, review, fix]):
+            r = worker.delegate_reviewed("task", Path("."), rounds=1)
+        self.assertEqual((r["closed"], r["commands"]), (fix["closed"], fix["commands"]))
+
+    def test_the_skill_asks_for_quiet_and_no_sleep_polling(self):
+        skill = (Path(worker.__file__).resolve().parents[1]
+                 / "integrations/claude-code/redlite-worker/SKILL.md").read_text()
+        skill = " ".join(skill.split())                                   # the file wraps its lines
+        self.assertIn("--session NAME --quiet --task-file -", skill)
+        self.assertIn("Do not poll it with `sleep`", skill)
+        self.assertIn("fix that point", skill)
 
     def test_pi_command(self):
         cmd = worker.pi_command("qwen4-35b-a3b", "do it", "high", None, None, True)
@@ -328,6 +494,88 @@ class StartedServerTests(unittest.TestCase):
         self.assertFalse(r["ok"])
         self.assertIn("qwen4-server-8099.log", r["error"])
         self.assertIn("exited with code 3", err)
+
+    def test_an_installed_service_is_waited_for(self):
+        from redlite import service
+        for host in ("127.0.0.1", "0.0.0.0", "::"):   # all of them answer on 127.0.0.1
+            with self.subTest(host=host), \
+                    mock.patch.object(service, "installed_address", return_value=(host, 8099)), \
+                    mock.patch.object(service, "loaded", return_value=True), \
+                    mock.patch.object(service, "start", return_value=0) as start, \
+                    mock.patch.object(worker, "server_ok", side_effect=[False, False, True]), \
+                    mock.patch.object(worker.subprocess, "Popen", side_effect=AssertionError("a second server")), \
+                    mock.patch.object(worker.time, "sleep"), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.assertTrue(worker.ensure_server(8099, 1024))
+                start.assert_called_once_with()   # a cleanly stopped service is loaded and does not run
+                self.assertIn("the login service is loaded for port 8099", err.getvalue())
+                self.assertEqual(worker.server_log(8099), service.log_path())
+        with mock.patch.object(service, "installed_address", return_value=("127.0.0.1", 8080)), \
+                mock.patch.object(service, "loaded") as loaded:
+            r, started, _ = self.delegate_with_fake_server()   # another port: started as always, launchd not asked
+        self.assertTrue(r["ok"] and len(started) == 1)
+        loaded.assert_not_called()
+
+    def test_the_installed_service_is_never_doubled(self):
+        from redlite import service
+        patches = (mock.patch.object(service, "installed_address", return_value=("127.0.0.1", 8099)),
+                   mock.patch.object(service, "loaded", return_value=True), mock.patch.object(service, "start", return_value=0))
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        with mock.patch.object(worker, "server_ok", return_value=False), \
+                mock.patch.object(worker.subprocess, "Popen", side_effect=AssertionError("a second server")), \
+                mock.patch("sys.stderr", new_callable=io.StringIO):
+            self.assertFalse(worker.ensure_server(8099, 1024, wait=0))
+            with mock.patch.object(worker.shutil, "which", return_value="/x/pi"), \
+                    mock.patch.object(worker.time, "monotonic", side_effect=[0, 10 ** 9]):
+                error = worker.delegate("x", Path("."), port=8099, context=1024)["error"]
+        self.assertIn("the login service did not answer", error)
+        self.assertIn("redlite service status", error)
+        self.assertNotIn("redlite serve --qwen4", error)
+        for host, loaded in (("127.0.0.1", False), ("192.168.1.2", True)):   # neither is waited for
+            with self.subTest(host=host, loaded=loaded), \
+                    mock.patch.object(service, "installed_address", return_value=(host, 8099)), \
+                    mock.patch.object(service, "loaded", return_value=loaded):
+                r, started, _ = self.delegate_with_fake_server()
+                self.assertTrue(r["ok"] and len(started) == 1)
+
+    def delegate_kw(self, argv, command):
+        from redlite import cli, service
+        seen = {}
+        with mock.patch.object(service, "installed_command", return_value=command), \
+                mock.patch.object(service, "loaded", return_value=True), \
+                mock.patch.object(worker, "delegate", side_effect=lambda task, cwd, **kw: seen.update(kw) or
+                                  {"ok": True, "error": "x"}), \
+                mock.patch.object(worker, "format_report", return_value=""), \
+                mock.patch("sys.stdout", new_callable=io.StringIO), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            cli.main(["delegate", "--quiet", "--port", "8099", *argv, "x"])
+        return seen, err.getvalue()
+
+    def test_a_running_service_overrides_the_options_of_a_server_delegate_would_start(self):
+        command = ["/x/llama-server", "-m", "/m.gguf", "--port", "8099", "-c", "65536"]
+        with tempfile.TemporaryDirectory() as d:
+            kw, err = self.delegate_kw(["--build", d, "--context", "131072", "--native", "--state-dir", d], command)
+        self.assertEqual(kw["context"], 65536)
+        self.assertEqual(err.count("\n"), 1, err)
+        for word in ("login service", "--build", "--context", "--native", "--state-dir", "65536"):
+            self.assertIn(word, err)
+        kw, err = self.delegate_kw([], [*command, "--ctx-size", "32768"])   # the engine takes the last one
+        self.assertEqual((kw["context"], err), (32768, ""))
+        kw, err = self.delegate_kw([], command[:-2])   # no context on its command line: delegate's own
+        self.assertEqual((kw["context"], err), (131072, ""))
+        kw, err = self.delegate_kw(["--context", "4096", "--port", "8100"], command)   # not the service's port
+        self.assertEqual((kw["context"], err), (4096, ""))
+
+    def test_a_service_that_cannot_be_started_is_not_waited_for(self):
+        from redlite import service
+        with mock.patch.object(service, "serves", return_value=True), \
+                mock.patch.object(service, "start", return_value=5), \
+                mock.patch.object(worker, "server_ok", return_value=False), \
+                mock.patch.object(worker.time, "sleep", side_effect=AssertionError("waited")), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertFalse(worker.ensure_server(8099, 1024))
+        self.assertIn("kickstart failed (exit 5)", err.getvalue())
 
     def test_cli_options_and_environment(self):
         args = build_parser().parse_args(["delegate", "x"])
