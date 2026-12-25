@@ -186,11 +186,12 @@ The body is parsed as `/v1/messages` parses it, with the same errors, except tha
 assistant's. There is no context check: a prompt longer than the context is counted, up to the byte bound below. POST only (405 `use POST`). A backend
 without a tokenizer (`count_tokens` NULL in `rl_server_backend`) still answers 404.
 
-A count runs on a thread of its own, at most two at a time: the reader of the request hands the
-connection over, so `/health`, new connections and a running generation go on. A third concurrent count is a 503
-`overloaded_error`. A count reads its own request, the backend's start-up fields, the renderer and the tokenizer, which
+A count runs on the reader thread that read the request (see "Reading a request" below), so a running generation goes
+on, and `/health` and new connections too while a reader is free. At most as many counts run at once as there are
+readers (8). The first version ran them on two threads of their own and answered a third with a 503
+`overloaded_error`; an agent client hit that (below). A count reads its own request, the backend's start-up fields, the renderer and the tokenizer, which
 is const after it is created and allocates per call: no model, no state, nothing shared that is written. On shutdown the
-server waits for the counts in progress and answers them.
+server waits for the readers, so counts in progress are answered.
 
 A rendered prompt of more than 8 bytes per token of the context, and more than 1 MiB, is refused with a 413
 (`request_too_large`) before it is tokenized: 1 MiB up to a context of 131072, 2 MiB at 262144. The plan page had the count on the accepting thread with no bound; an
@@ -201,7 +202,7 @@ The tokenizer is linear enough for the bound since its long words are merged wit
 ([REDLITE_DEV88_TOKENIZER.md](REDLITE_DEV88_TOKENIZER.md)). Measured on `redlite-qwen4-server` with the launcher's defaults (IQ3_S, `--context 131072`, MTP
 depth 2), one run, Apple M4 Max 48 GiB, 2026-12-25: a `count_tokens` whose prompt is one word of 1,048,000 random
 lower-case letters, just under the bound, answered 553,382 tokens in 0.30 s; one of 1,049,000 letters was a 413 after
-0.003 s. A count whose client has left keeps its slot until it is done, for this word 0.30 s, and shutdown waits for
+0.003 s. A count whose client has left keeps its reader until it is done, for this word 0.30 s, and shutdown waits for
 it. A longer context raises the bound and the time with it (not measured).
 
 Tests, against the fake backend (its "tokens" are the prompt's bytes): the A6 block of
@@ -210,7 +211,7 @@ left alone, an answer during a generation, the request forms, 300 mutated bodies
 `test_count_tokens_and_get_is_refused` in `tests/test_native_server_anthropic.py`. "Equal to the usage" there compares two
 lengths of the same rendered prompt, so it checks parsing and rendering; token counts are compared on a model (see
 "Checks on a model"). For the threads: `/health` during
-a count, two of six counts at once answered and four refused, a count answered at shutdown, the byte bound (the fake's
+a count, eight counts at once all answered together with a chat request sent meanwhile, a count answered at shutdown, the byte bound (the fake's
 `REDLITE_FAKE_COUNT_MS` makes a count slow). The two real servers' functions are
 only read from the source (`test_both_server_sources_give_a_token_counter`) and compiled.
 
@@ -291,7 +292,7 @@ first fix found that the accepting thread could still be held. What changed:
   `rl_server_config`; the fake has `--readers`). While every reader is busy a new connection waits in the listen
   backlog, so a burst is served and not refused; after 1 s without a free reader (`reader_wait_ms`, fake
   `--reader-wait-ms`) it is not read: it gets a fixed 503 with `Retry-After: 1` and is closed, and so are the next ones,
-  until a reader leaves. At shutdown the server waits for the readers, then for the worker and the counts. Chat requests
+  until a reader leaves. At shutdown the server waits for the readers, then for the worker. Chat requests
   are queued in the order they finish being read, no longer in the order they connected.
 - **Deadlines.** Waited for with `poll` in slices of at most 250 ms that also see Ctrl-C. The header block: within 10 s
   of the accept. A body must keep arriving at 16 KiB per second and may fall behind by 10 s: the declared
@@ -326,9 +327,8 @@ watches, only the stop flag that the signal handler writes and the threads read;
 
 ### What the tests do not prove
 
-That `rl_server_run` waits for the readers before it takes the queue apart, and that the count slot claim is under the
-lock, are only caught by ThreadSanitizer: the reviewer removed each and every test passed in the normal and in the ASan
-build. CI does not run TSan, because it reports the stop flag that the signal handler writes. By hand, from the
+That `rl_server_run` waits for the readers before it takes the queue apart is only caught by ThreadSanitizer: the
+reviewer removed the wait and every test passed in the normal and in the ASan build. CI does not run TSan, because it reports the stop flag that the signal handler writes. By hand, from the
 repository:
 
 ```bash
@@ -354,8 +354,8 @@ This does not make the server fit for an untrusted network.
   1,000,000 values of about 50 bytes each with doubled arrays: about 200 MiB, 1.6 GiB for eight. Measured on the fake backend with a 30 MiB body (29 MiB of text and 999,000 other
   values): 145 MiB peak resident memory for one, 915 MiB for eight at once (M4 Max 48 GiB, 2026-12-25). Parsed
   requests also wait in the queue (`--queue`, 16).
-- A count that waits for a slot's last answer to be sent, or a refusal to a client that does not read, holds its
-  reader for up to the 30 s write timeout.
+- A count holds its reader while it runs, so eight counts at once occupy every reader, `/health` included, until one
+  ends. An answer or a refusal to a client that does not read holds its reader for up to the 30 s write timeout.
 - A `Transfer-Encoding: chunked` body (501) and a body above 64 MiB (413) are answered without being read, so the client
   may see a reset instead of the answer. So may any client whose bytes arrive after the server closed: a GET with a body
   still on its way (on the M4 Max, 2026-12-25, 0 of 200 lost at 100,000 bytes on an idle machine, but some at that size
@@ -411,8 +411,8 @@ each: this shows that the routes work, nothing about quality or speed.
 - Claude Code recognized the overflow message and compacted, five times, and finished the task: the outcome A3 aimed at,
   observed once, with that variable set. Without it Claude Code compacts by its own count and was not tried.
 - In the third run two `count_tokens` requests were answered 503 `overloaded_error` (`too many token counts are
-  running`): Claude Code asked for more than two counts at once. It went on. Counting on the reader threads, without the
-  two slots, would end that (`docs/ROADMAP.md`).
+  running`): Claude Code asked for more than two counts at once. It went on. That was the two-count limit of the first
+  version, removed afterwards: counts now run on the reader threads (not run again with Claude Code).
 - Qwen3-Next: `redlite-server` with `--context 4096 --cache-mib 4096` answered a short chat with `"max_tokens": 32000`
   with a 200 (`finish_reason` `stop`, 14 prompt and 9 written tokens). Before A3 that request was a 400.
 - A trap of the script, not of the server: the plan page's `real.sh` does not stop its second server before it ends, so

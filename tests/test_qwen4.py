@@ -300,6 +300,21 @@ class Qwen4Tests(unittest.TestCase):
             # llama-server (no --native) takes the same option, and --engine-args keeps working
             self.assertIn(f"--api-key-file {key.resolve()}", dry_run("--host", "0.0.0.0", "--api-key-file", str(key)))
             self.assertIn(f"--api-key-file {key}", dry_run("--host", "0.0.0.0", "--engine-args", "--api-key-file", str(key)))
+            # dev88: llama-server without a key beyond loopback starts, with a warning on stderr
+            def warned(*extra):
+                with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                    out = dry_run(*extra)
+                self.assertNotIn("warning: this server", out)
+                return err.getvalue()
+
+            for extra in (["--host", "0.0.0.0"], ["--engine-args", "--host", "mac.local"]):
+                self.assertIn(f"warning: this server on {extra[-1]} answers anyone", warned(*extra))
+            for extra in ([], ["--host", "0.0.0.0", "--engine-args", "--host", "127.0.0.1"],
+                          ["--host", "0.0.0.0", "--api-key-file", str(key)],
+                          ["--host", "0.0.0.0", "--engine-args", "--api-key-file", str(key)],
+                          ["--host", "0.0.0.0", "--engine-args", "--api-key", "placeholder"]):
+                with self.subTest(extra=extra):
+                    self.assertNotIn("answers anyone", warned(*extra))
             with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit):
                 dry_run("--native", "--api-key-file", str(Path(d) / "missing"))
             self.assertIn("API key file not found", err.getvalue())
