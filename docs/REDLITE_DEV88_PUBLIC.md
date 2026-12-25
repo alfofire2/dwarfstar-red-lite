@@ -8,7 +8,8 @@ is true today.
 Text, in `README.md`, `site/index.html`, `docs/FINDINGS.md` and `docs/MEMORY.md`, plus their tests, and from G3 one
 image, the social card (`docs/img/social-preview.svg` and `.png`). Every changed sentence was checked against a file in
 the repository. For G1 to G3 nothing was measured and nothing ran on the GPU; G4 ran the two quick starts on the M4 Max
-to check their commands, and no speed is quoted from those runs. The owner decides the merge of G3. For G1 and G2,
+to check their commands, and no speed is quoted from those runs. G5 moved most of the README into pages under `docs/`:
+moved, not reworded, not re-verified. The owner decides the merge of G3 and G5. For G1 and G2,
 independent reviews checked the items against their sources; their minor findings are under *Reviewers' findings*. A second reader
 then made an independent read of the whole diff against the sources (an Opus model, not the author of the text); what
 it found is under *Second reader's findings*.
@@ -309,6 +310,91 @@ own in place of the README's placeholders. No 24 GiB Mac was available.
 - README, `redlite delegate`, "It stays loaded": 24.6 GiB resident at a 65536 context, another measure than the 26.2
   GiB above.
 
+## G5
+
+The README is now 260 lines (930 before). The rest is in eight new pages under `docs/` and at the end of
+`docs/DS4_ADAPTATION.md`. The text was cut by line ranges with a script, so it is the same text: **moved, not reworded,
+not re-verified**. Nothing was measured and nothing ran on the GPU. No second reader has read this package.
+
+| From the README (heading or lead sentence) | To |
+|---|---|
+| "The formula installs prebuilt binaries", "Without Homebrew: the release tarball", "From source:" | `docs/INSTALL.md` |
+| "Faster answers with MTP", "24 GiB Macs: raise the GPU limit", "Long contexts in less memory" and its "Details:" line | `docs/USAGE.md` |
+| "Use with a coding agent" and its command block | `docs/CODING_AGENTS.md` |
+| "Qwen4-35B-A3B, a local coding sub-agent" up to "Plan of the native port and all numbers" | `docs/QWEN4.md` |
+| "Steering" to "Server.", "What runs", "Two runtimes" | `docs/USAGE.md` |
+| The two M4 Max charts, the bullet "Qwen4-35B-A3B as a sub-agent", "Method." to the end of "Measured performance" | `docs/PERFORMANCE_RECORDS.md` |
+| "Correctness" | `docs/CORRECTNESS.md` |
+| "Tools", "Launcher (0.2)", its requirements and quick start, "CLI", "What is and is not validated" | `docs/LAUNCHER.md` |
+| "The name, and DwarfStar" | the end of `docs/DS4_ADAPTATION.md` |
+| "Development" | `docs/DEVELOPMENT.md` |
+
+The README keeps the header, the first screen, "Install" (the two quick starts and pointers), the short part of
+"Measured performance", "FAQ", "Limits", "Problems?", the new table "More" and "License".
+
+### Changed lines
+
+The check of the plan page (every non-blank line of the README before G5 is in the new README or in one of the pages,
+links aside) prints these 11 lines and no other:
+
+| Line before | Now |
+|---|---|
+| `limit; see *Faster answers with MTP*). If something fails, ...` | the name links `docs/USAGE.md` |
+| ``- **Raised GPU limit:** with `sudo` (see *24 GiB Macs* above) ...`` | the name links `docs/USAGE.md`; "above" removed |
+| `a 24 GB Mac, try this. More in *The name, and DwarfStar*.` | the name links `docs/DS4_ADAPTATION.md` |
+| `... (Qwen4-35B-A3B has its own paragraph under [Install](#install)).` | `has its own [page](QWEN4.md)` (in `USAGE.md`) |
+| `  [Install](#install).` (Limits, "The Qwen4 builds are listed under") | `[Qwen4-35B-A3B](docs/QWEN4.md)` |
+| `[Limits](#limits)).` (M4 Pro, dev47 build) | `../README.md#limits` (in `PERFORMANCE_RECORDS.md`) |
+| `runtime, see [Install](#install).` | `../README.md#install` (in `LAUNCHER.md`) |
+| `This section covers the launcher. For the native runtime, see *Measured performance*,` | the three names are links; "above" removed |
+| `*Correctness* and *Limits* above.` | the same sentence |
+| `## Correctness` | the page title `# Correctness` |
+| `## Development` | the page title `# Development` |
+
+The other link changes are the ones the plan page lists (`docs/img/` to `img/`, `docs/X.md` to `X.md`, `NOTICE.md` to
+`../NOTICE.md`), which the check reads as the same line.
+
+New text, all of it pointers. Line numbers are those of the README at `00eaa0a`.
+
+| New text | Where | Source that settles it |
+|---|---|---|
+| each page's title and "This page was part of the README." | the eight pages | this package |
+| the dagger note, copied | `USAGE.md`, `CODING_AGENTS.md`, `PERFORMANCE_RECORDS.md`, `LAUNCHER.md` | `README.md:46-47` |
+| "If `brew install` says the Command Line Tools are too old, see" | README, Install | `README.md:112-116` |
+| the tarball paragraph | README, Install | `README.md:118-121` |
+| the source paragraph | README, Install | `README.md:136-141` |
+| "`$M` is the model path set under From source." (the variable is now defined on another page) | `USAGE.md`, after the steering commands | `README.md:143` |
+| "More:" line and the table "More" | README | the pages themselves |
+| one row per new page, and the README's row rewritten | `docs/README.md`, "Start here" | the pages themselves |
+
+### Tests
+
+`SplitReadmeTests` keeps the README at 270 lines or less and every new page linked from it and from the index. Two
+changes to the older checks, both because text moved: the headline "Both engines on the same day" is now looked for in
+`docs/QWEN4.md`, and a guide under `docs/` that carries daggers is checked as the README is (every block that holds an
+M4 Pro speed is marked, and the page has the dagger note before the first one), not only for the undaggered page note.
+
+### Anchors that moved
+
+`#install`, `#faq`, `#measured-performance`, `#limits` and `#problems` stay. A link from outside to one of these now
+lands at the top of the README; the pull request should list them: `#what-runs`, `#two-runtimes` (now `USAGE.md`);
+`#correctness` (`CORRECTNESS.md`); `#tools`, `#launcher-02`, `#launcher-02-requirements-and-quick-start`,
+`#requirements`, `#24-gb-configurations`, `#field-validated-m4-pro--24-gib-presets`, `#quick-start`,
+`#1-install-the-red-lite-cli`, `#2-build-the-two-pinned-engines`, `#3-download-the-24-gb-profile`,
+`#4-ask-the-planner-what-to-do`, `#5-run-locally`, `#6-start-an-openai-compatible-server`, `#cli`,
+`#override-the-execution-path`, `#what-is-and-is-not-validated` (`LAUNCHER.md`); `#the-name-and-dwarfstar`,
+`#why-not-just-call-this-a-dwarfstar-fork` (`DS4_ADAPTATION.md`); `#development` (`DEVELOPMENT.md`).
+
+### Seen and left as it is
+
+- `scripts/release.sh:203` points to "README, What a release carries"; that list is now in `docs/DEVELOPMENT.md`. The
+  script is not a file of this package.
+- The commands in `docs/USAGE.md` that use `./bin/redlite` and `models/` assume a source checkout, as they did where
+  they stood in the README, after "From source".
+- The site's link "see the README" for the release tarball (`guide.html#install`) still works: the README's "Install"
+  has the tarball paragraph and the link to `INSTALL.md`.
+- The line numbers of the README in the sections above are those of their own commits.
+
 ## Entries for shared files
 
 G1 and G2: moved to `CHANGELOG.md`, under "Unreleased".
@@ -327,4 +413,20 @@ G4, for `CHANGELOG.md`, under "Unreleased" (nothing for `CLAUDE.md`, `docs/ROADM
 - dev88: "Install" opens with two marked quick starts, Qwen3-Next 80B chat and the Qwen4 coding worker, both run once
   from a clean shell with the 0.11.0 release tarball on the M4 Max (Homebrew lines not run). The tarball block installs
   the Hugging Face CLI that `redlite download` needs; the MTP head is no longer part of the first commands.
+```
+
+G5, for `CHANGELOG.md`, under "Unreleased":
+
+```
+- dev88: the README is 260 lines; installing, the native runtime, coding agents, Qwen4, performance records,
+  correctness, the launcher and development moved, not reworded, to eight pages under `docs/`, and the name section to
+  `docs/DS4_ADAPTATION.md`. Nothing measured.
+```
+
+G5, for `CLAUDE.md`, "Working conventions" (replaces "the README's \"Measured performance\"" in the sentence on
+user-facing results; nothing for `docs/ROADMAP.md` or `docs/WHAT_DID_NOT_WORK.md`):
+
+```
+User-facing results live in `docs/FINDINGS.md`, the README's "Measured performance" (the summary) and
+`docs/PERFORMANCE_RECORDS.md` (the tables and record files), with SVG charts
 ```

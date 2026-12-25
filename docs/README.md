@@ -9,7 +9,15 @@ records stay) or the M4 Max 48 GiB (development machine). "Tested synthetically"
 
 | Document | What it covers |
 |---|---|
-| [../README.md](../README.md) | The guide: install, FAQ, what runs, measured performance per Mac, correctness, limits, coding agents |
+| [../README.md](../README.md) | The front page: install, FAQ, measured performance in short, limits, problems |
+| [INSTALL.md](INSTALL.md) | The Command Line Tools message, the release tarball, the source build |
+| [USAGE.md](USAGE.md) | The native runtime: MTP, the GPU limit, long contexts, steering, model files, chat and server defaults, the two runtimes |
+| [CODING_AGENTS.md](CODING_AGENTS.md) | pi with Qwen3-Coder-Next, and the agent results |
+| [QWEN4.md](QWEN4.md) | Qwen4-35B-A3B: the two engines, what to download, `redlite delegate`, measurements |
+| [PERFORMANCE_RECORDS.md](PERFORMANCE_RECORDS.md) | The method, the tables by release and the record files |
+| [CORRECTNESS.md](CORRECTNESS.md) | What is checked against llama.cpp and the CPU reference |
+| [LAUNCHER.md](LAUNCHER.md) | The tool list, the llama.cpp-based launcher and the command list |
+| [DEVELOPMENT.md](DEVELOPMENT.md) | Tests, the local CI and the release tarball |
 | [FINDINGS.md](FINDINGS.md) | **Read first.** What we learned, with charts: where a token's time goes, speed by release vs llama.cpp, exact MTP speculation, 24 GiB cache options, long context, correctness, a better 2-bit file, coding agents |
 | [REDLITE_DEV87_PROMPT.md](REDLITE_DEV87_PROMPT.md) | Qwen4 prompt reading (0.11.0): four DeltaNet state rows per SIMD group (+5 %, not bit-identical to the one-row kernel) and the server's chunks of 2048 with a crossing chunk split (+27 % on a long prompt), on the M4 Max |
 | [REDLITE_DEV87_STATE.md](REDLITE_DEV87_STATE.md) | The native Qwen4 server's session state on disk (0.11.0): what a checkpoint holds, the file, when it is written, bytes per token, the checks on the M4 Max |

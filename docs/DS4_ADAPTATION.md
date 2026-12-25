@@ -31,3 +31,37 @@ UX and reproducibility layer while using pinned, already-Qwen3-Next-capable kern
 The architectural endpoint remains a native Red Metal expert-streaming backend, but
 that should only replace the current engines after reference-logit and long-run tests
 pass on actual Apple hardware.
+
+## The name, and DwarfStar
+
+Red Lite is an independent project, named after and inspired by [DwarfStar](https://dwarfstar.sh/)
+([antirez/ds4](https://github.com/antirez/ds4)) by Salvatore Sanfilippo (antirez). It takes from DwarfStar its
+narrow, hardware-aware philosophy and several ideas: MTP verify, steering, checking answers against the model maker's
+API. It shares no code with it and is not affiliated with it.
+
+**Why "Red Lite".** Red dwarfs are the smallest and coolest true stars, still burning hydrogen, and the most common
+ones. DwarfStar Red Lite is the small red dwarf of the family: the same idea, made to fit the smallest Apple Silicon
+Mac that can hold an 80B model, 24 GiB. The logo is that star, with one ray per model layer: the 12 long red rays are
+the full-attention layers, the 36 short ones the Gated DeltaNet layers.
+
+### Why not just call this a DwarfStar fork?
+
+DwarfStar currently has its own narrow tensor layouts and model implementations for
+DeepSeek V4 / GLM. Qwen3-Next is a genuinely different graph: Gated DeltaNet,
+periodic full attention and a 512-expert MoE. Pretending that changing a model enum
+would make DS4 compatible would be misleading.
+
+Red Lite instead adapts the **DwarfStar design approach**:
+
+- a few Qwen models, not a generic UI wrapper;
+- hardware-specific defaults;
+- asymmetric treatment of hot/dense tensors vs routed experts;
+- SSD-backed execution when RAM is insufficient;
+- integrated local CLI/server experience;
+- deterministic, pinned inference engines.
+
+For mathematical correctness of Qwen3-Next, the first usable release (0.2) delegated the
+model graph/kernels to a pinned llama.cpp revision that already implements the
+architecture. 0.3 adds the native runtime, whose hand-written Gated DeltaNet, attention and
+MoE kernels were each validated against a CPU oracle and the pinned llama.cpp before
+being used.
