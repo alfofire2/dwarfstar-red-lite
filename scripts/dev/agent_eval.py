@@ -10,6 +10,12 @@ engine state.
     python3 scripts/dev/agent_eval.py --server-log server.log --json results.json
 
 pi reads its provider from PI_CODING_AGENT_DIR/models.json (--agent-dir writes one for 127.0.0.1:PORT).
+
+dev88: `--driver claude` runs Claude Code as the planner in an environment of its own (--claude-config), with a pinned
+model and effort, and can be continued with --resume. `--driver alone` is that planner without the worker.
+Exit codes: 0 all passed, 1 some task failed, 2 bad arguments, 69 the worker's server stopped answering, 70 the planner
+could not run, 75 a usage limit of the planner's account; with 69, 70 and 75 nothing is recorded for the task in
+progress.
 """
 from __future__ import annotations
 
@@ -18,9 +24,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 TASKS = [
@@ -295,7 +304,7 @@ HARD_TASKS = [
 SUITES = {"basic": TASKS, "repo": REPO_TASKS, "hard": HARD_TASKS}
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from redlite.worker import read_pi_events  # noqa: E402  (dev86: the same reader `redlite delegate` uses)
+from redlite.worker import kill_descendants, read_pi_events, server_ok  # noqa: E402  (dev86: the same reader `redlite delegate` uses)
 try:   # dev86: ten tasks hard enough to separate Qwen4 files and settings (scripts/dev/agent_tasks_xhard.py)
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from agent_tasks_xhard import XHARD_TASKS
@@ -355,15 +364,52 @@ def write_agent_dir(path: Path, port: int, model_id: str, context: int, temperat
 
 
 SUPERVISOR_PROMPT = """You are supervising a local coding model. The task below must be done in the current
-directory, and every change to a file must be made by the local model through `redlite delegate` as your
-instructions describe: you never create or edit a file yourself (no editor tools, no shell redirection, no sed -i).
-You plan, write the brief, review what the worker did (read the code, run the tests) and send corrections, at most
-three rounds. Finish with a short report of the result.
+directory, and the changes are written by the local model through `redlite delegate` as your
+instructions describe. You plan, write the brief, review what the worker did (read the code, run the
+tests) and send corrections, at most three rounds. Only a point that the worker has failed to correct
+twice may you fix yourself; say in your report that you did. Finish with a short report of the result.
 
 The task:
 ---
 {task}
 ---"""
+
+ALONE_PROMPT = """The task below must be done in the current directory. Finish with a short report of the result.
+
+The task:
+---
+{task}
+---"""
+
+PLANNER_TOOLS = "Bash,Read,Grep,Glob,Edit,Write"   # dev88: the skill lets the planner fix what the worker failed twice
+PLANNER_WRITES = re.compile(r"(^|[^<>0-9])>{1,2}\s*[\w./~-]|\bsed\s+-i|\btee\b|\bpatch\b|open\([^)]*['\"]w"
+                            r"|\bcp\b|\bmv\b|write_text|git apply")
+
+
+def new_planner_events() -> dict:
+    return {"planner_shell": 0, "delegations": 0, "redlite_commands": 0, "planner_writes": [], "planner_edits": [],
+            "saw_solutions": False}
+
+
+def note_tool_use(part: dict, work: Path, events: dict) -> None:
+    """dev88: counts what the planner did itself. `planner_writes` (shell commands that look like they write a file) is
+    a hint for a reader, not a count."""
+    name, inp = part.get("name"), part.get("input") or {}
+    if "agent_tasks_xhard" in json.dumps(inp):
+        events["saw_solutions"] = True
+    if name == "Bash":
+        command = str(inp.get("command", ""))
+        events["planner_shell"] += 1
+        if re.search(r"redlite\s+delegate", command):
+            events["delegations"] += 1
+        if "redlite" in command:
+            events["redlite_commands"] += 1
+        elif PLANNER_WRITES.search(command):
+            events["planner_writes"].append(command[:200])
+    elif name in ("Edit", "Write"):
+        path, root = (work / str(inp.get("file_path", ""))).resolve(), work.resolve()
+        if path.is_relative_to(root):
+            events["planner_edits"].append(str(path.relative_to(root)))
 
 
 def drive_delegate(prompts: list, work: Path, args) -> tuple:
@@ -386,6 +432,7 @@ def drive_delegate(prompts: list, work: Path, args) -> tuple:
     events = {k: report.get(k, 0) for k in ("turns", "tool_calls", "tool_errors", "thinking_chars", "text_chars", "max_repeat",
                                             "pi_output_tokens", "pi_input_tokens", "pi_cached_tokens")}
     events["stopped"] = report.get("stopped", "")
+    events["closed"] = report.get("closed", False)
     events["retried"], events["logs"] = report.get("retried", []), [Path(p).name for p in report.get("logs", [])]
     if "reviews" in report:
         events["reviews"] = [{"lgtm": r["verdict"].strip().upper().startswith("LGTM"), "wall_s": r["wall_s"],
@@ -393,54 +440,260 @@ def drive_delegate(prompts: list, work: Path, args) -> tuple:
     return report.get("final") or "", rc, report.get("error") or report.get("stopped") or "", events
 
 
-def drive_claude(prompts: list, work: Path, args) -> tuple:
-    """dev86: Claude Code headless as the supervisor (the redlite-worker skill as its instructions): it plans and
-    reviews, the local model writes through `redlite delegate`. Edit and Write are withheld; the transcript keeps
-    every shell command so a run where the supervisor wrote code itself can be found."""
-    skill = (ROOT / "integrations" / "claude-code" / "redlite-worker" / "SKILL.md").read_text().split("---", 2)[2]
-    env = {**os.environ, "REDLITE_PORT": str(args.port), "PATH": f"{ROOT / 'bin'}:{os.environ['PATH']}"}
-    task = "\n\nThen, in the same directory:\n\n".join(prompts)
-    cmd = ["claude", "-p", SUPERVISOR_PROMPT.format(task=task), "--model", args.supervisor_model,
-           "--append-system-prompt", skill, "--tools", "Bash,Read,Grep,Glob", "--allowedTools", "Bash", "Read", "Grep", "Glob",
-           "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
-           "--no-session-persistence", "--output-format", "stream-json", "--verbose"]
+PLANNER_ENV_PASS = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM",
+                    "CLAUDE_CODE_OAUTH_TOKEN")
+# record key, the API's name in a message's usage, the name in a result's modelUsage
+USAGE = (("planner_input_tokens", "input_tokens", "inputTokens"),
+         ("planner_cache_write_tokens", "cache_creation_input_tokens", "cacheCreationInputTokens"),
+         ("planner_cache_read_tokens", "cache_read_input_tokens", "cacheReadInputTokens"),
+         ("planner_output_tokens", "output_tokens", "outputTokens"))
+
+
+def redact(text: str) -> str:
+    """dev88: the planner has a shell, and so has the worker under it: either can print the account's token."""
+    token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
+    return text.replace(token, "[redacted]") if token else text
+
+
+def is_stream_piece(event) -> bool:
+    """dev88: a line that repeats part of a text. `redact` works line by line, so a secret cut across two pieces passes
+    it; the whole text comes again in a later event. The planner's stream has `content_block_delta`, the worker's pi
+    stream `message_update` and `tool_execution_update`."""
+    if not isinstance(event, dict):
+        return False
+    if event.get("type") == "stream_event":
+        return (event.get("event") or {}).get("type") == "content_block_delta"
+    return event.get("type") in ("message_update", "tool_execution_update")
+
+
+def clean_state_file(path: Path) -> None:
+    text = path.read_text(encoding="utf-8", errors="surrogateescape")
+    clean = text
+    if path.suffix == ".jsonl":
+        kept = []
+        for line in text.split("\n"):   # not splitlines(): pi writes U+2028 as it is inside a line
+            try:
+                piece = is_stream_piece(json.loads(line))
+            except ValueError:
+                piece = False
+            if not piece:
+                kept.append(line)
+        clean = "\n".join(kept)
+    clean = redact(clean)
+    if clean != text:
+        path.write_text(clean, encoding="utf-8", errors="surrogateescape")
+
+
+def planner_env(args, state_dir: Path, alone: bool = False) -> dict:
+    """dev88: only the named variables, so nothing of the session that runs the harness (effort, base URL, an API key
+    that changes who is billed) reaches the planner. REDLITE_MODELS names no directory: when nothing answers on the
+    port, `redlite delegate` must fail and not start a server with another build. `alone` gets neither the checkout's
+    `redlite` nor the server's port."""
+    env = {k: os.environ[k] for k in PLANNER_ENV_PASS if k in os.environ}
+    ours = (ROOT / "bin").resolve()
+    path = [p for p in env.get("PATH", "").split(os.pathsep) if p and Path(p).resolve() != ours]
+    limit = str(args.timeout * 1000)
+    env.update({"PATH": os.pathsep.join(path if alone else [str(ROOT / "bin"), *path]),
+                "CLAUDE_CONFIG_DIR": str(Path(args.claude_config).resolve()),
+                "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+                "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "DISABLE_AUTOUPDATER": "1",
+                "BASH_DEFAULT_TIMEOUT_MS": limit, "BASH_MAX_TIMEOUT_MS": limit,
+                **({} if alone else {"REDLITE_PORT": str(args.port)}), "REDLITE_STATE_DIR": str(state_dir),
+                "REDLITE_MODELS": str(state_dir / "no-models")})
+    return env
+
+
+def planner_command(prompt: str, args, alone: bool = False) -> list[str]:
+    skill = [] if alone else ["--append-system-prompt",
+                              (ROOT / "integrations" / "claude-code" / "redlite-worker" / "SKILL.md").read_text()
+                              .split("---", 2)[2]]
+    return ["claude", "-p", prompt, "--model", args.supervisor_model, "--effort", args.supervisor_effort,
+            *skill, "--tools", PLANNER_TOOLS, "--allowedTools", *PLANNER_TOOLS.split(","),
+            "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
+            "--no-session-persistence", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+
+
+def abort_reason(ev: dict) -> tuple[int, str] | None:
+    """dev88: the events after which the run cannot go on. A result's `subtype` says `success` on a 429 too."""
+    info: dict = {}
+    if ev.get("type") == "rate_limit_event":
+        info = ev.get("rate_limit_info") or {}
+        if info.get("status") != "rejected":
+            return None
+    elif ev.get("type") != "result":
+        return None
+    elif not (ev.get("api_error_status") == 429 or ev.get("api_error") == "usage_limit_reached"):
+        if ev.get("api_error_status") is None and ev.get("terminal_reason") != "api_error":
+            return None
+        return 70, f"the planner's API call failed: {ev.get('api_error_status')} {ev.get('api_error') or ''}".rstrip()
+    resets = info.get("resetsAt")
+    when = f" (resets at {time.strftime('%Y-%m-%d %H:%M', time.localtime(resets))})" if resets else ""
+    return 75, "the planner's account hit a usage limit" + when
+
+
+def usage_totals(messages: dict, result: dict | None) -> dict:
+    """dev88: from the result event when there is one, else the sum of what the messages said (partial: no cost)."""
+    models = list(((result or {}).get("modelUsage") or {}).values())
+    parts = models or ([result.get("usage") or {}] if result else list(messages.values()))
+    out = {key: sum(p.get(camel if models else snake) or 0 for p in parts) for key, snake, camel in USAGE}
+    out["planner_cost_usd"] = result.get("total_cost_usd") if result else None
+    out["planner_usage_partial"] = result is None
+    return out
+
+
+def worker_record(state_dir: Path) -> dict:
+    """dev88: what the worker did, from the pi event logs `redlite delegate` kept under its state directory."""
+    runs = [read_pi_events(p.read_text(encoding="utf-8", errors="replace"))
+            for p in sorted((state_dir / "delegate-logs").glob("*.jsonl"))]
+    return {"worker_runs": len(runs), "worker_turns": sum(r["turns"] for r in runs),
+            "worker_output_tokens": sum(r["pi_output_tokens"] for r in runs),
+            "worker_tool_errors": sum(r["tool_errors"] for r in runs),
+            "worker_unclosed": sum(not r["closed"] for r in runs)}
+
+
+def kill_tree(proc: subprocess.Popen) -> None:
+    kill_descendants(proc.pid)   # first: it needs the parent alive to find pi, which leads a group of its own
     try:
-        out = subprocess.run(cmd, cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=args.timeout)
-        text, rc, err = out.stdout, out.returncode, out.stderr
-    except subprocess.TimeoutExpired as e:
-        text = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
-        rc, err = -1, "timeout"
-    if args.keep:
-        Path(args.keep).mkdir(parents=True, exist_ok=True)
-        (Path(args.keep) / f"claude.{int(time.time() * 1000)}.jsonl").write_text(text)
-    answer, events = "", {"delegations": 0, "supervisor_shell": 0, "supervisor_writes": []}
-    for line in text.splitlines():
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def drive_claude(prompts: list, work: Path, args, name: str, alone: bool = False) -> tuple:
+    """dev86: Claude Code headless as the planner (the redlite-worker skill as its instructions): it plans and reviews,
+    the local model writes through `redlite delegate`. dev88: in an environment of its own, its stream kept line by
+    line (without the partial
+    deltas, see is_stream_piece) as KEEP/NAME.claude.jsonl, the worker's state under KEEP/state/NAME/. `alone`: no skill and no worker."""
+    keep = Path(args.keep).resolve()   # the planner runs in another directory
+    state = keep / "state" / name
+    shutil.rmtree(state, ignore_errors=True)
+    state.mkdir(parents=True)
+    transcript = keep / f"{name}.claude.jsonl"
+    task = "\n\nThen, in the same directory:\n\n".join(prompts)
+    command = planner_command((ALONE_PROMPT if alone else SUPERVISOR_PROMPT).format(task=task), args, alone)
+    events, messages, current, retries = new_planner_events(), {}, None, 0
+    init, result, timed_out = {}, None, threading.Event()
+
+    def note_usage(message_id, usage) -> None:
+        got = messages.setdefault(message_id, {snake: 0 for _, snake, _ in USAGE})
+        for key in got:
+            got[key] = max(got[key], (usage or {}).get(key) or 0)
+
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as stderr:
         try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
-        if ev.get("type") == "assistant":
-            for part in ev.get("message", {}).get("content", []):
-                if part.get("type") == "tool_use" and part.get("name") == "Bash":
-                    c = str(part.get("input", {}).get("command", ""))
-                    events["supervisor_shell"] += 1
-                    if "redlite delegate" in c:
-                        events["delegations"] += 1
-                    elif re.search(r"(^|[^<>0-9])>{1,2}\s*[\w./~-]|\bsed\s+-i|\btee\b|\bpatch\b|open\([^)]*['\"]w", c):
-                        events["supervisor_writes"].append(c[:200])
-        elif ev.get("type") == "result":
-            answer = ev.get("result") or ""
-            u = ev.get("usage") or {}
-            events.update({"supervisor_turns": ev.get("num_turns", 0), "supervisor_cost_usd": round(ev.get("total_cost_usd") or 0.0, 4),
-                           "supervisor_input_tokens": u.get("input_tokens", 0) + u.get("cache_creation_input_tokens", 0),
-                           "supervisor_cached_tokens": u.get("cache_read_input_tokens", 0),
-                           "supervisor_output_tokens": u.get("output_tokens", 0)})
-            if ev.get("is_error"):
-                rc = rc or 1
-    return answer, rc, err, events
+            proc = subprocess.Popen(command, cwd=work, env=planner_env(args, state, alone), stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=stderr, text=True, encoding="utf-8",
+                                    errors="replace", start_new_session=True)
+        except OSError as e:
+            raise RunAbort(70, f"the planner did not start: {e}") from e
+
+        def expire() -> None:
+            timed_out.set()
+            kill_tree(proc)
+
+        timer = threading.Timer(args.timeout, expire)
+        try:
+            timer.start()
+            with open(transcript, "w", encoding="utf-8") as log:
+                for line in proc.stdout:
+                    line = redact(line)
+                    try:
+                        ev = json.loads(line)
+                    except ValueError:
+                        ev = None
+                    if not is_stream_piece(ev):
+                        log.write(line)
+                        log.flush()
+                    if not isinstance(ev, dict):
+                        continue
+                    stop = abort_reason(ev)
+                    if stop:
+                        raise RunAbort(*stop)
+                    kind = ev.get("type")
+                    if kind == "system" and ev.get("subtype") == "init":
+                        init = ev
+                        if ev.get("model") != args.supervisor_model:
+                            raise RunAbort(70, f"the planner runs {ev.get('model')}, not {args.supervisor_model}")
+                        if ev.get("mcp_servers"):
+                            raise RunAbort(70, "the planner has MCP servers: its configuration is not isolated")
+                    elif kind == "system" and ev.get("subtype") == "api_retry":
+                        retries += 1
+                    elif kind == "stream_event":
+                        inner = ev.get("event") or {}
+                        if inner.get("type") == "message_start":
+                            message = inner.get("message") or {}
+                            current = message.get("id")
+                            note_usage(current, message.get("usage"))
+                        elif inner.get("type") == "message_delta" and current:
+                            note_usage(current, inner.get("usage"))
+                    elif kind == "assistant":
+                        message = ev.get("message") or {}
+                        if message.get("model") != "<synthetic>" and message.get("id"):
+                            note_usage(message["id"], message.get("usage"))
+                        for part in message.get("content", []):
+                            if part.get("type") == "tool_use":
+                                note_tool_use(part, work, events)
+                    elif kind == "result":
+                        result = ev
+            proc.wait()
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                kill_tree(proc)
+                proc.wait()
+            proc.stdout.close()
+            for path in state.rglob("*"):
+                if path.is_file() and not path.is_symlink():
+                    clean_state_file(path)
+        stderr.seek(0)
+        err = redact(stderr.read())
+
+    rc = proc.returncode
+    if timed_out.is_set():
+        rc, err = -1, "timeout"
+    elif result is None:
+        last = (err.strip().splitlines() or [""])[-1][:200]
+        raise RunAbort(70, f"the planner ended without a result (exit {rc}): {last}")
+    elif result.get("is_error"):
+        rc = rc or 1
+    record = {"planner_model": args.supervisor_model, "planner_effort": args.supervisor_effort,
+              "claude_version": init.get("claude_code_version"),
+              "planner_plugins": [p.get("name") for p in init.get("plugins", [])],
+              "planner_mcp_servers": len(init.get("mcp_servers", [])), "planner_skills": len(init.get("skills", [])),
+              "planner_memory": sorted(init.get("memory_paths") or {}),
+              "planner_turns": (result or {}).get("num_turns", 0), **usage_totals(messages, result),
+              "planner_api_retries": retries, **events, "transcript": transcript.name}
+    if not alone:
+        worker = worker_record(state)
+        # `delegate` writes its log when pi has returned: a run killed in progress is missing from the counts
+        record.update(worker, worker_partial=timed_out.is_set() or worker["worker_runs"] < events["delegations"])
+    return (result or {}).get("result") or "", rc, err, record
 
 
-def run_task(task: dict, args) -> dict:
+class RunAbort(Exception):
+    """dev88: the run cannot go on; nothing is recorded for the task in progress and main() returns .code."""
+
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def server_answers(port: int, timeout: float = 600) -> bool:
+    """dev88: one real completion of one token. /health alone is not enough: a server out of GPU memory at load
+    answers it and fails every request."""
+    import urllib.request
+    body = {"model": "qwen4-35b-a3b", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}
+    request = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", json.dumps(body).encode(),
+                                     {"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as r:
+            return r.status == 200
+    except OSError:
+        return False
+
+
+def run_task(task: dict, args, run: int = 0) -> dict:
+    local = args.driver in ("delegate", "review", "claude")   # dev88: the drivers whose model is behind args.port
     with tempfile.TemporaryDirectory() as d:
         work = Path(d)
         if task.get("repo"):
@@ -460,36 +713,43 @@ def run_task(task: dict, args) -> dict:
         log_start = Path(args.server_log).stat().st_size
         m0 = read_metrics(args.port)
         env = {**os.environ, "PI_CODING_AGENT_DIR": args.agent_dir, "PI_OFFLINE": "1"}
+        if local and not server_ok(args.port):
+            raise RunAbort(69, f"the server on port {args.port} does not answer: {task['id']} not run")
         from qwen4_bench import Energy   # dev86: GPU Joules of the whole machine while the task runs (scripts/dev/energy.c)
         energy = Energy(args.energy).__enter__()
-        t0 = time.monotonic()
-        answer, rc, err = "", 0, ""
-        prompts = task.get("prompts") or [task["prompt"]]
-        session = ["--no-session"] if len(prompts) == 1 else ["--session-dir", str(work / ".pi-sessions"), "--session-id", "eval"]
-        driven = None
-        if args.driver != "pi":
-            answer, rc, err, driven = (drive_claude if args.driver == "claude" else drive_delegate)(prompts, work, args)
-            prompts = []
-        for k, prompt in enumerate(prompts):   # several prompts: one pi session, continued
-            try:
-                extra = ["--append-system-prompt", args.append_system] if args.append_system else []
-                if args.thinking:
-                    extra += ["--thinking", args.thinking]
-                if args.qwen4:
-                    extra += ["--mode", "json"]
-                out = subprocess.run(["pi", "--provider", "redlite", "--model", args.model_id, *session, *extra,
-                                      "--no-extensions", "--no-skills", "--no-context-files", "-p", prompt],
-                                     cwd=work, env=env, stdin=subprocess.DEVNULL,   # pi -p reads a piped stdin
-                                     capture_output=True, text=True,
-                                     timeout=max(1, args.timeout - (time.monotonic() - t0)))
-                answer, rc, err = answer + out.stdout, out.returncode, out.stderr
-            except subprocess.TimeoutExpired as e:
-                rc = -1
-                answer += (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
-            if rc != 0:
-                break
-        wall = time.monotonic() - t0
-        energy.__exit__()
+        try:
+            t0 = time.monotonic()
+            answer, rc, err = "", 0, ""
+            prompts = task.get("prompts") or [task["prompt"]]
+            session = ["--no-session"] if len(prompts) == 1 else ["--session-dir", str(work / ".pi-sessions"), "--session-id", "eval"]
+            driven = None
+            if args.driver in ("claude", "alone"):
+                answer, rc, err, driven = drive_claude(prompts, work, args, f"{task['id']}.r{run}", args.driver == "alone")
+                prompts = []
+            elif args.driver != "pi":
+                answer, rc, err, driven = drive_delegate(prompts, work, args)
+                prompts = []
+            for k, prompt in enumerate(prompts):   # several prompts: one pi session, continued
+                try:
+                    extra = ["--append-system-prompt", args.append_system] if args.append_system else []
+                    if args.thinking:
+                        extra += ["--thinking", args.thinking]
+                    if args.qwen4:
+                        extra += ["--mode", "json"]
+                    out = subprocess.run(["pi", "--provider", "redlite", "--model", args.model_id, *session, *extra,
+                                          "--no-extensions", "--no-skills", "--no-context-files", "-p", prompt],
+                                         cwd=work, env=env, stdin=subprocess.DEVNULL,   # pi -p reads a piped stdin
+                                         capture_output=True, text=True,
+                                         timeout=max(1, args.timeout - (time.monotonic() - t0)))
+                    answer, rc, err = answer + out.stdout, out.returncode, out.stderr
+                except subprocess.TimeoutExpired as e:
+                    rc = -1
+                    answer += (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+                if rc != 0:
+                    break
+            wall = time.monotonic() - t0
+        finally:
+            energy.__exit__()
         m1 = read_metrics(args.port)
         events = driven
         if args.qwen4 and driven is None:
@@ -506,7 +766,8 @@ def run_task(task: dict, args) -> dict:
         problems = []
         if rc != 0:
             problems.append("timed out" if rc == -1 else
-                            f"pi exit {rc}" + (": " + err.strip().splitlines()[-1][:160] if err.strip() else ""))
+                            f"{'claude' if args.driver in ('claude', 'alone') else 'pi'} exit {rc}"
+                            + (": " + err.strip().splitlines()[-1][:160] if err.strip() else ""))
         for name in task.get("unchanged", []):
             if (work / name).read_text() != task["files"][name]:
                 problems.append(f"{name} was modified")
@@ -536,7 +797,7 @@ def run_task(task: dict, args) -> dict:
                 problems.append("check: timed out")
     prompt = sum(r[0] for r in reqs)
     cached = sum(r[1] for r in reqs)
-    result = {"id": task["id"], "pass": not problems, "problems": problems, "wall_s": round(wall, 1),
+    result = {"id": task["id"], "driver": args.driver, "pass": not problems, "problems": problems, "wall_s": round(wall, 1),
               "requests": len(reqs), "prompt_tokens": prompt, "cached_tokens": cached,
               "completion_tokens": sum(r[2] for r in reqs), "answer": answer.strip()[-300:]}
     if energy.joules:
@@ -554,10 +815,12 @@ def run_task(task: dict, args) -> dict:
         result.update({k: round(m1[k] - m0.get(k, 0.0), 2) for k in m1})
         for k in ("prompt_tokens", "completion_tokens", "cached_tokens", "draft_tokens", "draft_accepted"):
             result[k] = int(result.get(k, 0))
+    if local and not (server_ok(args.port) and (result["pass"] or server_answers(args.port))):
+        raise RunAbort(69, f"the server on port {args.port} stopped answering: {task['id']} not recorded")
     return result
 
 
-def main() -> int:
+def main(argv: list | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--server-log", required=True, help="the server's stderr, appended to while the tasks run")
     ap.add_argument("--port", type=int, default=8091)
@@ -573,22 +836,56 @@ def main() -> int:
     ap.add_argument("--qwen4", action="store_true", help="dev86: the server is `redlite serve --qwen4` (llama-server): pi provider "
                     "with reasoning, model id and, when the server runs with --metrics, token counts from /metrics")
     ap.add_argument("--thinking", help="dev86: pi's --thinking level (Qwen4: off, low, high, xhigh)")
-    ap.add_argument("--keep", help="dev86: with --qwen4, keep every run's pi event stream in this directory")
+    ap.add_argument("--keep", help="dev86: with --qwen4, keep every run's pi event stream in this directory (--driver "
+                    "claude and alone: required; the planner's stream and the worker's state of every task)")
     ap.add_argument("--retries", type=int, default=0,
                     help="dev86: drivers delegate and review: start a task again after a loop or hung-tool stop (default 0)")
     ap.add_argument("--runs", type=int, default=1, help="dev86: repeat every task this many times (sampling moves the result)")
-    ap.add_argument("--driver", choices=["pi", "delegate", "review", "claude"], default="pi",
+    ap.add_argument("--driver", choices=["pi", "delegate", "review", "claude", "alone"], default="pi",
                     help="dev86: who does the task. pi: the model alone through pi (default). delegate: `redlite delegate` "
                     "(the same, with its loop guard). review: delegate, then the model reviews its own work in a second "
                     "conversation and fixes what the review found. claude: Claude Code headless plans and reviews, the "
-                    "model writes through `redlite delegate` (uses the Claude account of this machine)")
+                    "model writes through `redlite delegate` (uses a Claude account; isolated from this user's "
+                    "settings, needs --supervisor-model, --supervisor-effort, --claude-config and --keep); the "
+                    "planner's own edits are counted. alone: the planner alone, without the skill and without `redlite` "
+                    "on PATH (dev88; the flags of claude, no --qwen4 and no server: --server-log /dev/null)")
     ap.add_argument("--review-rounds", type=int, default=1, help="dev86: reviews at most with --driver review")
-    ap.add_argument("--supervisor-model", default="sonnet", help="dev86: the model of --driver claude")
+    ap.add_argument("--supervisor-model", help="dev86: the model of --driver claude and alone, a full id (dev88: no alias)")
+    ap.add_argument("--supervisor-effort", choices=["low", "medium", "high", "xhigh", "max"],
+                    help="dev88: the planner's effort")
+    ap.add_argument("--claude-config", help="dev88: the planner's CLAUDE_CONFIG_DIR, a directory of its own")
+    ap.add_argument("--resume", action="store_true", help="dev88: continue --json: recorded (task, run) pairs are skipped")
     ap.add_argument("--energy", help="dev86: path of the energy sampler (scripts/dev/energy.c): GPU Joules per task")
     ap.add_argument("--json", help="write the results here")
-    args = ap.parse_args()
-    if args.driver != "pi" and not args.qwen4:
+    args = ap.parse_args(argv)
+    unknown = [i for i in (args.tasks.split(",") if args.tasks else []) if i not in {t["id"] for t in SUITES[args.suite]}]
+    if unknown:   # dev88: it would run nothing and report success
+        ap.error(f"--tasks: not in suite {args.suite}: {', '.join(unknown)}")
+    if args.driver not in ("pi", "alone") and not args.qwen4:
         ap.error("--driver delegate, review and claude need --qwen4")
+    if args.driver in ("claude", "alone"):
+        missing = [f"--{n.replace('_', '-')}" for n in ("supervisor_model", "supervisor_effort", "keep", "claude_config")
+                   if not getattr(args, n)]
+        if missing:
+            ap.error(f"--driver {args.driver} needs: {', '.join(missing)}")
+        model = args.supervisor_model
+        if not (model.startswith("claude-") and any(c.isdigit() for c in model)):
+            ap.error(f"--supervisor-model needs a full model id (claude-...), not {model!r}")
+        config = Path(args.claude_config)
+        shared = [Path.home() / ".claude", Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")]
+        if not config.is_dir() or any(p.is_dir() and config.samefile(p) for p in shared):
+            ap.error(f"--claude-config needs an existing directory of its own, not the one in use: {config}")
+    results = []
+    if args.json and Path(args.json).exists():
+        if not args.resume:
+            ap.error(f"{args.json} exists: --resume continues it")
+        results = json.loads(Path(args.json).read_text())
+        ours = (args.driver, args.supervisor_model, args.supervisor_effort)
+        for r in results:
+            theirs = (r.get("driver"), r.get("planner_model"), r.get("planner_effort"))
+            if theirs != ours:
+                ap.error(f"{args.json} holds {theirs}, this call is {ours}: not mixed in one file")
+    done = {(r["id"], r.get("run")) for r in results}
     tmp = None
     if args.qwen4 and args.model_id == ap.get_default("model_id"):
         args.model_id = "qwen4-35b-a3b"
@@ -600,10 +897,18 @@ def main() -> int:
         else:
             write_agent_dir(Path(tmp.name), args.port, args.model_id, args.context, args.temperature)
     tasks = [t for t in SUITES[args.suite] if not args.tasks or t["id"] in args.tasks.split(",")]
-    results = []
     for run in range(args.runs):
         for t in tasks:
-            r = run_task(t, args)
+            if (t["id"], run) in done:
+                continue
+            try:
+                r = run_task(t, args, run)
+            except RunAbort as e:
+                if e.code == 75 and args.json:   # the file holds part of a run: xhard_report.py leaves it out
+                    with open(args.json + ".limit", "a") as f:
+                        f.write(f"{t['id']} run {run}: {e}\n")
+                print(f"{e}; {len(results)} tasks recorded" + (f" in {args.json}" if args.json and results else ""), flush=True)
+                return e.code
             r["run"] = run
             results.append(r)
             reuse = r["cached_tokens"] / r["prompt_tokens"] if r["prompt_tokens"] else 0.0
@@ -614,10 +919,16 @@ def main() -> int:
             print(f"{'PASS' if r['pass'] else 'FAIL'}  {r['id']:14s} {r['wall_s']:7.1f} s  {tokens}{score}  "
                   f"{'; '.join(r['problems'])}", flush=True)
             if args.json:   # after every task: a long run that is interrupted keeps what it measured
-                Path(args.json).write_text(json.dumps(results, indent=2))
+                Path(args.json + ".tmp").write_text(json.dumps(results, indent=2))
+                os.replace(args.json + ".tmp", args.json)
     passed = sum(r["pass"] for r in results)
     print(f"{passed}/{len(results)} tasks passed")
     return 0 if passed == len(results) else 1
 
 if __name__ == "__main__":
+    def stop(*_):   # dev88: pi runs in a process group of its own and would outlive the harness
+        kill_descendants(os.getpid())
+        sys.exit(143)
+
+    signal.signal(signal.SIGTERM, stop)
     sys.exit(main())

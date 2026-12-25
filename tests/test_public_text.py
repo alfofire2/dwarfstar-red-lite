@@ -182,7 +182,24 @@ class PublicTextTests(unittest.TestCase):
         self.assertEqual(set(re.findall(r"models/([\w.-]+\.gguf)", section)), {resolve_variant(alias).filename})
 
 
+# the rows of the hardware table: Mac (GiB), Qwen3-Next 80B / Coder, Qwen4 35B, measured on
+HARDWARE = (("16", "runs from the SSD, not validated", "not tried", "one user report (release 0.9.4)"),
+            ("24", "yes", "not measured", "M4 Pro 24 GiB, until 2026-12-20"),
+            ("32–36", "should work, not measured", "not measured", "none"),
+            ("48", "yes, every expert resident", "yes", "M4 Max 48 GiB"),
+            ("64", "should work, not measured", "not measured", "none"))
+
+
 class FirstScreenTests(unittest.TestCase):
+    def test_hardware_table_rows(self):
+        head = read("README.md").split("\n## Install")[0]
+        fit = read("site/index.html").split('<h2 id="fit">', 1)[1].split("</table>", 1)[0]
+        for mem, *cells in HARDWARE:
+            more = " or more" if mem == "64" else ""
+            self.assertIn("| " + " | ".join([f"{mem} GiB{more}"] + cells) + " |", head)
+            row = "".join(f"<td>{c}</td>" for c in [f"{mem} GB{more}"] + cells)
+            self.assertIn(f"<tr>{row.replace('GiB', 'GB')}</tr>", fit)
+
     def test_readme_first_screen_names_both_products_and_every_mac(self):
         head = read("README.md").split("\n## Install")[0]
         for text in ("Qwen3-Next", "Qwen4-35B-A3B", "24 GiB Mac", "48 GiB Mac", "| Your Mac |",
@@ -199,6 +216,8 @@ class FirstScreenTests(unittest.TestCase):
         site = read("site/index.html")
         for pattern in (r"<title>[^<]*", r'property="og:title" content="[^"]*',
                         r'name="twitter:title" content="[^"]*', r'"description": "[^"]*'):
+            self.assertIn("Qwen4", re.search(pattern, site).group(0))
+        for pattern in (r'name="description" content="[^"]*', r"<h1>.*?</h1>"):
             self.assertIn("Qwen4", re.search(pattern, site).group(0))
         self.assertIn("on 48 GB", read("docs/img/social-preview.svg"))
         png = (ROOT / "docs/img/social-preview.png").read_bytes()
@@ -218,6 +237,10 @@ class QuickStartTests(unittest.TestCase):
             self.assertIsNotNone(block, mark)
             for line in lines:
                 self.assertIn(line, block.group(1))
+        readme = read("README.md")
+        self.assertNotIn("download mtp", readme.split("<!-- quickstart:a -->")[1].split("```")[1])
+        self.assertIn("brew install redlite node", readme.split("<!-- quickstart:b -->")[1].split("```")[1])
+        self.assertIn("pip install -U huggingface_hub\nexport PATH=", readme)      # the tarball block
         after_b = read("README.md").split("<!-- quickstart:b -->")[1].split("```", 2)[2][:600]
         self.assertIn("kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)", after_b)
         entry = re.search(r'^\s+"24": \{.*$', read("site/index.html"), re.M).group(0)

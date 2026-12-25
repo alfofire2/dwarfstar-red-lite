@@ -23,7 +23,9 @@ export PATH="$HOME/.redlite/venv/bin:$PATH"   # redlite download calls hf
 redlite doctor
 ```
 
-To keep the `export` and `alias` lines, put them in `~/.zshrc` with the folder's full path in place of `$PWD`. Models
+To keep the first `export` and the `alias`, put them in `~/.zshrc` with the folder's full path in place of `$PWD`; the
+venv's `export` is only for a shell that runs `redlite download`, and kept there it would put the venv's `python3` and
+`pip` ahead of your own. Models
 go to `~/.redlite/models` (`REDLITE_MODELS` changes it). `INSTALL.md` in the tarball says the same.
 
 **From source:**

@@ -31,8 +31,9 @@ Pages, one help string and the site builder, after release 0.11.0; nothing in th
   Anthropic endpoint was tried with one Claude Code task and not with an Anthropic SDK client, which the release
   notes left out.
 
-**Release tools and CI (dev88 track F).** Tested without a model; the new `ci.yml` and `bottle.yml` have not run on
-GitHub and no release was made with the script (`docs/REDLITE_DEV88_RELEASE.md`).
+**Release tools and CI (dev88 track F).** Tested without a model; on GitHub the new `ci.yml` passed on `main` and a dry
+run of `bottle.yml` built a bottle of 0.11.0 and poured it on three macOS images without developer tools; no bottle was
+published and no release was made with the script (`docs/REDLITE_DEV88_RELEASE.md`).
 
 - **`scripts/release.sh check|build|publish`:** a release is refused from a branch other than `main`, a dirty or stale
   checkout, disagreeing versions, a missing changelog heading, a misplaced tag, an existing dist file or without a
@@ -49,6 +50,11 @@ and the hand tests are the owner's (`docs/REDLITE_DEV88_SERVICE.md`).
 
 - **`redlite service install | uninstall | status | restart | logs`:** `redlite serve --qwen4` as a login service
   (launchd). `redlite delegate` waits for a loaded service instead of starting a second server.
+- **No `--native` service yet:** `service install` refuses it until dev88 B1, because that server loads its model
+  before it takes its port. `--host localhost` is installed as `127.0.0.1`, `--host ::1` is refused, and so are
+  `--hf-token`, `-hft` and `--api...` options other than `--api-key-file`.
+- **`uninstall` and `install` tell the truth about a job that stays loaded** (a failed `bootout`, a start that never
+  answered, another server on the port); `delegate` names the options a running service overrides.
 - **`redlite setup-pi --base-url URL`** for a server behind an HTTPS address, with the Tailscale Serve recipe
   (`docs/REDLITE_DEV86_SUBAGENT.md`).
 - **Key files are checked before a server starts**, the same way for every engine: one line of 1 to 512 visible ASCII
@@ -64,6 +70,27 @@ and the hand tests are the owner's (`docs/REDLITE_DEV88_SERVICE.md`).
   marked as dated observations of a machine that is no longer available.
 - **`tests/test_public_text.py`** fails when an old sentence comes back, a documented `redlite` command no longer parses
   or an M4 Pro speed it knows about loses its mark.
+- **The first screen** of the README and of the site shows both products, Qwen3-Next 80B on a 24 GiB Mac and the Qwen4
+  coding worker on a 48 GiB Mac, with a table of what runs on which Mac; new social card. Text and one image.
+- **Two quick starts** open "Install", Qwen3-Next 80B chat and the Qwen4 coding worker, each run once from a clean
+  shell with the 0.11.0 release tarball on the M4 Max. Not run: the Homebrew and npm lines; the downloads ran with
+  `--dry-run` only; the chat ran on Bartowski's IQ2_XXS, not on F2. The tarball block installs the Hugging Face CLI that
+  `redlite download` needs; the MTP head is no longer part of the first commands.
+
+**Evidence tools (dev88 track E).** Tested with fake launchers, `pi` and `claude` scripts, without a model, except two
+things run on the Apple M4 Max 48 GiB: a smoke of `xhard_run.sh` (one task per engine) and one run of the ten tasks per
+engine at release 0.11.0, which ranks neither (`docs/REDLITE_DEV88_EVIDENCE.md`). Not run: the real `claude` CLI was
+never started, so the `claude` and `alone` drivers are tested against fake scripts only.
+
+- **`scripts/dev/xhard_run.sh`**, one command for a full agent run per engine. `agent_eval.py` records nothing for a
+  task whose server stopped answering (exit 69) and refuses a task id that is not in the suite.
+- **`redlite delegate`'s report** lists files that were already modified or that the worker committed, is capped with a
+  pointer to the event log, marks a run without a closing message and shows the last commands with their exit status.
+  The `redlite-worker` skill passes `--quiet` (run `redlite setup-claude-code` again to update an installed copy).
+- **`agent_eval.py`'s `claude` driver** runs in an isolated environment with a pinned model and effort, records the
+  planner's usage and the worker's runs, aborts on a usage limit and resumes; its kept transcript leaves out the lines
+  that carry a text in pieces, past which a secret could get through the redaction.
+- **`agent_eval.py --driver alone`** runs the planner without the worker.
 
 ## 0.11.0 — 2026-12-24
 
