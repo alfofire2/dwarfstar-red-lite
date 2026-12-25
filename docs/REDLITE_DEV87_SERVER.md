@@ -4,6 +4,8 @@ dev87 starts from a read of [antirez/ds4](https://github.com/antirez/ds4) (Dwarf
 now runs Qwen4-35B-A3B too. No code was copied; the ideas below were reimplemented in Red Lite's server core.
 This page covers the first three, all in `redlite-qwen4-server`.
 
+Changed in dev88: [REDLITE_DEV88_CLIENTS.md](REDLITE_DEV88_CLIENTS.md).
+
 ## 1. Text from the request is never parsed for control tokens
 
 `redlite-qwen4-server` rendered the request to one string and tokenized it with special-token parsing on, as
@@ -43,7 +45,8 @@ matching value of both presets.
 ## 3. `context_length_exceeded`
 
 A prompt that does not fit the context still answers HTTP 400, now with `"code": "context_length_exceeded"` on both
-native servers. Other 400s keep a null code.
+native servers. Since dev88 the message starts with `prompt is too long: N tokens > M maximum`, and `max_tokens` no
+longer counts: the answer stops at the context's end. Other 400s keep a null code.
 
 ## 4. Anthropic Messages endpoint
 
@@ -51,7 +54,8 @@ native servers. Other 400s keep a null code.
 `rl_messages_request_parse` into the same `rl_chat_request` the OpenAI route fills, so the renderers, the queue, the
 stop handling, the tool-call parser, the sampling defaults and the non-thinking preset are the ones of
 `/v1/chat/completions`. Errors on this route come as `{"type":"error","error":{"type","message"}}` with the same HTTP
-statuses (the context overflow is still a 400 `invalid_request_error` that says the prompt does not fit).
+statuses (the context overflow is a 400 `invalid_request_error` whose message starts with
+`prompt is too long: N tokens > M maximum`; a body over 32 MiB is a 413 `request_too_large`).
 
 Mapped:
 
@@ -61,32 +65,53 @@ Mapped:
 - Message content: a string or blocks. `text` blocks are joined like the system text; `thinking` becomes the assistant
   message's reasoning (`signature` ignored, `redacted_thinking` ignored); `tool_use` becomes a tool call with its
   object input; each `tool_result` (string or text blocks) becomes a `tool` message placed before the text of the same
-  user message. `image` and `document` blocks and unknown block types are a 400.
+  user message. `image` and `document` blocks and unknown block types become a line of text that says they were left
+  out.
 - `tools`: `{name, description, input_schema}` become OpenAI function tools; a tool without `input_schema` (a server-side
   tool) is skipped. `tool_choice` `{"type":"none"}` drops the tools, any other value is ignored.
 - `max_tokens`, `stream`, `stop_sequences`, `temperature`, `top_p`, `top_k`. `thinking` `{"type":"disabled"}` sets
   `enable_thinking` false (effort off); `enabled` and `adaptive` keep the default. `output_config.effort` `low`, `high`
-  or `xhigh` sets the reasoning effort; `medium` and other values keep the default.
+  or `xhigh` sets the reasoning effort, `minimal` is `low` and `max` is `xhigh`; `medium` and other values keep the
+  default.
 - Answer: content blocks in the order `thinking` (empty `signature`), `text`, `tool_use` (input is an object);
   `stop_reason` is `tool_use`, `stop_sequence` (with `stop_sequence` set to the matched string), `max_tokens` or
-  `end_turn`; `usage` has `input_tokens` and `output_tokens`.
-- Stream: `message_start` (usage 0: the prompt is not counted yet), `content_block_start` / `content_block_delta`
+  `end_turn`; `usage` has `input_tokens`, `cache_creation_input_tokens` (always 0), `cache_read_input_tokens` (the
+  reused part of the prompt) and `output_tokens`.
+- Stream: `message_start` (it carries the prompt's count when it is known, 0 otherwise), `content_block_start` /
+  `content_block_delta`
   (`thinking_delta`, `text_delta`) / `content_block_stop` as the model writes, then the tool calls, then `message_delta`
-  (stop reason, and the usage with both token counts) and `message_stop`. Tool calls are sent whole after generation
+  (stop reason, and the usage with the final counts) and `message_stop`. Tool calls are sent whole after generation
   ends (one start, one `input_json_delta` with the complete JSON, one stop each), as the OpenAI route decides them at
   the end too. A failure after the stream began is an `event: error`.
+- `GET /v1/models` and `GET /v1/models/{id}`: the entries carry Anthropic's fields (`type`, `display_name`,
+  `created_at`) with `context_length`; with an `anthropic-version` header their errors have Anthropic's shape.
 - Auth: with a key file, `x-api-key: KEY` is accepted on every route as well as `Authorization: Bearer KEY`.
 
-Not mapped: images and documents, `POST /v1/messages/count_tokens` (404: the backend interface has no tokenizer),
-`signature` (empty on the way out, ignored on the way in), `cache_control`, `metadata`, `betas`, `context_management`,
-`tool_choice` other than none, `is_error` of a tool result, prefill (a last assistant message is refused, as on the
-OpenAI route).
+Not mapped: `signature` (empty on the way out, ignored on the way in), `cache_control`, `metadata`, `betas`,
+`context_management`, `tool_choice` other than none, `is_error` of a tool result, prefill (a last assistant message is
+refused, as on the OpenAI route).
 
 For Claude Code, start `redlite serve --qwen4 ista-iq3s --native --port PORT [--api-key-file FILE]` and set:
 `ANTHROPIC_BASE_URL=http://127.0.0.1:PORT`; `ANTHROPIC_AUTH_TOKEN` to the first line of the server's key file, or any
 string when it has none (and leave `ANTHROPIC_API_KEY` unset); `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`,
 `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL` to the model id the
 server reports (`qwen4-35b-a3b`; the server ignores the model field); `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+
+Since dev88, set these too, so that Claude Code knows the real context window and sends no request on the side:
+
+```bash
+export CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072   # the server's context_length (/v1/models; 131072 by default from 40 GiB of RAM). Claude Code assumes 1M for a model id it does not know and would compact too late
+export CLAUDE_CODE_MAX_OUTPUT_TOKENS=16000   # the default for an unknown model is 32000, a quarter of the context
+export ENABLE_TOOL_SEARCH=false   # the server has no deferred tools: every definition is in the prompt anyway
+export CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1   # no background request for a session title: it would replace the one state the server holds
+export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false   # the same, for prompt suggestions
+export CLAUDE_CODE_ENABLE_AWAY_SUMMARY=0   # the same, for session recaps
+```
+
+The names and values were checked against Claude Code's documentation on 2026-12-24:
+[model-config](https://code.claude.com/docs/en/model-config),
+[llm-gateway-protocol](https://code.claude.com/docs/en/llm-gateway-protocol),
+[env-vars](https://code.claude.com/docs/en/env-vars), [mcp](https://code.claude.com/docs/en/mcp).
 
 Tried once, on the Apple M4 Max 48 GiB (2026-12-22, Claude Code 2.1.330 with an empty configuration directory, ISTA
 IQ3_S, `--mtp`, context 65536, a key file): `claude -p` with the Read, Edit, Glob and Grep tools allowed was asked to
@@ -113,5 +138,6 @@ proof that the route works, not a measure of how well the model does as Claude C
   results follows ds4's renderer, which its authors checked against Qwen's encoder, and was not checked here.
 - The Qwen3 servers keep parsing special tokens in the whole prompt.
 - llama.cpp behind `redlite serve --qwen4` (without `--native`) is not changed by this.
-- The Anthropic endpoint is in the native servers only (not llama-server behind `redlite serve --qwen4`). No images,
-  no `count_tokens`; one connection is served at a time, so Claude Code's parallel sub-agents queue.
+- The Anthropic endpoint described here is the native servers' own. The pinned llama-server behind
+  `redlite serve --qwen4` registers `/v1/messages` and `/v1/messages/count_tokens` too; this project has not tested
+  them. Images are not read; one connection is served at a time, so Claude Code's parallel sub-agents queue.
