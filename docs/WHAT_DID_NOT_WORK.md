@@ -226,6 +226,10 @@ them.
 
 ## Correctness traps (found, fixed or guarded)
 
+- **llama-server with a key file that holds no usable line serves without a key** (dev88, found in review). At the
+  Qwen4 pin `--api-key-file` skips empty lines and `#` lines, and with no key left the middleware asks for none.
+  `redlite serve` checked only that the file exists; it now checks its content (`docs/REDLITE_DEV88_SERVICE.md`).
+
 - **`redlite-engine tokenize --text` output is not just ids** (dev81). It prints at most 16,384 ids on its first
   line, then one line per token with its id and its text. Taking every number in that output built a 34K-token text
   whose second half repeated the first. A KV-cache comparison on it gave perplexity 1.06 and meaningless agreement.

@@ -329,6 +329,50 @@ class StartedServerTests(unittest.TestCase):
         self.assertIn("qwen4-server-8099.log", r["error"])
         self.assertIn("exited with code 3", err)
 
+    def test_an_installed_service_is_waited_for(self):
+        from redlite import service
+        for host in ("127.0.0.1", "0.0.0.0", "::"):   # all of them answer on 127.0.0.1
+            with self.subTest(host=host), \
+                    mock.patch.object(service, "installed_address", return_value=(host, 8099)), \
+                    mock.patch.object(service, "loaded", return_value=True), \
+                    mock.patch.object(service, "start", return_value=0) as start, \
+                    mock.patch.object(worker, "server_ok", side_effect=[False, False, True]), \
+                    mock.patch.object(worker.subprocess, "Popen", side_effect=AssertionError("a second server")), \
+                    mock.patch.object(worker.time, "sleep"), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.assertTrue(worker.ensure_server(8099, 1024))
+                start.assert_called_once_with()   # a cleanly stopped service is loaded and does not run
+                self.assertIn("the login service is loaded for port 8099", err.getvalue())
+                self.assertEqual(worker.server_log(8099), service.log_path())
+        with mock.patch.object(service, "installed_address", return_value=("127.0.0.1", 8080)), \
+                mock.patch.object(service, "loaded") as loaded:
+            r, started, _ = self.delegate_with_fake_server()   # another port: started as always, launchd not asked
+        self.assertTrue(r["ok"] and len(started) == 1)
+        loaded.assert_not_called()
+
+    def test_the_installed_service_is_never_doubled(self):
+        from redlite import service
+        patches = (mock.patch.object(service, "installed_address", return_value=("127.0.0.1", 8099)),
+                   mock.patch.object(service, "loaded", return_value=True), mock.patch.object(service, "start", return_value=0))
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        with mock.patch.object(worker, "server_ok", return_value=False), \
+                mock.patch.object(worker.subprocess, "Popen", side_effect=AssertionError("a second server")), \
+                mock.patch("sys.stderr", new_callable=io.StringIO):
+            self.assertFalse(worker.ensure_server(8099, 1024, wait=0))
+            with mock.patch.object(worker.shutil, "which", return_value="/x/pi"), \
+                    mock.patch.object(worker.time, "monotonic", side_effect=[0, 10 ** 9]):
+                error = worker.delegate("x", Path("."), port=8099, context=1024)["error"]
+        self.assertIn("the login service did not answer", error)
+        self.assertIn("redlite service status", error)
+        self.assertNotIn("redlite serve --qwen4", error)
+        for host, loaded in (("127.0.0.1", False), ("192.168.1.2", True)):   # neither is waited for
+            with self.subTest(host=host, loaded=loaded), \
+                    mock.patch.object(service, "installed_address", return_value=(host, 8099)), \
+                    mock.patch.object(service, "loaded", return_value=loaded):
+                r, started, _ = self.delegate_with_fake_server()
+                self.assertTrue(r["ok"] and len(started) == 1)
+
     def test_cli_options_and_environment(self):
         args = build_parser().parse_args(["delegate", "x"])
         self.assertEqual((args.build, args.idle_unload), (None, None))
