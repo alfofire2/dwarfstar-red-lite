@@ -544,6 +544,15 @@ them.
 - **A `tests` package in the user site-packages hides the repository's `tests/` (dev88 F1, trap).** On the development
   Mac `python3 -m unittest tests.NAME` cannot import any test module; `PYTHONNOUSERSITE=1` does, and `make test` uses
   discover and is not affected.
+- **A test's `http.server.HTTPServer` binds slowly on GitHub's macOS runner (dev88, trap).** `HTTPServer.server_bind()`
+  calls `socket.getfqdn()` on the address it binds, a reverse lookup of 127.0.0.1 that takes 9 ms on the development
+  Mac (M4 Max). On GitHub's macOS runner the fake engine of `tests/test_xhard_run.py` was not answering within that
+  test's 30 s deadline: `main`'s macOS job failed on it at 1fc2525 (at 8d3d53c, where the tests arrived, no runner took
+  the job), and `make test` took 411 s there for 351 tests, against 177 s for the 291 tests of f62779c. With the fake
+  servers bound without the lookup (`tests/quick_http.py`; a plain `socketserver.TCPServer` for the fake that is a
+  process of its own) the same 351 tests took 188 s on that runner and the deadline held (2026-12-25, run
+  51778829570). Only the totals were measured there, not one lookup. Two pull requests had been merged on the Linux
+  check alone: after a merge, read `main`'s run.
 
 ## Not reached, blocked or not attempted
 
