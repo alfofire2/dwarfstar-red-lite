@@ -1,0 +1,233 @@
+{
+ "id": "dev88-qwen4-xhard-0.11.0",
+ "machine": "Apple M4 Max 48 GiB",
+ "os": "macOS 27.3.1",
+ "date": "2026-12-24",
+ "release": "0.11.0 (checkout ee851cb: main after tag v0.11.0, no engine code changed since the tag)",
+ "power": "100 W charger; the battery level of each window is in the engine's entry",
+ "build": "ISTA-DASLab IQ3_S, part 1 Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf, with unsloth's n-gram table (UD-Q4_K_XL part 2)",
+ "settings": "xhard suite (10 tasks), thinking high, driver delegate (redlite delegate through pi), 1200 s per task, context 131072",
+ "client": "python3 scripts/dev/agent_eval.py --qwen4 --suite xhard --thinking high --driver delegate --port 8091 --context 131072 --timeout 1200 --energy redlite-energy --server-log LOG --json OUT --keep DIR",
+ "source": "docs/REDLITE_DEV88_EVIDENCE.md",
+ "notes": "Field observation, one run per engine: it ranks nothing. Prompt token counts are left out: the two engines do not count the same thing.",
+ "engines": {
+  "native": {
+   "window": "21:47 to 22:47",
+   "battery": "80 % to 71 %",
+   "serve": "redlite serve --qwen4 ISTA-IQ3_S --native --port 8091",
+   "server": "redlite-qwen4-server Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf --host 127.0.0.1 --port 8091 --context 131072 --cache-mib 18432 --ple Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf --mtp --mtp-depth 2 --mtp-pmin1 0.7",
+   "passed": 10,
+   "tasks": 10,
+   "hidden_passed": 360,
+   "hidden_total": 360,
+   "wall_s": 3571.0,
+   "completion_tokens": 258451,
+   "decode_s": 3164.1,
+   "gpu_j": 108965.7,
+   "per_task": {
+    "interp": {
+     "pass": true,
+     "hidden_passed": 79,
+     "hidden_total": 79,
+     "wall_s": 729.2,
+     "completion_tokens": 55531,
+     "decode_s": 686.44,
+     "gpu_j": 22143.4
+    },
+    "refactor_split": {
+     "pass": true,
+     "hidden_passed": 32,
+     "hidden_total": 32,
+     "wall_s": 1127.2,
+     "completion_tokens": 90573,
+     "decode_s": 1094.14,
+     "gpu_j": 36272.4
+    },
+    "stale_report": {
+     "pass": true,
+     "hidden_passed": 18,
+     "hidden_total": 18,
+     "wall_s": 60.0,
+     "completion_tokens": 3774,
+     "decode_s": 47.08,
+     "gpu_j": 2046.6
+    },
+    "c_port": {
+     "pass": true,
+     "hidden_passed": 36,
+     "hidden_total": 36,
+     "wall_s": 384.7,
+     "completion_tokens": 22500,
+     "decode_s": 281.12,
+     "gpu_j": 11263.9
+    },
+    "worker_pool": {
+     "pass": true,
+     "hidden_passed": 16,
+     "hidden_total": 16,
+     "wall_s": 279.6,
+     "completion_tokens": 11339,
+     "decode_s": 139.66,
+     "gpu_j": 4834.2
+    },
+    "db_migrate": {
+     "pass": true,
+     "hidden_passed": 29,
+     "hidden_total": 29,
+     "wall_s": 330.3,
+     "completion_tokens": 24748,
+     "decode_s": 305.54,
+     "gpu_j": 10860.2
+    },
+    "cli_report": {
+     "pass": true,
+     "hidden_passed": 30,
+     "hidden_total": 30,
+     "wall_s": 91.4,
+     "completion_tokens": 6379,
+     "decode_s": 75.88,
+     "gpu_j": 3035.5
+    },
+    "fast_timeline": {
+     "pass": true,
+     "hidden_passed": 23,
+     "hidden_total": 23,
+     "wall_s": 117.5,
+     "completion_tokens": 8265,
+     "decode_s": 104.77,
+     "gpu_j": 3619.0
+    },
+    "config_parser": {
+     "pass": true,
+     "hidden_passed": 75,
+     "hidden_total": 75,
+     "wall_s": 363.7,
+     "completion_tokens": 28773,
+     "decode_s": 352.71,
+     "gpu_j": 11929.9
+    },
+    "house_rules": {
+     "pass": true,
+     "hidden_passed": 22,
+     "hidden_total": 22,
+     "wall_s": 87.4,
+     "completion_tokens": 6569,
+     "decode_s": 76.76,
+     "gpu_j": 2960.6
+    }
+   }
+  },
+  "llama.cpp": {
+   "window": "22:47 to 23:43",
+   "battery": "71 % to 34 %",
+   "serve": "redlite serve --qwen4 Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf --port 8091 --context 131072 --engine-args --metrics",
+   "server": "llama.cpp 3a4d304 on Metal, the launcher's defaults: context 131072, one slot, MTP head mtp-Qwen4-35B-A3B-Q8_0.gguf",
+   "passed": 8,
+   "tasks": 10,
+   "hidden_passed": 358,
+   "hidden_total": 360,
+   "wall_s": 3339.8,
+   "completion_tokens": 282891,
+   "decode_s": 2995.8,
+   "gpu_j": 126981.9,
+   "per_task": {
+    "interp": {
+     "pass": true,
+     "hidden_passed": 79,
+     "hidden_total": 79,
+     "wall_s": 428.2,
+     "completion_tokens": 35849,
+     "decode_s": 393.78,
+     "gpu_j": 16841.1
+    },
+    "refactor_split": {
+     "pass": false,
+     "hidden_passed": 30,
+     "hidden_total": 32,
+     "wall_s": 713.5,
+     "completion_tokens": 59862,
+     "decode_s": 640.61,
+     "gpu_j": 26699.6,
+     "problems": [
+      "check: score 30/32"
+     ]
+    },
+    "stale_report": {
+     "pass": true,
+     "hidden_passed": 18,
+     "hidden_total": 18,
+     "wall_s": 115.4,
+     "completion_tokens": 9381,
+     "decode_s": 98.17,
+     "gpu_j": 4556.1
+    },
+    "c_port": {
+     "pass": true,
+     "hidden_passed": 36,
+     "hidden_total": 36,
+     "wall_s": 178.8,
+     "completion_tokens": 13327,
+     "decode_s": 138.94,
+     "gpu_j": 5896.8
+    },
+    "worker_pool": {
+     "pass": true,
+     "hidden_passed": 16,
+     "hidden_total": 16,
+     "wall_s": 104.8,
+     "completion_tokens": 8242,
+     "decode_s": 89.13,
+     "gpu_j": 3711.7
+    },
+    "db_migrate": {
+     "pass": true,
+     "hidden_passed": 29,
+     "hidden_total": 29,
+     "wall_s": 158.5,
+     "completion_tokens": 13919,
+     "decode_s": 150.78,
+     "gpu_j": 6179.1
+    },
+    "cli_report": {
+     "pass": true,
+     "hidden_passed": 30,
+     "hidden_total": 30,
+     "wall_s": 85.0,
+     "completion_tokens": 6968,
+     "decode_s": 71.62,
+     "gpu_j": 3298.5
+    },
+    "fast_timeline": {
+     "pass": true,
+     "hidden_passed": 23,
+     "hidden_total": 23,
+     "wall_s": 191.5,
+     "completion_tokens": 15475,
+     "decode_s": 181.0,
+     "gpu_j": 7225.8
+    },
+    "config_parser": {
+     "pass": false,
+     "hidden_passed": 75,
+     "hidden_total": 75,
+     "wall_s": 1200.3,
+     "completion_tokens": 106562,
+     "decode_s": 1090.96,
+     "gpu_j": 46628.4,
+     "problems": [
+      "timed out"
+     ]
+    },
+    "house_rules": {
+     "pass": true,
+     "hidden_passed": 22,
+     "hidden_total": 22,
+     "wall_s": 163.8,
+     "completion_tokens": 13306,
+     "decode_s": 140.81,
+     "gpu_j": 5944.8
+    }
+   }
+  }
+ }
+}
