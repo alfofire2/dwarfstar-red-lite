@@ -962,7 +962,7 @@ int rl_chat_request_parse(const char *body, size_t len, rl_chat_request *out, ch
 /* ------------------------------------------------------------------ dev87: Anthropic Messages requests
  * The body is parsed as one JSON tree and mapped onto the same rl_chat_request the OpenAI route fills: a system prompt,
  * tool_use blocks as tool calls, tool_result blocks as tool messages, input_schema tools as OpenAI function
- * tools (name, description, parameters). Images and documents become a line of text. No count_tokens. */
+ * tools (name, description, parameters). Images and documents become a line of text. */
 
 static char *sb_take(sb *b) {
     char *d = b->oom ? NULL : b->data;
@@ -1072,7 +1072,8 @@ static int am_number(const struct rl_json *v, const char *name, double lo, doubl
     return 1;
 }
 
-int rl_messages_request_parse(const char *body, size_t len, rl_chat_request *out, char *error, size_t cap) {
+/* last_assistant_ok (dev88): count_tokens only renders the conversation; generate assumes it does not end on the assistant */
+static int messages_parse(const char *body, size_t len, rl_chat_request *out, int last_assistant_ok, char *error, size_t cap) {
     chat_request_init(out);
     out->anthropic = 1;
     if (error && cap) error[0] = '\0';
@@ -1096,7 +1097,7 @@ int rl_messages_request_parse(const char *body, size_t len, rl_chat_request *out
     v = ok ? jget(root, "messages") : NULL;
     if (ok && (!v || v->type != 'a' || !v->count)) ok = jfail(&j, "\"messages\" must contain at least one message");
     for (uint32_t i = 0; ok && i < v->count; ++i) ok = am_message(out, &v->items[i], error, cap);
-    if (ok && strcmp(out->messages[out->message_count - 1u].role, "assistant") == 0)
+    if (ok && !last_assistant_ok && strcmp(out->messages[out->message_count - 1u].role, "assistant") == 0)
         ok = jfail(&j, "the last message must not be from the assistant (continuation is not supported)");
     if (ok && (v = jget(root, "tools"))) {   /* server-side tools (no input_schema) are skipped */
         sb tl = {0};
@@ -1146,6 +1147,10 @@ int rl_messages_request_parse(const char *body, size_t len, rl_chat_request *out
         rl_chat_request_free(out);
     }
     return ok;
+}
+
+int rl_messages_request_parse(const char *body, size_t len, rl_chat_request *out, char *error, size_t cap) {
+    return messages_parse(body, len, out, 0, error, cap);
 }
 
 /* ------------------------------------------------------------------ dev59: prompt rendering
@@ -2493,6 +2498,24 @@ static void put_model(sb *b, const rl_server_backend *be, const rl_server_config
               be->context, be->context, cfg->default_max_tokens);
 }
 
+/* dev88: POST /v1/messages/count_tokens, answered on the accepting thread, so also while a generation runs.
+ * ponytail: a very long prompt delays other connections while it is tokenized; queue it for a worker if that shows */
+static void count_tokens(int fd, const http_request *req, const rl_server_backend *backend) {
+    rl_chat_request chat;
+    char error[512] = {0};
+    int status = 500;
+    uint32_t tokens = 0;
+    if (!messages_parse(req->body, req->body_len, &chat, 1, error, sizeof(error))) { refuse(fd, req, 400, error, 1); return; }
+    if (!backend->count_tokens(backend->ctx, &chat, &tokens, &status, error, sizeof(error))) {
+        refuse(fd, req, status == 400 ? 400 : 500, error, 1);
+    } else {
+        char out[48];
+        const int n = snprintf(out, sizeof(out), "{\"input_tokens\":%u}", tokens);
+        send_response(fd, 200, "application/json", out, (size_t)n);
+    }
+    rl_chat_request_free(&chat);
+}
+
 static void handle_connection(int fd, const rl_server_config *cfg, const rl_server_backend *backend,
                               chat_queue *q, unsigned long request_no) {
     char msg[256] = {0};
@@ -2544,8 +2567,10 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
             if (!b.oom) send_response(fd, 200, "application/json", b.data, b.len);
             sb_free(&b);
         }
-    } else if (strcmp(req.path, "/v1/messages/count_tokens") == 0) {   /* the backend interface has no tokenizer */
-        refuse(fd, &req, 404, "count_tokens is not supported", 1);
+    } else if (strcmp(req.path, "/v1/messages/count_tokens") == 0) {
+        if (!backend->count_tokens) refuse(fd, &req, 404, "count_tokens is not supported", 1);
+        else if (strcmp(req.method, "POST") != 0) refuse(fd, &req, 405, "use POST", 1);
+        else count_tokens(fd, &req, backend);
     } else if (strcmp(req.path, "/v1/chat/completions") == 0 || strcmp(req.path, "/v1/messages") == 0) {
         if (strcmp(req.method, "POST") != 0) { refuse(fd, &req, 405, "use POST", anth); free(req.body); close_client(fd); return; }
         chat_job *job = (chat_job *)calloc(1u, sizeof(chat_job));

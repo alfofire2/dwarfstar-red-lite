@@ -60,6 +60,17 @@ static void sleep_ms(unsigned ms) {
     while (nanosleep(&ts, &ts) != 0 && !g_stop) {}
 }
 
+/* dev88: the fake's tokens are the prompt's bytes; no lock and no state, so it answers beside a generation */
+static int fake_count_tokens(void *ctx, const rl_chat_request *req, uint32_t *tokens, int *status, char *error, size_t cap) {
+    const fake_ctx *f = (const fake_ctx *)ctx;
+    if (f->tool_format == RL_TOOLS_QWEN4 && !rl_server_qwen4_effort(req, error, cap)) { *status = 400; return 0; }
+    char *prompt = rl_server_prompt(req, f->tool_format);
+    if (!prompt) { snprintf(error, cap, "out of memory"); return 0; }
+    *tokens = (uint32_t)strlen(prompt);
+    free(prompt);
+    return 1;
+}
+
 static int fake_generate(void *ctx, const rl_chat_request *req, rl_server_emit_fn emit, void *sink,
                          rl_server_result *result, int *status, char *error, size_t cap) {
     fake_ctx *f = (fake_ctx *)ctx;
@@ -177,7 +188,7 @@ int main(int argc, char **argv) {
     sa.sa_handler = on_signal;
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
-    rl_server_backend backend = {.ctx = &ctx, .model_id = "redlite-fake-echo", .generate = fake_generate, .tool_format = ctx.tool_format, .context = 32768u, .version = REDLITE_VERSION};
+    rl_server_backend backend = {.ctx = &ctx, .model_id = "redlite-fake-echo", .generate = fake_generate, .count_tokens = fake_count_tokens, .tool_format = ctx.tool_format, .context = 32768u, .version = REDLITE_VERSION};
     char error[512] = {0};
     const int ok = rl_server_run(&cfg, &backend, &g_stop, error, sizeof(error));
     free(ctx.state);

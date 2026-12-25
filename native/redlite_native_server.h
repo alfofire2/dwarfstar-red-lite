@@ -8,7 +8,8 @@
  * redlite-server-fake binds a deterministic echo backend so the protocol can be
  * tested anywhere without a model.
  *
- * Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false), GET /v1/models[/ID], GET /health.
+ * Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false) and /v1/messages/count_tokens,
+ * GET /v1/models[/ID], GET /health.
  * With an API key (rl_server_config.api_key, --api-key-file) every request but GET /health needs
  * "Authorization: Bearer KEY" or "x-api-key: KEY".
  * dev59: OpenAI tool calling. `tools`, assistant `tool_calls` and `tool` messages are rendered exactly as the
@@ -107,6 +108,10 @@ typedef struct {
     int tool_format;   /* dev59: RL_TOOLS_JSON or RL_TOOLS_XML (rl_server_tool_format of the GGUF chat template) */
     uint32_t context;        /* dev88: the context length /v1/models and /health report */
     const char *version;     /* dev88: the program's version for /health (the core is compiled without REDLITE_VERSION) */
+    /* dev88: the prompt tokens of a request, for POST /v1/messages/count_tokens. NULL: the route answers 404. Called on the
+     * accepting thread while generate may be running on a worker: only the renderer and the tokenizer, no model state.
+     * Returns 1 with *tokens set; 0 with error set (status_out 400 for a request error, default 500). */
+    int (*count_tokens)(void *ctx, const rl_chat_request *request, uint32_t *tokens, int *status_out, char *error, size_t error_cap);
 } rl_server_backend;
 
 typedef struct {

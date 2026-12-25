@@ -8,7 +8,8 @@
  *                  [--max-tokens N] [--temperature T] [--top-k K] [--top-p P] [--queue N]
  *                  [--no-reuse] [--cpu] [--api-key-file FILE]
  *
- * POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false), GET /v1/models, GET /health.
+ * POST /v1/chat/completions, POST /v1/messages (Anthropic; stream true/false) and /v1/messages/count_tokens,
+ * GET /v1/models, GET /health.
  * Requests run one at a time in arrival order (FIFO queue in the server core; dev56 --parallel 2: two at a time,
  * each with its own engine slot, their decode steps paired into one pass). The engine
  * remembers the token ids its state holds (prompt + every generated token that was fed
@@ -178,6 +179,18 @@ static int ttft_emit(void *user, const char *bytes, size_t len) {
     ttft_sink *t = (ttft_sink *)user;
     if (t->first_ms < 0.0) t->first_ms = now_ms();
     return t->emit(t->sink, bytes, len);
+}
+
+/* dev88: rl_server_backend.count_tokens: the template and the tokenizer only (it runs beside a generation) */
+static int engine_count_tokens(void *user, const rl_chat_request *req, uint32_t *tokens, int *status, char *error, size_t cap) {
+    const engine_ctx *c = (const engine_ctx *)user;
+    (void)status;   /* no request error of its own: the template takes every effort */
+    char *prompt = rl_server_prompt(req, c->tool_format);
+    const int32_t count = prompt ? rl_tokenizer_encode(c->tokenizer, prompt, strlen(prompt), 1, NULL, 0, error, cap) : -1;
+    free(prompt);
+    if (count < 0) { if (!error[0]) snprintf(error, cap, "out of memory"); return 0; }
+    *tokens = (uint32_t)count;
+    return 1;
 }
 
 static int engine_generate(void *user, const rl_chat_request *req, rl_server_emit_fn emit, void *sink,
@@ -435,7 +448,8 @@ static void usage(FILE *out) {
         "  --parallel N        dev56: 1 or 2 requests at the same time (2 needs --cache-mib full; their decode steps run\n"
         "                      as one pass over the weights, MTP only while one request is decoding; default 1)\n"
         "  --cpu               use the CPU oracle backend (slow; the only backend off macOS)\n\n"
-        "Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false), GET /v1/models[/ID], GET /health\n");
+        "Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false) and /v1/messages/count_tokens,\n"
+        "GET /v1/models[/ID], GET /health\n");
 }
 
 static int parse_u32(const char *s, uint32_t *out) {
@@ -596,7 +610,7 @@ int main(int argc, char **argv) {
     }
     int rc = 1;
     {
-        rl_server_backend backend = {.ctx = &ctx, .model_id = "qwen3-next-80b-a3b-redlite", .generate = engine_generate, .tool_format = ctx.tool_format, .context = ctx.info->context, .version = REDLITE_VERSION};
+        rl_server_backend backend = {.ctx = &ctx, .model_id = "qwen3-next-80b-a3b-redlite", .generate = engine_generate, .count_tokens = engine_count_tokens, .tool_format = ctx.tool_format, .context = ctx.info->context, .version = REDLITE_VERSION};
         if (rl_server_run(&scfg, &backend, &g_stop, error, sizeof(error))) rc = 0;
         else fprintf(stderr, "server failed: %s\n", error);
     }

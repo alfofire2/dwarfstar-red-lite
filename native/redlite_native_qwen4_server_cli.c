@@ -212,6 +212,20 @@ static int prefill_stored(q4srv *c, const uint32_t *ids, uint32_t needed, uint32
     return prefill(c, ids + at, needed - at, error, cap);
 }
 
+/* dev88: rl_server_backend.count_tokens: the template and the tokenizer only (it runs beside a generation, and with the model unloaded) */
+static int q4_count_tokens(void *user, const rl_chat_request *req, uint32_t *tokens, int *status, char *error, size_t cap) {
+    const q4srv *c = (const q4srv *)user;
+    if (!rl_server_qwen4_effort(req, error, cap)) { *status = 400; return 0; }
+    rl_text_span *spans = NULL;
+    uint32_t n = 0;
+    char *prompt = rl_server_prompt_spans(req, RL_TOOLS_QWEN4, &spans, &n);
+    const int32_t count = prompt ? rl_tokenizer_encode_spans(c->tk, prompt, spans, n, NULL, 0, error, cap) : -1;
+    free(prompt); free(spans);
+    if (count < 0) { if (!error[0]) snprintf(error, cap, "out of memory"); return 0; }
+    *tokens = (uint32_t)count;
+    return 1;
+}
+
 static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn emit, void *sink,
                        rl_server_result *result, int *status, char *error, size_t cap) {
     q4srv *c = (q4srv *)user;
@@ -420,7 +434,8 @@ static void usage(FILE *out) {
         "  --state-max-mib N   size limit of --state-dir in MiB, least recently used first (default 8192)\n"
         "  --no-reuse          reset the state for every request\n"
         "  --threads N         CPU threads of the reference path (default: the library's)\n\n"
-        "Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false), GET /v1/models[/ID], GET /health\n");
+        "Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false) and /v1/messages/count_tokens,\n"
+        "GET /v1/models[/ID], GET /health\n");
 }
 
 static int parse_u32(const char *s, uint32_t *out) {
@@ -592,7 +607,7 @@ int main(int argc, char **argv) {
                 !mtp ? "" : depth == 2u ? ", MTP speculation at depth 2" : ", MTP speculation", reuse ? "" : ", no state reuse", st.kv_f16 ? ", K/V in half" : "");
     }
     {
-        rl_server_backend backend = {.ctx = &c, .model_id = "qwen4-35b-a3b", .generate = q4_generate, .tool_format = RL_TOOLS_QWEN4, .context = context, .version = REDLITE_VERSION};
+        rl_server_backend backend = {.ctx = &c, .model_id = "qwen4-35b-a3b", .generate = q4_generate, .count_tokens = q4_count_tokens, .tool_format = RL_TOOLS_QWEN4, .context = context, .version = REDLITE_VERSION};
         if (rl_server_run(&scfg, &backend, &g_stop, error, sizeof(error))) rc = 0;
         else fprintf(stderr, "server failed: %s\n", error);
     }

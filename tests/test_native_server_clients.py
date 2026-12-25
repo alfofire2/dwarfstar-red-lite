@@ -338,6 +338,78 @@ class ClientTests(unittest.TestCase):
             health = json.loads(srv.request("GET", "/v1/health")[1])
         self.assertEqual((health["queued"], health["running"]), (1, True))
 
+    # ---- A6
+
+    COUNT = "/v1/messages/count_tokens"
+
+    def count(self, srv, content=None, **extra) -> int:
+        resp, data = self.post(srv, self.COUNT, content, **extra)
+        self.assertEqual(resp.status, 200, data)
+        out = json.loads(data)
+        self.assertEqual(list(out), ["input_tokens"])
+        return out["input_tokens"]
+
+    def test_count_equals_the_usage_of_the_same_body(self):
+        bodies = [{"content": "hi"}, {"content": "hi", "system": "Be brief.", "tools": [WEATHER]},
+                  {"content": [self.IMAGE, {"type": "text", "text": "è"}]}, {"content": "hi", "thinking": {"type": "disabled"}},
+                  {"messages": self.TURN2}]
+        for fmt in ("json", "qwen4"):
+            srv = self.server("--tool-format", fmt)
+            for body in bodies:
+                usage = json.loads(self.post(srv, MESSAGES, **body)[1])["usage"]
+                self.assertEqual(self.count(srv, **body), usage["input_tokens"] + usage["cache_read_input_tokens"], (fmt, body))
+
+    def test_count_leaves_the_state_alone(self):
+        srv = self.server()
+        self.post(srv, MESSAGES, "hi")
+        self.count(srv, "something else")
+        self.assertGreater(json.loads(self.post(srv, MESSAGES, messages=self.TURN2)[1])["usage"]["cache_read_input_tokens"], 0)
+
+    def test_count_answers_while_a_generation_runs(self):
+        srv = self.server("--token-delay-ms", "50")
+        self.open(srv, CHAT, "x" * 600)   # 10 s
+        time.sleep(0.2)
+        t0 = time.monotonic()
+        self.count(srv, "hi")
+        self.assertLess(time.monotonic() - t0, 2.0)
+
+    def test_count_request_forms(self):
+        srv = self.server()
+        self.assertGreater(self.count(srv, messages=self.TURN2[:2]), 0)   # the last message is the assistant's
+        self.assertEqual(self.post(srv, MESSAGES, messages=self.TURN2[:2])[0].status, 400)
+        self.assertGreater(self.count(srv, "__too_long__"), 0)
+        self.assertEqual(srv.request("GET", self.COUNT)[0].status, 405)
+        resp, data = self.post(srv, self.COUNT, messages=[])
+        self.assertEqual((resp.status, json.loads(data)["error"]["type"]), (400, "invalid_request_error"))
+
+    def test_both_servers_count(self):
+        for name, spans in (("redlite_native_server_cli.c", False), ("redlite_native_qwen4_server_cli.c", True)):
+            text = (NATIVE / name).read_text()
+            self.assertIn(".count_tokens = ", text, name)
+            body = re.search(r"\nstatic int \w+_count_tokens\(.*?\n}\n", text, re.S)[0]
+            self.assertEqual("rl_tokenizer_encode_spans(" in body, spans, name)
+            self.assertNotRegex(body, r"c->(m|info)\b")
+
+    def test_mutated_anthropic_bodies_get_200_or_400(self):
+        import random
+        rng = random.Random(88)
+        srv = self.server("--tool-format", "qwen4")
+        seed = json.dumps({"max_tokens": 3, "system": [{"type": "text", "text": "s"}], "tools": [WEATHER], "messages": [
+            {"role": "user", "content": [self.IMAGE, {"type": "text", "text": "hi"}]},
+            {"role": "assistant", "content": [{"type": "thinking", "thinking": "t"}, {"type": "tool_use", "id": "a", "name": "f", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a", "content": [self.IMAGE]}]}]}).encode()
+        for i in range(300):
+            body = bytearray(seed)
+            for _ in range(rng.randint(1, 4)):
+                at = rng.randrange(len(body))
+                if rng.random() < 0.5:
+                    del body[at:at + rng.randint(1, 8)]
+                else:
+                    body[at:at] = bytes([rng.choice(b'{}[]",:\\0129eE-.tfn \x00\xff')])
+            resp, data = srv.request("POST", (MESSAGES, self.COUNT)[i % 2], raw=bytes(body))
+            self.assertIn(resp.status, (200, 400), data)
+            json.loads(data)
+
 
 if __name__ == "__main__":
     unittest.main()

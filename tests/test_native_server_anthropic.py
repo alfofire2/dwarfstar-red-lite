@@ -163,10 +163,10 @@ class AnthropicMessagesTests(unittest.TestCase):
         self.assertEqual(err["error"]["type"], "authentication_error")
         self.assertEqual(self.keyed.request("POST", "/v1/messages", body)[0].status, 401)
 
-    def test_count_tokens_is_404_and_get_is_refused(self):
+    def test_count_tokens_and_get_is_refused(self):
         resp, data = self.msg("hi", path="/v1/messages/count_tokens?beta=true")
-        self.assertEqual(resp.status, 404)
-        self.assertEqual(json.loads(data)["error"]["type"], "not_found_error")
+        self.assertEqual(resp.status, 200, data)
+        self.assertGreater(json.loads(data)["input_tokens"], 0)
         self.assertEqual(self.srv.request("GET", "/v1/messages")[0].status, 405)
 
     def test_image_block_becomes_text(self):
