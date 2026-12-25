@@ -1742,6 +1742,7 @@ typedef struct {
     char stop_hit[RL_SERVER_MAX_STOP_BYTES + 1u];   /* the stop sequence that ended the completion */
     uint32_t ping_ms;                               /* dev87: rl_server_config.ping_ms, and the time of the last byte written */
     double last_ms;
+    double checked_ms;                              /* dev88: when sink_emit last asked whether the client is there */
     const rl_server_result *result;                 /* dev88: the backend's counts, once the request runs */
 } sink_state;
 
@@ -1930,9 +1931,24 @@ static void sse_error(sink_state *s, int status, const char *message) {
     sb_free(&b);
 }
 
+/* The client gave up: closed or reset its side (dev88: also one that only shut down its sending side). A queued one is skipped
+ * instead of generating for nobody; a running one stops the generation (sink_emit). */
+static int client_closed(int fd) {
+    struct pollfd p = {fd, POLLIN, 0};
+    if (poll(&p, 1, 0) <= 0) return 0;
+    if (p.revents & (POLLHUP | POLLERR)) return 1;
+    char c;
+    const ssize_t r = recv(fd, &c, 1u, MSG_PEEK | MSG_DONTWAIT);
+    return r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
+}
+
 static int sink_emit(void *user, const char *bytes, size_t len) {
     sink_state *s = (sink_state *)user;
     if (s->stop_matched) return 0;
+    if (!s->client_gone) {   /* dev88: also where nothing is written for a long time: no stream, a tool call being captured */
+        const double now = mono_ms();
+        if (now - s->checked_ms >= 250.0) { s->checked_ms = now; s->client_gone = client_closed(s->fd); }
+    }
     if (s->client_gone || (s->stop && *s->stop)) { s->stopped = 1; return 0; }
     if (!len && s->ping_ms) return sse_ping(s);
     if (s->thinking) return think_emit(s, bytes, len);
@@ -2329,7 +2345,7 @@ static void run_chat(chat_job *job, const rl_server_backend *backend, volatile s
         if (!error[0]) snprintf(error, sizeof(error), "generation failed");
         fprintf(stderr, "[redlite-server] request %lu failed: %s\n", request_no, error);
         if (s.stream && s.headers_sent) {
-            sse_error(&s, status, error);
+            if (!s.client_gone) sse_error(&s, status, error);
         } else if (!s.client_gone) {
             send_api_error(fd, status == 400 || status == RL_SERVER_CONTEXT_EXCEEDED ? status : 500, error, s.anthropic);
         }
@@ -2412,16 +2428,6 @@ typedef struct {
 static void close_client(int fd) {
     shutdown(fd, SHUT_WR);
     close(fd);
-}
-
-/* A queued client that gave up (closed its socket) is skipped instead of generating for nobody. */
-static int client_closed(int fd) {
-    struct pollfd p = {fd, POLLIN, 0};
-    if (poll(&p, 1, 0) <= 0) return 0;
-    if (p.revents & (POLLHUP | POLLERR)) return 1;
-    char c;
-    const ssize_t r = recv(fd, &c, 1u, MSG_PEEK | MSG_DONTWAIT);
-    return r == 0;
 }
 
 /* A queued streaming request hears the headers and pings too. Called by the accepting thread. A job in the list belongs
@@ -2671,6 +2677,7 @@ void rl_server_config_default(rl_server_config *cfg) {
     cfg->nothinking_top_k = -1;
     cfg->nothinking_presence_penalty = NAN;
     cfg->read_timeout_s = 30;
+    cfg->write_timeout_s = 30;
     cfg->queue_max = 16;
 }
 
@@ -2745,6 +2752,8 @@ int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
 #endif
         struct timeval tv = {cfg->read_timeout_s > 0 ? cfg->read_timeout_s : 30, 0};
         setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        tv.tv_sec = cfg->write_timeout_s > 0 ? cfg->write_timeout_s : 30;
+        setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
         handle_connection(cfd, cfg, backend, &q, ++request_no);
     }
     close(lfd);

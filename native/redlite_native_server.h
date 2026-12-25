@@ -132,6 +132,7 @@ typedef struct {
     int32_t nothinking_top_k;
     float nothinking_presence_penalty;
     int read_timeout_s;         /* per-connection receive timeout (default 30) */
+    int write_timeout_s;        /* dev88: per-send timeout, a client that stops reading is dropped (default 30) */
     uint32_t queue_max;         /* chat requests waiting behind the running ones before 503 (default 16) */
     uint32_t ping_ms;           /* dev87: see rl_server_emit_fn (default 0: never). pi gives up after 300 s without a byte */
     uint32_t workers;           /* dev56: generations run at the same time (default 1; the backend must be re-entrant) */

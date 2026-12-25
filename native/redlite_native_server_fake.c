@@ -160,7 +160,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (strcmp(argv[i], "--help") == 0) {
-            printf("Usage: redlite-server-fake [--host H] [--port P] [--token-delay-ms N] [--prefill-ms N] [--ping-ms N] [--queue N] [--workers N] [--tool-format json|xml|qwen4] [--qwen4-preset] [--api-key-file FILE] [--selftest]\n");
+            printf("Usage: redlite-server-fake [--host H] [--port P] [--token-delay-ms N] [--prefill-ms N] [--ping-ms N] [--write-timeout S] [--queue N] [--workers N] [--tool-format json|xml|qwen4] [--qwen4-preset] [--api-key-file FILE] [--selftest]\n");
             return 0;
         }
         if (strcmp(argv[i], "--qwen4-preset") == 0) {   /* the Qwen4 server's non-thinking sampling, to test the core's hook */
@@ -173,6 +173,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--token-delay-ms") == 0) ctx.token_delay_ms = (unsigned)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--prefill-ms") == 0) ctx.prefill_ms = (unsigned)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--ping-ms") == 0) cfg.ping_ms = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--write-timeout") == 0) cfg.write_timeout_s = (int)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--queue") == 0) cfg.queue_max = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--workers") == 0) cfg.workers = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--api-key-file") == 0) {

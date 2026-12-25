@@ -410,6 +410,46 @@ class ClientTests(unittest.TestCase):
             self.assertIn(resp.status, (200, 400), data)
             json.loads(data)
 
+    # ---- A7
+
+    def assert_answers_soon(self, srv, seconds):
+        t0 = time.monotonic()
+        resp, data = self.post(srv, CHAT, "after")
+        self.assertEqual(json.loads(data)["choices"][0]["message"]["content"], "Echo: after")
+        self.assertLess(time.monotonic() - t0, seconds)
+
+    def test_a_client_that_leaves_frees_the_worker(self):
+        srv = self.server("--token-delay-ms", "20")   # no pings: nothing is written to notice it by
+        call = '__emit__:<tool_call>\n{"name": "get_weather", "arguments": {"city": "' + "x" * 1500 + '"}}\n</tool_call>'
+        for path, content, extra in ((CHAT, "x" * 1500, {}), (MESSAGES, "x" * 1500, {}),      # not streaming, 10 s
+                                     (CHAT, call, {"tools": [WEATHER_OAI], "stream": True})):  # a tool call being written
+            sock = self.open(srv, path, content, **extra)
+            time.sleep(0.4)
+            sock.close()
+            self.assert_answers_soon(srv, 4)
+        self.assertEqual(self.log(srv).count("client disconnected after"), 3)
+
+    def test_a_client_that_leaves_while_the_prompt_is_read(self):
+        srv = self.server("--prefill-ms", "8000")   # no pings: the backend's empty emits must notice it
+        def running():
+            return json.loads(srv.request("GET", "/health")[1])["running"]
+        for path, extra in ((CHAT, {}), (MESSAGES, {"stream": True})):
+            sock = self.open(srv, path, "hi", **extra)
+            time.sleep(0.4)
+            self.assertTrue(running())
+            sock.close()
+            deadline = time.monotonic() + 3
+            while running() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(running(), path)
+        self.assertEqual(self.log(srv).count("client disconnected after"), 2)
+
+    def test_a_client_that_stops_reading_is_dropped(self):
+        srv = self.server("--write-timeout", "3")
+        self.open(srv, CHAT, "__emit__:" + "x" * 150000, rcvbuf=4096, stream=True)   # about 11 MB of events, never read
+        self.assert_answers_soon(srv, 5.5)   # one timeout, not one per write
+        self.assertIn("client disconnected after", self.log(srv))
+
 
 if __name__ == "__main__":
     unittest.main()
