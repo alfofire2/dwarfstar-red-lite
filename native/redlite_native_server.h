@@ -172,7 +172,8 @@ int rl_server_tool_format(const char *chat_template);
 
 /* dev86: the reasoning effort Qwen4's template renders for this request ("off", "low", "high" or "xhigh"), as llama.cpp
  * at the Qwen4 pin derives it from reasoning_effort ("none" and "off" are off) and chat_template_kwargs.enable_thinking
- * (false is off; absent both: high). NULL with a client-facing message in error when the request is refused (400). */
+ * (false is off; absent both: high). dev88, for other vendors' scales (llama.cpp's template code refuses them):
+ * "minimal" is low, "max" is xhigh, "medium" is as if none was sent. NULL with a client-facing message in error when the request is refused (400). */
 const char *rl_server_qwen4_effort(const rl_chat_request *req, char *error, size_t error_cap);
 
 /* Length of the longest prefix of buf[0..len) that does not end inside an incomplete UTF-8

@@ -194,6 +194,59 @@ class ClientTests(unittest.TestCase):
         for word in ("sk-test-key", "sk-wrong", "private"):
             self.assertNotIn(word, log)
 
+    # ---- A3
+
+    def test_overflow_wording_on_both_apis(self):
+        srv = self.server()
+        for path in (CHAT, MESSAGES):
+            resp, data = self.post(srv, path, "__too_long__")
+            err = json.loads(data)["error"]
+            self.assertEqual((resp.status, err["type"]), (400, "invalid_request_error"))
+            m = re.match(r"prompt is too long: (\d+) tokens > (\d+) maximum; .*--context", err["message"])
+            self.assertTrue(m, err)
+            self.assertGreater(int(m[1]), int(m[2]))
+            if path == CHAT:
+                self.assertEqual(err["code"], "context_length_exceeded")
+
+    def test_overflow_of_a_queued_stream_is_an_error_event(self):
+        srv = self.server("--prefill-ms", "600", "--ping-ms", "100")
+        for path in (CHAT, MESSAGES):
+            self.open(srv, path, "ahead")
+            resp, data = self.post(srv, path, "__too_long__", stream=True)
+            self.assertEqual(resp.status, 200)
+            last = data.decode().replace(PINGS[path], "").rstrip("\n").split("\n\n")[-1]
+            self.assertEqual(last.startswith("event: error\n"), path == MESSAGES, last)
+            err = json.loads(last.split("data: ", 1)[1])["error"]
+            self.assertEqual(err["type"], "invalid_request_error")
+            self.assertRegex(err["message"], r"^prompt is too long: \d+ tokens > \d+ maximum; ")
+            if path == CHAT:
+                self.assertEqual(err["code"], "context_length_exceeded")
+
+    def test_both_servers_have_the_same_overflow_rule(self):
+        for name in ("redlite_native_server_cli.c", "redlite_native_qwen4_server_cli.c"):
+            text = (NATIVE / name).read_text()
+            for line in ("if ((uint32_t)needed >= context) {",
+                         '"prompt is too long: %d tokens > %u maximum; start the server with a larger --context", needed, context - 1u);',
+                         "const uint32_t max_tokens = req->max_tokens < context - (uint32_t)needed ? req->max_tokens : context - (uint32_t)needed;"):
+                self.assertIn(line, text, name)
+
+    def test_effort_levels_of_other_scales(self):
+        srv = self.server("--tool-format", "qwen4")
+        def effort(path, **extra):
+            return re.search(r"Reasoning effort is set to (\w+)\.", self.prompt_of(srv, path, **extra))[1]
+        for sent, used in {"none": "off", "minimal": "low", "low": "low", "medium": "high", "high": "high",
+                           "xhigh": "xhigh", "max": "xhigh"}.items():
+            self.assertEqual(effort(CHAT, reasoning_effort=sent), used, sent)
+        for sent, used in {"minimal": "low", "low": "low", "medium": "high", "xhigh": "xhigh", "max": "xhigh", "odd": "high"}.items():
+            self.assertEqual(effort(MESSAGES, output_config={"effort": sent}), used, sent)
+        self.assertEqual(effort(CHAT, reasoning_effort="medium", chat_template_kwargs={"enable_thinking": False}), "off")
+
+    def test_unknown_effort_lists_the_levels(self):
+        srv = self.server("--tool-format", "qwen4")
+        resp, data = self.post(srv, CHAT, "hi", reasoning_effort="turbo")
+        self.assertEqual(resp.status, 400)
+        self.assertIn("supported levels: low, high, xhigh", json.loads(data)["error"]["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

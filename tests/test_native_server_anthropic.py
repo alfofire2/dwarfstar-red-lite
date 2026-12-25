@@ -188,7 +188,7 @@ class AnthropicMessagesTests(unittest.TestCase):
         self.assertEqual(resp.status, 400)
         err = json.loads(data)["error"]
         self.assertEqual(err["type"], "invalid_request_error")
-        self.assertIn("exceed the context", err["message"])
+        self.assertIn("prompt is too long", err["message"])
 
     def test_thinking_blocks_stream_and_disable(self):
         resp, data = self.msg("__emit__:plan it</think>done", srv=self.qwen4)
@@ -294,7 +294,7 @@ class AnthropicMessagesTests(unittest.TestCase):
             srv = self.server("--prefill-ms", "600", "--ping-ms", "100")
             self.send(srv, path, stream=False)
             late = self.read(self.send(srv, path, "__too_long__"))
-            self.assertIn("exceed the context", late)
+            self.assertIn("prompt is too long", late)
             self.assertIn("invalid_request_error", late)
             self.send(srv, path, stream=False)
             queued = self.send(srv, path)

@@ -59,6 +59,7 @@ static void sleep_ms(unsigned ms) {
 static int fake_generate(void *ctx, const rl_chat_request *req, rl_server_emit_fn emit, void *sink,
                          rl_server_result *result, int *status, char *error, size_t cap) {
     fake_ctx *f = (fake_ctx *)ctx;
+    if (f->tool_format == RL_TOOLS_QWEN4 && !rl_server_qwen4_effort(req, error, cap)) { *status = 400; return 0; }
     const char *last = "";
     for (uint32_t i = 0; i < req->message_count; ++i)
         if (strcmp(req->messages[i].role, "user") == 0) last = req->messages[i].content;
@@ -80,7 +81,7 @@ static int fake_generate(void *ctx, const rl_chat_request *req, rl_server_emit_f
     if (strcmp(last, "__fail__") == 0) { snprintf(error, cap, "fake backend failure"); return 0; }
     if (strcmp(last, "__too_long__") == 0) {
         *status = RL_SERVER_CONTEXT_EXCEEDED;
-        snprintf(error, cap, "prompt (%u tokens) + max_tokens (%u) exceed the context", result->prompt_tokens, req->max_tokens);
+        snprintf(error, cap, "prompt is too long: %u tokens > %u maximum; start the server with a larger --context", result->prompt_tokens, result->prompt_tokens - 1u);
         return 0;
     }
     char buf[4096];

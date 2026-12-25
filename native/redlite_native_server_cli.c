@@ -189,13 +189,15 @@ static int engine_generate(void *user, const rl_chat_request *req, rl_server_emi
     const int32_t needed = rl_tokenizer_encode(c->tokenizer, prompt, strlen(prompt), 1, NULL, 0, error, cap);
     if (needed <= 0) { free(prompt); if (needed == 0) { *status = 400; snprintf(error, cap, "empty prompt"); } return 0; }
     result->prompt_tokens = (uint32_t)needed;
-    if ((uint64_t)needed + req->max_tokens > c->info->context) {
+    const uint32_t context = c->info->context;
+    if ((uint32_t)needed >= context) {
         free(prompt);
         *status = RL_SERVER_CONTEXT_EXCEEDED;
-        snprintf(error, cap, "prompt (%d tokens) + max_tokens (%u) exceed the server context (%u); start the server with a larger --context",
-            needed, req->max_tokens, c->info->context);
+        snprintf(error, cap, "prompt is too long: %d tokens > %u maximum; start the server with a larger --context", needed, context - 1u);
         return 0;
     }
+    /* the answer stops at the context's end (finish_reason "length") */
+    const uint32_t max_tokens = req->max_tokens < context - (uint32_t)needed ? req->max_tokens : context - (uint32_t)needed;
     uint32_t *ids = (uint32_t *)malloc((size_t)needed * sizeof(uint32_t));
     if (!ids) { free(prompt); snprintf(error, cap, "out of memory"); return 0; }
     const int32_t encoded = rl_tokenizer_encode(c->tokenizer, prompt, strlen(prompt), 1, ids, (size_t)needed, error, cap);
@@ -296,7 +298,7 @@ static int engine_generate(void *user, const rl_chat_request *req, rl_server_emi
         generated++; \
         rl_sampler_accept(&sampler, (tok)); \
         if (!ttft_emit(&ts, piece_, (size_t)n_)) { fin = 1; break; } \
-        if (generated >= req->max_tokens) { result->finish_length = 1; fin = 1; break; } \
+        if (generated >= max_tokens) { result->finish_length = 1; fin = 1; break; } \
     } while (0)
     const int spec = (c->speculate || c->lookup) && c->backend == RL_BACKEND_GPU &&
                      (!c->mtp_max_context || start_position <= c->mtp_max_context) && !other_busy(c, k);
@@ -362,7 +364,7 @@ static int engine_generate(void *user, const rl_chat_request *req, rl_server_emi
             generated++;
             rl_sampler_accept(&sampler, next);
             if (!ttft_emit(&ts, piece, (size_t)n)) break;           /* client gone, Ctrl-C or stop sequence */
-            if (generated >= req->max_tokens) { result->finish_length = 1; break; }
+            if (generated >= max_tokens) { result->finish_length = 1; break; }
             if (!(r = eng_step(c, k, next, S->logits, generated, &st, error, cap))) { ok = 0; break; }
             S->history[S->history_len++] = next;                     /* fed back: part of the state */
             if (r == 2) paired++; else gpu_routed += st.speculative;

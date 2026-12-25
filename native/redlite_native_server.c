@@ -1124,10 +1124,10 @@ int rl_messages_request_parse(const char *body, size_t len, rl_chat_request *out
     if (ok && am_number(jget(root, "top_p"), "top_p", 1e-6, 1.0, 0, &d, error, cap)) { if (!isnan(d)) out->top_p = (float)d; } else if (ok) ok = 0;
     d = NAN;
     if (ok && am_number(jget(root, "top_k"), "top_k", 0.0, 1048576.0, 1, &d, error, cap)) { if (!isnan(d)) out->top_k = (int32_t)d; } else if (ok) ok = 0;
-    if (ok) {   /* thinking disabled = effort off; output_config.effort names the core's own levels, other values keep the default */
+    if (ok) {   /* thinking disabled = effort off; output_config.effort names the core's own levels, minimal or max, other values keep the default */
         const char *ty = jstr(jget(jget(root, "thinking"), "type")), *ef = jstr(jget(jget(root, "output_config"), "effort"));
         if (ty && strcmp(ty, "disabled") == 0) out->enable_thinking = 0;
-        else if (ef && (strcmp(ef, "low") == 0 || strcmp(ef, "high") == 0 || strcmp(ef, "xhigh") == 0)) snprintf(out->reasoning_effort, sizeof(out->reasoning_effort), "%s", ef);
+        else if (ef && (strcmp(ef, "minimal") == 0 || strcmp(ef, "low") == 0 || strcmp(ef, "high") == 0 || strcmp(ef, "xhigh") == 0 || strcmp(ef, "max") == 0)) snprintf(out->reasoning_effort, sizeof(out->reasoning_effort), "%s", ef);
     }
     rl_json_free(root);
     if (ok && out->tools && (out->tool_choice_none || out->tools->count == 0)) { rl_json_free(out->tools); out->tools = NULL; }
@@ -1308,6 +1308,7 @@ static void render_xml(sb *b, const rl_chat_request *req) {
 const char *rl_server_qwen4_effort(const rl_chat_request *req, char *error, size_t cap) {
     static const char *const known[] = {"off", "low", "high", "xhigh"};
     const char *e = req->reasoning_effort;
+    if (strcmp(e, "minimal") == 0) e = "low"; else if (strcmp(e, "max") == 0) e = "xhigh"; else if (strcmp(e, "medium") == 0) e = "";
     const char *effort = !e[0] ? NULL : strcmp(e, "none") == 0 ? "off" : NULL;
     for (size_t i = 0; e[0] && !effort && i < sizeof(known) / sizeof(known[0]); ++i) if (strcmp(e, known[i]) == 0) effort = known[i];
     if (e[0] && !effort) {
@@ -1521,7 +1522,7 @@ static int send_response(int fd, int status, const char *content_type, const cha
 
 static void send_json_error(int fd, int status, const char *message) {
     sb b = {0};
-    const char *type = status >= 500 ? "server_error" : "invalid_request_error";
+    const char *type = status >= 500 && status != RL_SERVER_CONTEXT_EXCEEDED ? "server_error" : "invalid_request_error";
     const char *code = status == 401 ? "\"invalid_api_key\"" : status == RL_SERVER_CONTEXT_EXCEEDED ? "\"context_length_exceeded\"" : "null";
     if (status == RL_SERVER_CONTEXT_EXCEEDED) status = 400;
     sb_puts(&b, "{\"error\":{\"message\":");

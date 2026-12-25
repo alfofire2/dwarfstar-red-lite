@@ -233,7 +233,7 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
     if ((uint32_t)needed >= context) {
         free(ids);
         *status = RL_SERVER_CONTEXT_EXCEEDED;
-        snprintf(error, cap, "the prompt (%d tokens) does not fit the server context (%u); start the server with a larger --context", needed, context);
+        snprintf(error, cap, "prompt is too long: %d tokens > %u maximum; start the server with a larger --context", needed, context - 1u);
         return 0;
     }
     /* the answer stops at the context's end (finish_reason "length") */
