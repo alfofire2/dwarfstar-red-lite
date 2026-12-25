@@ -227,7 +227,8 @@ A prompt of 21,579 tokens with `--mtp`, three runs of each, alternated:
 | Maximum, median (lowest to highest) | 26.015 GiB (26.015 to 26.016) | **21.246 GiB** (21.245 to 21.247) | 21.5 |
 | After | 26.013 GiB | 21.244 GiB | |
 
-The answer and the 300-token second turn are the same text in all six runs.
+The answer and the 300-token second turn are the same text in all six runs. The second series ("Speed") gave the same maxima
+to 1 MiB (medians 26.016 and 21.246 GiB) and the same texts.
 
 A prompt of 128,421 tokens, one run each, the three passphrases found and the same texts in all three (the whole context with
 `--mtp` was not run at this length; dev87 measured 26.15 GiB before the four fixes):
@@ -254,16 +255,28 @@ A grow stops the request it happens in for as long as it copies. The lines of `R
 
 | Run | Grows | Copied | Time |
 |---|---:|---:|---:|
-| 21,579 tokens, `--mtp`, three runs | 1 | 816 MiB | 98.9, 140.2, 212.3 ms |
+| 21,579 tokens, `--mtp`, second series, three runs | 1 | 816 MiB | 46.8, 47.1, 47.5 ms |
+| 21,579 tokens, `--mtp`, first series, three runs | 1 | 816 MiB | 98.9, 140.2, 212.3 ms |
 | 128,421 tokens, `--mtp`, one run | 7 | 22,806 MiB | 2.27 s in all, from 95 to 803 ms each |
 | 128,421 tokens, without `--mtp`, one run | 7 | 20,727 MiB | 1.45 s in all, from 57 to 485 ms each |
 
-**These times come from a slow machine, and the speed of prefill and decode was not judged.** From 12:28 to the end of the
-work the Mac decoded without drafts at 24 to 39 tok/s, where 70 to 75 is its normal state. In that state the same
-configuration read the 21,579-token prompt at 131 to 320 tok/s, so its runs cannot show a difference of 2 %. The prefill in
-the three pairs was 252, 131 and 320 tok/s with the whole context, 216, 243 and 318 with the step; decode in the second turn
-29.4, 23.5 and 32.4 against 17.7, 31.8 and 30.8. The six runs have to be repeated on a machine in its normal state before the
-step becomes a default.
+All but the first line were measured while the Mac was slow: from 12:28 to 16:50 it decoded without drafts at 24 to 39 tok/s,
+where 70 to 75 is its normal state. In the first series one configuration read the same prompt at 131 to 320 tok/s, so
+nothing about speed can be read from it.
+
+## Speed
+
+The second series, at 17:01: a discarded run, then three pairs, alternated. Same prompt, same texts.
+
+| Median of three (lowest to highest) | Whole context | Step 16384 | |
+|---|---:|---:|---:|
+| Prefill of 21,579 tokens | 454.3 tok/s (443.5 to 458.1) | 462.6 tok/s (425.2 to 463.5) | +1.8 % |
+| Decode of the second turn, 300 tokens | 48.2 tok/s (47.6 to 48.8) | 48.7 tok/s (48.5 to 48.8) | +1.0 % |
+
+By the plan's rule (no more than 2 % below) the step passes: no measurable cost. **With a reservation:** a plain decode gave
+76.4 tok/s right before the series and 20.8 right after it, and the runs are steady but well below run `c1b` of the same
+morning (768 and 73.5 tok/s). The pairs can be compared with each other, not with other records.
+
 ## Entries for shared files
 
 CHANGELOG (Unreleased):
