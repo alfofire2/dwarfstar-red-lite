@@ -14,7 +14,7 @@ Track F of the [dev88 plan](REDLITE_DEV88_PLAN.md).
   `vtool` on throwaway binaries built for macOS 14.0 and 15.0, and on a missing file.
 - F2, on the same Mac and day: `tests/test_workflows.py` (4 tests, the workflow read as text), a YAML load with
   PyYAML 6.0.1 and `make test` with jinja2 3.1.6 and markdown-it-py 4.2.0 installed (CI installs 3.0.0).
-- Not checked: the new `ci.yml` has not run on GitHub, so its expressions, the Linux job's skip guard, the tests on
+- Not checked: the new `ci.yml` had not run on GitHub when this was written (it has since: see "First runs on GitHub"), so its expressions, the Linux job's skip guard, the tests on
   Linux and the packaging step on a hosted runner are unverified. `actionlint` is not installed here and was not run.
 - Not checked: no release was made with the script. It has not run against the real `gh` or the real origin, has not
   built a real tarball, and has not been run on Linux.
@@ -24,7 +24,7 @@ Track F of the [dev88 plan](REDLITE_DEV88_PLAN.md).
   template with no bottle block gives the committed `Formula/redlite.rb` byte for byte. On this Mac
   the F3 tests in the dotted form, `python3 -m unittest tests.NAME`, need `PYTHONNOUSERSITE=1` (a `tests` package in
   the user site-packages hides the folder).
-- Not checked: `bottle.yml` has never run (no dry run, no run number), so no bottle has been built, poured or
+- Not checked: `bottle.yml` had never run when this was written (three dry runs since: see "First runs on GitHub") (no dry run, no run number), so no bottle has been built, poured or
   published. `brew style`, `brew install` and `brew bottle` were not run.
 - F4, on the same Mac and day: three tests in `tests/test_cli.py` (the old Python is a replaced `sys.version_info`
   under Python 3.12.3, the macOS versions are a replaced `platform.mac_ver`). Run once by hand: `/usr/bin/python3`
@@ -97,6 +97,24 @@ track A's result page, which does not exist yet (A page). The quotes are now cod
   Apple's `python3` now gets the line.
 - `redlite doctor` warns when macOS is older than 14 and keeps its exit code. `--json` has `macos` (string or null)
   and `macos_supported` (boolean or null), both null off macOS.
+
+## First runs on GitHub
+
+Measured on GitHub's hosted runners on 2026-12-25, after the track was merged. Nothing was published.
+
+- **CI on `main`** (run 51688448721, commit 8846a3d): the Linux job passed. The macOS job was first cancelled, "The job
+  was not acquired by Runner of type hosted" (capacity of macOS arm64 runners), and passed when rerun
+  (`gh run rerun 51688448721 --failed`), the packaging step included.
+- **Bottle, dry run 1** (run 51688488481, version 0.11.0): the bottle was built on `macos-15`. The pour test failed on
+  `macos-26` without saying which check; the other two pour jobs got no runner.
+- **Bottle, dry run 2** (run 51725093597, the pour step now prints `brew config` and names the failing check): on the
+  three images `CLT: N/A` and `Clang: N/A`, but `Xcode: 26.3 => /Applications/Xcode_26.3.off/Contents/Developer`.
+  Homebrew finds a renamed Xcode bundle through Spotlight (the bundle id), so the test's precondition failed.
+- **Bottle, dry run 3** (run 51736174707, the bundles moved into a `.noindex` folder, indexing turned off, a wait until
+  `mdfind` finds nothing): the build and the three pours passed (`macos-15`, `macos-26`, and the `xcode-27` image with
+  macOS 27.0.1): `brew install` poured the bottle with no Command Line Tools and no Xcode, `redlite --version`,
+  `redlite doctor`, `redlite-generate --help` and `redlite-qwen4-server --help` ran. The publish job was skipped.
+- Still not done: the publish job has never run and no bottle exists; publishing one is the owner's step.
 
 ## Entries for shared files
 
