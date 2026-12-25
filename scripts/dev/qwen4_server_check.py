@@ -12,22 +12,27 @@
    must equal those of a server started with --no-reuse (cached 0), which runs after this one stops
 4. a tool call round trip with thinking on: the model calls get_weather (finish_reason tool_calls, reasoning_content
    present), the result goes back as a tool message, the final answer uses it
+   then (dev88) POST /v1/messages/count_tokens must report the input tokens the same body reports as a message with max_tokens 1
 5. SIGINT during a long streamed answer: the stream ends, the server exits 0 ("shut down cleanly")
 --state (dev87, instead of 1 to 5): conversations A (a system prompt of about 5000 tokens, a tool, a question of about 1000 more), B (another system
    prompt) on servers with --state-dir DIR, greedy and thinking off. Server 1: A, B, A again (the third request restores A's
    end-of-prompt checkpoint from disk, same text as the first); the server stops. Server 2 on the same DIR: A (restored from
    disk, same text), then A with another question (restores the checkpoint at the first user turn: system prompt and tool).
    Server 3, no --state-dir: that last request cold; its text must equal the restored one. Prints "QWEN4 STATE CHECK: YES".
+--disconnect (dev88, instead of 1 to 5): a client leaves while its prompt is read; the worker must be free within seconds and
+   the same request again must reuse what was read and answer as a cold server. Prints "QWEN4 DISCONNECT CHECK: YES".
 Prints "QWEN4 SERVER CHECK: YES" on success. One model process at a time: the servers run one after the other.
 """
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import re
 import shutil
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -35,7 +40,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from server_check import post, stream_chat  # noqa: E402
+from server_check import count_check, post, stream_chat  # noqa: E402
 
 BIN = ROOT / ".deps" / "redmetal"
 PROMPT = "Why is the sky blue? Answer in one sentence."
@@ -137,6 +142,46 @@ def state_check(args) -> bool:
     return ok
 
 
+def disconnect_check(args) -> bool:
+    """dev88: a client leaves while its prompt (about 14,000 tokens, seven chunks) is read. The server stops within a chunk, and
+    the same request again reuses what was read and answers as a server that starts cold."""
+    para = (ROOT / "tests" / "fixtures" / "long_context_prompt.txt").read_text()
+    body = {"temperature": 0, "max_tokens": args.max_tokens, "reasoning_effort": "off",
+            "messages": [{"role": "user", "content": para * 11 + "\nSummarize the text above in two sentences."}]}
+    data = json.dumps(body).encode()
+
+    def running(port):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        conn.request("GET", "/health")
+        out = json.loads(conn.getresponse().read())
+        conn.close()
+        return out["running"]
+
+    srv, port = start(args.model, args, "--context", "16384")
+    try:
+        with socket.create_connection(("127.0.0.1", port)) as sock:
+            sock.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s" % (len(data), data))
+            time.sleep(4)   # one to three chunks of 2048 tokens at the 650 to 950 tok/s this Mac reads
+        t0 = time.monotonic()
+        while running(port) and time.monotonic() - t0 < 60:
+            time.sleep(0.05)
+        freed = time.monotonic() - t0
+        again, usage, _ = stream_chat(port, body)
+    finally:
+        rc, err = stop(srv)
+    cold_srv, cold_port = start(args.model, args, "--context", "16384")
+    try:
+        cold, _, _ = stream_chat(cold_port, body)
+    finally:
+        cold_rc, _ = stop(cold_srv)
+    cached, total = usage["prompt_tokens_details"]["cached_tokens"], usage["prompt_tokens"]
+    print(f"left after 4 s: worker free {freed:.1f} s later; again: cached {cached}/{total}, {'identical' if again == cold else 'DIFFERENT'}: {again!r}")
+    ok = "client disconnected after 0 tokens" in err and freed < 6 and 0 < cached < total and cached % 2048 == 0 \
+        and again == cold and bool(cold) and rc == 0 and cold_rc == 0
+    print(f"QWEN4 DISCONNECT CHECK: {'YES' if ok else 'NO'}{mtp_tag(args)}")
+    return ok
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("model")
@@ -147,10 +192,13 @@ def main() -> int:
     ap.add_argument("--mtp-pmin1", type=float, default=0.0, help="dev87: the first-draft gate (0 = off, the server's default)")
     ap.add_argument("--max-tokens", type=int, default=64)
     ap.add_argument("--state", action="store_true", help="dev87: only the --state-dir check")
+    ap.add_argument("--disconnect", action="store_true", help="dev88: only the check of a client that leaves while its prompt is read")
     ap.add_argument("--state-dir", help="--state: the checkpoint directory (emptied first, kept; default .deps/q4state-check, removed)")
     args = ap.parse_args()
     if args.state:
         return 0 if state_check(args) else 1
+    if args.disconnect:
+        return 0 if disconnect_check(args) else 1
     results = {}
 
     # 1. the reference
@@ -201,6 +249,7 @@ def main() -> int:
             ok_tool = out2["choices"][0]["finish_reason"] == "stop" and "18" in (msg2.get("content") or "") and \
                 out2["usage"]["prompt_tokens_details"]["cached_tokens"] > 0
         results["tool round trip"] = ok_tool
+        results["count_tokens"] = count_check(port)
         # 5. SIGINT during a long answer
         got = {}
 

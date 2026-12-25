@@ -786,8 +786,11 @@ def _qwen4_cmd(args) -> list[str]:
                   f"{NATIVE_WORKING_SET_FRACTION:.0%} of this Mac's memory: the GPU may run out (lower --context"
                   f"{', or --kv f16' if kv == 'f32' else ''}"
                   f"{', or --no-mtp with --cache-mib 17408' if mtp_on else ''})")
-        if not _loopback(args.host) and not key and "--api-key-file" not in args.extra:
-            _die(f"redlite-qwen4-server on {args.host} would answer anyone who reaches it: add --api-key-file FILE (the "
+        # dev88: the server takes the last --host, also one inside --engine-args
+        from .service import address
+        host = address(["", "--host", args.host, *args.extra])[0]
+        if not _loopback(host) and not key and "--api-key-file" not in args.extra:
+            _die(f"redlite-qwen4-server on {host} would answer anyone who reaches it: add --api-key-file FILE (the "
                  "key is the file's first line; clients send it as Authorization: Bearer KEY), or keep --host 127.0.0.1")
         try:
             return qwen4_native_server_cmd(str(model), args.host, args.port, context, str(ple) if ple else None,

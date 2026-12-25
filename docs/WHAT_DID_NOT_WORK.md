@@ -544,6 +544,27 @@ them.
 - **A `tests` package in the user site-packages hides the repository's `tests/` (dev88 F1, trap).** On the development
   Mac `python3 -m unittest tests.NAME` cannot import any test module; `PYTHONNOUSERSITE=1` does, and `make test` uses
   discover and is not affected.
+- Keeping the stream alive during a tool call by calling `sse_ping` from the capture branch alone is wrong: text writes
+  did not update `last_ms`, so a ping goes out at the start of every call that follows more than `ping_ms` of text
+  (1 ping instead of none in `test_no_ping_when_text_went_out_less_than_ping_ms_ago`, scratch build, 2026-12-25).
+  Every byte sent now updates it, in `sse_send`.
+- A shell block meant to be pasted must have no inline comments: interactive zsh, the macOS default, does not treat `#`
+  as a comment, and the Claude Code recipe's first block set no variable there (an apostrophe in a comment left a quote
+  open; `zsh -f -i`, 2026-12-25).
+- **A test that expects no ping assumes a fast machine (dev88, trap).**
+  `test_no_ping_when_text_went_out_less_than_ping_ms_ago` let a tool call of about 0.6 s be written under a ping
+  interval of 2 s. On GitHub's macOS runner the server tests of `make sanitize` took 225 s (about 60 s on the M4 Max),
+  the call took over 2 s and one ping went out (2026-12-25). The interval is now ten times the call. A test whose
+  pass depends on something finishing within a time needs that margin there; tests that expect at least N pings get
+  more of them on a slow machine and are safe.
+- **A client that stops reading costs two write timeouts on Linux, one on macOS (dev88, trap).** The server drops such
+  a client when a `send` with `SO_SNDTIMEO` gives up. Linux returns the part of the bytes that went out when the
+  timeout runs out, so `send_all` sends the rest and waits a whole timeout again; macOS waits before it sends any byte
+  of a small event and fails once. `test_a_client_that_stops_reading_is_dropped` (`--write-timeout 3`) allowed 5.5 s
+  and took 6.6 s on GitHub's Linux runner with the ASan build (2026-12-25, the branch's first run there: every earlier
+  run was on the M4 Max). The test now allows two timeouts; the servers run on macOS only, so the code is unchanged.
+  A send that sees the stop flag and counts its own idle time would end both this and the Ctrl-C wait of
+  `docs/ROADMAP.md`.
 - **A test's `http.server.HTTPServer` binds slowly on GitHub's macOS runner (dev88, trap).** `HTTPServer.server_bind()`
   calls `socket.getfqdn()` on the address it binds, a reverse lookup of 127.0.0.1 that takes 9 ms on the development
   Mac (M4 Max). On GitHub's macOS runner the fake engine of `tests/test_xhard_run.py` was not answering within that

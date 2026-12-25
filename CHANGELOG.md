@@ -39,6 +39,45 @@ Pages, one help string and the site builder, after release 0.11.0; nothing in th
   Anthropic endpoint was tried with one Claude Code task and not with an Anthropic SDK client, which the release
   notes left out.
 
+**Clients of the native servers (dev88 track A).** `redlite-server` and `redlite-qwen4-server` for agent clients
+(`docs/REDLITE_DEV88_CLIENTS.md`). Tested without a model, on the server core both share (fake backend; the two official
+Python SDKs included). On a model, on the M4 Max 48 GiB on 2026-12-25: after the reviews, the Qwen4 server check (with
+one `count_tokens` answer equal to the usage of the same body), its disconnect check and the Qwen3-Next server check
+passed; before them, the Qwen4 state check, the disconnect check with two MTP drafts and the Qwen3-Next quick regression
+(57 of 57, one MTP check skipped). No agent client (Claude Code, pi) was run.
+
+- **Pings during tool calls:** both servers ping a streaming client while the model writes a tool call; `redlite-server`
+  now pings too (after 10 s of silence while it writes a tool call or waits in the queue; not while it reads a prompt).
+- **Images and documents:** they and unknown content blocks no longer fail a request: the model reads a line saying that
+  they were left out. Bodies may have 32 MiB (8 before), `\u0000` in a string of a request is read as U+FFFD, and a
+  refused request leaves a line in the server's log.
+- **Overflow and efforts:** a prompt that does not fit answers `prompt is too long: N tokens > M maximum`, the wording
+  Claude Code's documentation lists for compaction; `redlite-server` no longer refuses a request whose `max_tokens` goes
+  past the context (the answer stops at its end, as on the Qwen4 server); the Qwen4 server accepts the efforts minimal,
+  medium and max.
+- **Usage:** `/v1/messages` separates reused prompt tokens (`cache_read_input_tokens`) from new ones, so `input_tokens`
+  alone is no longer the whole prompt; `stream_options.include_usage` is honoured.
+- **Model information:** `/v1/models` reports `context_length`, `max_completion_tokens` (the context) and
+  `default_max_tokens`, `GET /v1/models/ID` exists, `/health` reports version, model, context, queue length and whether a
+  request runs (still without a key).
+- **`POST /v1/messages/count_tokens`** on both native servers, with the server's own template and tokenizer, on a thread
+  of its own (two at a time; a rendered prompt over 8 bytes per token of the context, and over 1 MiB, is a 413).
+- **Clients that leave:** a client that disconnects is noticed within 250 ms of generation on every path, and one that
+  stops reading is dropped after 30 s. Behaviour change: a client that shuts down only its sending side and waits for
+  the answer now gets none, because TCP does not tell that from a client that exited. The Qwen4 server stops reading a prompt when its client leaves, and the same
+  request again goes on from there.
+- **Bounds on a request:** requests are read on up to 8 threads of their own, so a slow client no longer holds
+  `/health` or other requests; a further connection waits in the listen backlog, and gets a 503 after 1 s without a free
+  reader. The headers must arrive within 10 s; a body must keep arriving at 16 KiB per second and may fall behind by
+  10 s (at worst 34 minutes for 32 MiB, with a valid key only); the body of a refused request is read for 1 s without a valid key, and otherwise while it keeps coming
+  (at most 5 s of silence, 30 s in all). Before, one byte per second held the server and Ctrl-C did nothing. At most
+  1,000,000 JSON values per body; refusal lines in the log are cut and limited; `Expect: 100-continue` is answered.
+  Eight slow connections still occupy every reader until their deadlines, and the server is still not meant for an
+  untrusted network.
+- **`tests/test_native_server_sdk.py`** runs the official OpenAI and Anthropic SDKs against the server core.
+- **`redlite serve --qwen4 NAME --native`** asks for a key also when `--host` beyond loopback comes through
+  `--engine-args`.
+
 **Release tools and CI (dev88 track F).** Tested without a model; on GitHub the new `ci.yml` passed on `main` and a dry
 run of `bottle.yml` built a bottle of 0.11.0 and poured it on three macOS images without developer tools; no bottle was
 published and no release was made with the script (`docs/REDLITE_DEV88_RELEASE.md`).
