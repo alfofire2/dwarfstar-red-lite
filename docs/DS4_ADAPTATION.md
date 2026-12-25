@@ -1,5 +1,8 @@
 # Mapping from DwarfStar / DS4 to Red Lite
 
+The sections down to *The name, and DwarfStar* describe release 0.2. Since then 0.3 added the native Metal runtime and
+0.10.0 added Qwen4-35B-A3B.
+
 Red Lite is not a source fork of DS4 v4. It is an adaptation of its engineering
 principles to a much smaller sparse model and a much smaller Mac.
 

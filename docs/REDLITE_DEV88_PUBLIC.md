@@ -403,14 +403,23 @@ lands at the top of the README; the pull request should list them: `#what-runs`,
 
 - `scripts/release.sh:203` pointed to "README, What a release carries"; that list is now in `docs/DEVELOPMENT.md`, and
   after the review the script's message names that page.
-- The top of `docs/DS4_ADAPTATION.md`, which the README now links to, describes v0.2 and reads as current ("Qwen3-Next
-  only", line 8). It predates this package, which moved text without rewording it: it needs a dated note or an update,
-  the owner's choice.
+- The top of `docs/DS4_ADAPTATION.md`, which the README now links to, describes v0.2 ("Qwen3-Next only"). The second
+  reader asked for a note under its title; the sections themselves are not updated.
 - The commands in `docs/USAGE.md` that use `./bin/redlite` and `models/` assume a source checkout, as they did where
   they stood in the README, after "From source".
 - The site's link "see the README" for the release tarball (`guide.html#install`) still works: the README's "Install"
   has the tarball paragraph and the link to `INSTALL.md`.
 - The line numbers of the README in the sections above are those of their own commits.
+
+### Second reader's findings on the split
+
+The same read covered this package. Line numbers are those of the commit that adds this table.
+
+| Finding | Public file and line | What it says now | Source that settles it |
+|---|---|---|---|
+| MAJOR 7 | `docs/DS4_ADAPTATION.md:3` | the sections down to the name section describe release 0.2 | `CHANGELOG.md`, "0.3.0" and "0.10.0" |
+| MINOR 15 | `docs/CORRECTNESS.md:6` | the two files are named | `docs/REDLITE_DEV31_IQ3.md`, `scripts/regress_m4.sh:89-95` |
+| BLOCKER 2, carried | `docs/LAUNCHER.md:202` | the sentence on the oversized Q4 path moved here | as in the table of G3 to G6 |
 
 ## Second reader's findings (G3 to G6)
 

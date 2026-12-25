@@ -3,7 +3,7 @@
 This page was part of the [README](../README.md).
 
 - **Greedy output** is token-identical to the pinned llama.cpp on the regression prompts,
-  for both GGUFs (`scripts/regress_m4.sh MODEL`: 60 checks, all passed on IQ2_XXS on the M4 Max 48 GiB
+  for both GGUFs (Bartowski's IQ2_XXS and IQ3_XXS; `scripts/regress_m4.sh MODEL`: 60 checks, all passed on IQ2_XXS on the M4 Max 48 GiB
   for release 0.11.0; on a file with another layout the 13 dense stage tools that only know the IQ2_XXS layout are skipped).
 - **Logits** match llama.cpp: short context KL ≤ 1e-5 (IQ3_XXS: 1.4e-12); after an
   1100-token prompt max-logit difference ≤ 2.0 and KL ≤ 2e-2; at 4096 and 8192 positions
