@@ -18,7 +18,7 @@ from redlite import cli, runner, service
 
 GIB = 1024 ** 3
 KEY = "fake-key-for-tests-0123456789"
-REAL_HEALTH, REAL_RUN = service.health, subprocess.run
+REAL_HEALTH, REAL_RUN, REAL_PROPS = service.health, subprocess.run, service.props_status
 FAKE_LAUNCHCTL = """#!/bin/sh
 echo "$@" >> "$FAKE_DIR/calls"
 case "$1" in
@@ -53,6 +53,7 @@ class ServiceTests(unittest.TestCase):
                   mock.patch.object(cli, "detect", return_value=mock.Mock(is_apple_silicon=True, ram_bytes=48 * GIB)),
                   mock.patch.object(runner, "_first_existing", side_effect=lambda paths: paths[0]),
                   mock.patch.object(service, "health", return_value='{"status":"ok"}'), mock.patch.object(service.time, "sleep"),
+                  mock.patch.object(service, "props_status", return_value=401),
                   mock.patch.object(service.subprocess, "run", side_effect=run_by_name)):
             p.start()
             self.addCleanup(p.stop)
@@ -203,21 +204,92 @@ class ServiceTests(unittest.TestCase):
         self.serve[1] = str(model)
         self.assertIn("a folder macOS protects", self.dry_plist("--", *self.serve)[1])
 
-    def test_health_reads_the_body(self):
+    def fake_server(self, props, port=0, health=b'{"status":"ok"}'):
+        seen = self.seen = []
+
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                self.send_response(200 if self.path == "/health" else 404)
+                seen.append((self.path, self.headers.get("Authorization"), self.headers.get("x-api-key")))
+                self.send_response(200 if self.path == "/health" else props)
                 self.end_headers()
-                self.wfile.write(b'{"status":"ok","loaded":false}')
+                if self.path == "/health":
+                    self.wfile.write(health)
 
             def log_message(self, *a):
                 pass
-        srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        srv = http.server.HTTPServer(("127.0.0.1", port), Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
+        return srv
+
+    def test_health_reads_the_body(self):
+        srv = self.fake_server(404, health=b'{"status":"ok","loaded":false}')
         self.assertEqual(REAL_HEALTH("127.0.0.1", srv.server_port), '{"status":"ok","loaded":false}')
         self.assertIsNone(REAL_HEALTH("127.0.0.1", self.port))
+
+    def test_engine_arguments_hold_a_checked_key_file(self):
+        (self.d / "empty").write_text("")
+        llama = [a for a in self.serve[:-2] if a != "--native"]
+        for serve in (llama, self.serve[:-2], self.serve):   # also after a good --api-key-file of serve itself
+            for extra, word in ((["--api-key-file", str(self.d / "empty")], "empty first line"),
+                                (["--api-key-file"], "needs a file"),
+                                (["--api_key_file", str(self.d / "empty")], "empty first line")):
+                rc, out, err = self.run_cli("install", "--dry-run", "--no-api-key", "--", *serve, "--engine-args", *extra)
+                self.assertEqual((rc, out), (2, ""), extra)
+                self.assertIn(word, err)
+
+    def test_an_empty_key_file_stops_serve_and_install(self):
+        (self.d / "key").write_text("")
+        for serve in (self.serve, [a for a in self.serve if a != "--native"]):
+            rc, out, err = self.run_cli("install", "--dry-run", "--", *serve)
+            self.assertEqual((rc, out), (2, ""))
+            self.assertIn("empty first line", err)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                cli.main(["serve", *serve, "--dry-run"])
+
+    def test_a_key_on_the_command_line_is_refused(self):
+        bare = self.serve[:-2]
+        for extra in (["--api-key", KEY], [f"--api-key={KEY}"], ["--api-k", KEY], ["--engine-args", "--api-key", KEY],
+                      ["--engine-args", "--api_key", KEY]):
+            for flags in (["--dry-run", "--no-api-key"], []):
+                rc, out, err = self.run_cli("install", *flags, "--", *bare, *extra)
+                self.assertEqual((rc, self.plist.exists(), self.calls()), (2, False, []), extra)
+                self.assertIn("readable by every user", err)
+                self.assertIn("--api-key-file", err)
+                self.assertNotIn(KEY, out + err)
+
+    def test_props_status_sends_no_key(self):
+        srv = self.fake_server(401)
+        self.assertEqual(REAL_PROPS("127.0.0.1", srv.server_port), 401)
+        self.assertEqual(REAL_PROPS("0.0.0.0", srv.server_port), 401)
+        self.assertEqual(self.seen, [("/props", None, None)] * 2)
+        self.assertIsNone(REAL_PROPS("127.0.0.1", self.port))
+
+    def test_a_server_that_answers_without_the_key_is_reported(self):
+        for p in (mock.patch.object(service, "props_status", REAL_PROPS), mock.patch.object(service, "port_busy", return_value=None)):
+            p.start()
+            self.addCleanup(p.stop)
+        for props, rc in ((200, 1), (404, 1), (503, 1), (401, 0)):
+            with self.subTest(props=props):
+                srv = self.fake_server(props, self.port)
+                got, out, err = self.run_cli("install", "--", *self.serve)
+                self.assertEqual(got, rc, err)
+                self.assertEqual("without a key" in err, bool(rc))
+                self.assertEqual("service answers on" in out, not rc)
+                got, _, err = self.run_cli("status")
+                self.assertEqual((got, "without a key" in err), (rc, bool(rc)))
+                self.assertNotIn(KEY, out + err)
+                srv.shutdown()
+                srv.server_close()
+        rc, _, err = self.run_cli("status")   # health (mocked) answers, /props does not: not called safe
+        self.assertEqual(rc, 1)
+        self.assertIn("could not be checked", err)
+
+    def test_without_a_key_props_is_not_asked(self):
+        with mock.patch.object(service, "props_status", side_effect=AssertionError("asked")):
+            self.assertEqual(self.run_cli("install", "--no-api-key", "--", *self.serve[:-2])[0], 0)
+            self.assertEqual(self.run_cli("status")[0], 0)
 
 
 if __name__ == "__main__":

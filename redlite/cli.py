@@ -45,14 +45,62 @@ def _loopback(host: str) -> bool:
         return False
 
 
-def _api_key_file(args) -> str | None:
-    """serve --api-key-file: checked here so a wrong path fails before a model loads; the server reads the key."""
-    if not getattr(args, "api_key_file", None):
-        return None
-    f = Path(args.api_key_file).expanduser()
-    if not f.is_file():
+KEY_FILE_LIMIT = 4096
+
+
+def _check_key_file(path) -> str:
+    """dev88: the resolved path of a key file that every engine reads the same way, or one line saying why it is not
+    one (never its content). llama-server takes every line that is not empty or a `#` comment as a key, trims nothing
+    and serves without authentication when none is left; the native servers take the first line."""
+    f = Path(path)
+
+    def bad(why: str) -> None:
+        _die(f"API key file {f} {why}")
+
+    if not f.exists():
         _die(f"API key file not found: {f}")
+    if not f.is_file():
+        bad("is not a regular file")
+    try:
+        with f.open("rb") as h:
+            data = h.read(KEY_FILE_LIMIT + 1)
+    except OSError as e:
+        bad(f"cannot be read: {e.strerror}")
+    first, *rest = data.split(b"\n")
+    if len(data) > KEY_FILE_LIMIT:
+        bad(f"is larger than {KEY_FILE_LIMIT} bytes")
+    if not first:
+        bad("has an empty first line: the key is the first line")
+    if b"\r" in first:
+        bad("has a carriage return: save it with Unix line endings")
+    if first != first.strip():
+        bad("has blanks around the key on its first line")
+    if len(first) > 512:
+        bad("has a first line longer than 512 bytes")
+    if not all(0x21 <= b <= 0x7E for b in first):
+        bad("has a first line with a blank or a byte that is not visible ASCII")
+    if first.startswith(b"#"):
+        bad("has a first line that starts with #, which llama-server reads as a comment")
+    if any(rest):
+        bad("holds more than the key on its first line: llama-server would take every line as a key")
     return str(f.resolve())
+
+
+def _check_key_files(argv: list[str]) -> None:
+    """Every --api-key-file in engine arguments, which reach the server without passing argparse."""
+    for i, arg in enumerate(argv):
+        if arg.replace("_", "-") == "--api-key-file":   # llama-server reads a _ in an option's name as -
+            if i + 1 >= len(argv):
+                _die("--api-key-file needs a file")
+            _check_key_file(argv[i + 1])
+
+
+def _api_key_file(args) -> str | None:
+    """serve --api-key-file: checked here so a wrong file fails before a model loads; the server reads the key."""
+    value = getattr(args, "api_key_file", None)
+    if value is None:   # "" is an unset shell variable, not "no key": it is refused below
+        return None
+    return _check_key_file(Path(value).expanduser())
 
 
 def _require_apple(hw) -> None:
@@ -708,6 +756,7 @@ def _qwen4_cmd(args) -> list[str]:
         _die(f"{model.name} has no second part (the n-gram table) next to it, and no other Qwen4 build in "
              f"{NATIVE_MODELS_DIR / QWEN4_DIR} has one to lend. Download one: redlite download qwen4-table")
     key = _api_key_file(args)
+    _check_key_files(args.extra)
     state_dir = None
     if args.state_dir:   # dev87: checked here so a wrong path fails before a model loads
         state_dir = str(Path(args.state_dir).expanduser().resolve())
@@ -792,6 +841,12 @@ def cmd_service(args) -> int:
     if args.action == "logs":
         return service.logs(args.lines, args.follow)
     rest = args.serve_args[1:] if args.serve_args[:1] == ["--"] else args.serve_args   # argparse keeps it or not
+    # before argparse, which reads --api-key as short for --api-key-file and would print the key as a missing path
+    for arg in rest:
+        flag = arg.split("=")[0].replace("_", "-")
+        if flag.startswith("--api") and "--api-key".startswith(flag):
+            _die("redlite service: --api-key would write the key into the plist, readable by every user: put the key in "
+                 "a file and use --api-key-file FILE")
     serve = build_parser().parse_args(["serve", *rest])
     if not serve.qwen4:
         _die("redlite service runs redlite serve --qwen4: put its options after --, for example redlite service install "
@@ -802,9 +857,10 @@ def cmd_service(args) -> int:
         if not value.startswith(("-", "/")) and os.path.exists(value):
             _die(f"--engine-args {value}: launchd starts in /, give the full path")
     cmd = _qwen4_cmd(serve)
+    _check_key_files(cmd)   # what goes into the plist, whatever put it there
     # both asked of the built command: the engine takes the last --host, also one inside --engine-args
     host = service.address(cmd)[0]
-    if "--api-key-file" not in cmd:
+    if not service.key_configured(cmd):
         if not args.no_api_key:
             _die("redlite service install needs --api-key-file FILE after -- (or --no-api-key for a server only this "
                  "Mac reaches)")
@@ -874,6 +930,7 @@ def cmd_serve(args) -> int:
     if not args.model:
         _die("redlite serve needs a model path (redlite serve --native picks one from the models folder)")
     key = _api_key_file(args)
+    _check_key_files(args.extra)
     _, plan = _make_plan(args)
     _print_plan(plan)
     if not plan.safe and not args.force:

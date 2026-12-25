@@ -56,11 +56,16 @@ def address(cmd: list[str]) -> tuple[str, int]:
     return host, port
 
 
-def installed_address() -> tuple[str, int] | None:
+def installed_command() -> list[str] | None:
     try:
-        return address(plistlib.loads(plist_path().read_bytes())["ProgramArguments"])
+        return list(plistlib.loads(plist_path().read_bytes())["ProgramArguments"])
     except Exception:   # no file, or not a plist of ours (plistlib raises more than ValueError on broken XML)
         return None
+
+
+def installed_address() -> tuple[str, int] | None:
+    cmd = installed_command()
+    return None if cmd is None else address(cmd)
 
 
 def serves(port: int) -> bool:
@@ -89,6 +94,34 @@ def health(host: str, port: int) -> str | None:
     except (OSError, http.client.HTTPException):
         return None
     return body if '"ok"' in body else None
+
+
+def key_configured(cmd: list[str]) -> bool:
+    return any(a.replace("_", "-") == "--api-key-file" for a in cmd)
+
+
+def props_status(host: str, port: int) -> int | None:
+    """The status of one GET /props sent without a key; None without an HTTP answer."""
+    c = http.client.HTTPConnection(_reach(host), port, timeout=3)
+    try:
+        c.request("GET", "/props")
+        return c.getresponse().status
+    except (OSError, http.client.HTTPException):
+        return None
+    finally:
+        c.close()
+
+
+def open_without_key(host: str, port: int) -> str | None:
+    """A second line of defence behind the key file checks: a server with a key answers /props without one with 401
+    (both engines). The line to print when it answers anything else, else None."""
+    status = props_status(host, port)
+    if status == 401:
+        return None
+    if status is None:
+        return "the server did not answer /props: whether it asks for its key could not be checked"
+    return (f"the server answers without a key (GET /props: HTTP {status}, not 401) although a key file is set: "
+            "redlite service uninstall stops it")
 
 
 def port_busy(host: str, port: int) -> str | None:
@@ -197,6 +230,8 @@ def install(cmd: list[str], keep_awake: bool = False, dry_run: bool = False) -> 
                      "again", 1)
     if not _wait(lambda: health(host, port) is not None, HEALTH_WAIT):
         return _fail("the service is loaded but /health did not answer: redlite service logs", 1)
+    if key_configured(cmd) and (line := open_without_key(host, port)):
+        return _fail(line, 1)
     print(f"[redlite] service answers on http://{host}:{port}, log {log_path()}\n"
           "starts at login; remove it with: redlite service uninstall")
     return 0
@@ -234,12 +269,15 @@ def restart(dry_run: bool = False) -> int:
 
 def status() -> int:
     installed, running = plist_path().is_file(), loaded()
-    body = health(*(installed_address() or address([]))) if installed or running else None
+    where = installed_address() or address([])
+    body = health(*where) if installed or running else None
     print(f"installed: {f'yes ({plist_path()})' if installed else 'no'}")
     print(f"loaded: {'yes' if running else 'no'}")
     print(f"health: {body.strip() if body else 'no answer'}")
     print(f"log: {log_path()}")
     if body:
+        if key_configured(installed_command() or []) and (line := open_without_key(*where)):
+            return _fail(line, 1)
         return 0
     if running:
         print("start it with: redlite service restart")
