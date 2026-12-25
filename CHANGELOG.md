@@ -56,6 +56,15 @@ and the hand tests are the owner's (`docs/REDLITE_DEV88_SERVICE.md`).
   `--api-key`, and `service install` and `status` check that `/props` without a key answers 401.
 - **No subcommand takes `--api-key`:** it is refused before argparse can print the key in an error line.
 
+**Public text (dev88 track G).** Text and tests only; nothing was measured (`docs/REDLITE_DEV88_PUBLIC.md`).
+
+- **README and site corrected:** false and stale statements (which models run, what CI checks, the regression count,
+  the checked files, the launcher quick start and others) now match the records in the repository.
+- **Like for like:** headline speeds name their file, machine, release or date and llama.cpp commit; M4 Pro speeds are
+  marked as dated observations of a machine that is no longer available.
+- **`tests/test_public_text.py`** fails when an old sentence comes back, a documented `redlite` command no longer parses
+  or an M4 Pro speed it knows about loses its mark.
+
 ## 0.11.0 — 2026-12-24
 
 **The native Qwen4 server: a 131,072-token context, session state on disk, an Anthropic endpoint, faster prompts and
