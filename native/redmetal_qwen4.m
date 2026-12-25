@@ -1550,8 +1550,10 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
         {   /* the engine's split-K partials (as redmetal_engine.m sizes them: blocks of down to 32 positions); its kernels
              * read K/V rows [position][kv head][head_dim] of RL_KV as this backend keeps them */
             const char *ae = getenv("RL_QWEN4_ATTN");
-            const size_t nblocks = ((size_t)in->context + 31u) / 32u;
-            g->attn_blocks = (uint32_t)nblocks;
+            /* dev88: decode attention cuts K/V in blocks of 128 positions below 12288 and of 256 above (rl_attn_auto_blk), so
+             * 4096 blocks, or a 256th of a context above 1048576, are enough. Fixed at open, whatever part of the context is in
+             * use: gb_room of the prefill's attention, and with it the kernels it picks, comes from this. */
+            g->attn_blocks = (uint32_t)MIN(((size_t)in->context + 31u) / 32u, MAX((size_t)4096u, ((size_t)in->context + 255u) / 256u));
             g->attn_engine = (!ae || atoi(ae) != 0) && D <= 256u;
             const char *fe = getenv("RL_QWEN4_ATTN_FA");
             g->attn_fa = (!fe || atoi(fe) != 0) && D == 256u && in->n_head % in->n_head_kv == 0u &&
@@ -1565,8 +1567,8 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
                                 g->p_attn_gmerge.maxTotalThreadsPerThreadgroup >= D;
             const char *sp = getenv("RL_QWEN4_ATTN_SPLIT");
             g->attn_split = (!sp || atoi(sp) != 0) && g->attn_fa && g->prefill_gather;
-            g->attn_ml = q4m_buf(g, (size_t)in->n_head * nblocks * 2u * sizeof(float));
-            g->attn_acc = q4m_buf(g, (size_t)in->n_head * nblocks * D * sizeof(float));
+            g->attn_ml = q4m_buf(g, (size_t)in->n_head * g->attn_blocks * 2u * sizeof(float));
+            g->attn_acc = q4m_buf(g, (size_t)in->n_head * g->attn_blocks * D * sizeof(float));
             if (!g->attn_ml || !g->attn_acc) { snprintf(error, cap, "attention partial allocation failed"); goto fail; }
             const char *se = getenv("RL_QWEN4_STATE_SG");
             const int sv = se ? atoi(se) : 2;
@@ -2560,7 +2562,7 @@ static void q4m_attention(Q4Metal *g, const rl_qwen4_info *in, const q4m_layer *
     /* the chunk's first nd tokens attend every position 0..own ((pos + 1) / kpool <= top-k blocks): the whole chunk, or
      * (dev87) the part of a chunk that crosses that position before it, when the rest has the split-K path below */
     const uint32_t gb_blk = 256u, gb_nbmax = (g->max_cells + gb_blk - 1u) / gb_blk;
-    const uint32_t gb_room = (uint32_t)(((size_t)in->context + 31u) / 32u / gb_nbmax);   /* tokens whose partials fit attn_ml / attn_acc */
+    const uint32_t gb_room = g->attn_blocks / gb_nbmax;   /* tokens whose partials fit attn_ml / attn_acc */
     const uint32_t dense_end = (in->idx_top_k / in->kpool + 1u) * in->kpool - 1u;
     uint32_t nd = ntok > 1u && g->attn_fa && p0 < dense_end ? (ntok < dense_end - p0 ? ntok : dense_end - p0) : 0u;
     if (nd < ntok && !(g->attn_split && gb_room >= 1u)) nd = 0u;

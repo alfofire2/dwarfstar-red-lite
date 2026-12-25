@@ -1037,6 +1037,26 @@ out:
     return rc;
 }
 
+/* dev88: room for the attention partials by context: blocks of 32 up to 131072 positions, no more above */
+static int sizes_check(const char *path, const rl_qwen4_fixture *base) {
+    static const uint32_t ctx[4] = { 40u, 65536u, 131072u, 262144u }, want[4] = { 2u, 2048u, 4096u, 4096u };
+    rl_qwen4_fixture fx = *base;
+    fx.n_layer = L_LAYERS;
+    CHECK(rl_qwen4_fixture_write(path, "qwen4exp", &fx, 0u), "cannot write %s", path);
+    for (int i = 0; i < 4; ++i) {
+        char err[512] = "";
+        rl_qwen4 *m = NULL;
+        rl_qwen4_metal_stats st;
+        CHECK(rl_qwen4_open(path, NULL, ctx[i], 1, &m, err, sizeof(err)), "open: %s", err);
+        const int ok = rl_qwen4_metal_open(m, 64u, err, sizeof(err));
+        rl_qwen4_metal_get_stats(m, &st);
+        rl_qwen4_metal_close(m); rl_qwen4_close(m);
+        CHECK(ok && st.attn_blocks == want[i], "context %u: %u partial blocks, not %u (%s)", ctx[i], st.attn_blocks, want[i], err);
+    }
+    printf("redlite-qwen4 Metal partials test: OK (2, 2048, 4096, 4096 blocks at contexts of 40, 65536, 131072, 262144)\n");
+    return 0;
+}
+
 static int suite(void) {
     char path[256], err[512] = "";
     {
@@ -1167,7 +1187,7 @@ static int suite(void) {
     const int rc3 = rc2 || r4_check(path, &r4_64) || r4_check(path, &r4_128) || idx_check(path, &fixture) || idx_check(path, &head256) ||
                     spec_check(path, &verify_fused) || precision_check(path, &with_verify);
     const char *lp = getenv("RL_QWEN4_LONG_TEST");   /* another position for the long check, e.g. 262100 (about 1.1 GiB of K/V per backend) */
-    const int rc4 = rc3 || long_check(path, &fixture, lp && atoi(lp) >= 2100 ? (uint32_t)atoi(lp) : 65500u);
+    const int rc4 = rc3 || sizes_check(path, &fixture) || long_check(path, &fixture, lp && atoi(lp) >= 2100 ? (uint32_t)atoi(lp) : 65500u);
     rl_qwen4_fixture_temp_remove(path);
     return rc4;
 }
