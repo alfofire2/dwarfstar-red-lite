@@ -434,13 +434,13 @@ class ClientTests(unittest.TestCase):
         self.count(srv, "hi")
         self.assertLess(time.monotonic() - t0, 2.0)
 
-    def slow_counts(self, ms) -> FakeServer:
+    def slow_counts(self, ms, *args) -> FakeServer:
         with mock.patch.dict(os.environ, {"REDLITE_FAKE_COUNT_MS": str(ms)}):
-            return self.server()
+            return self.server(*args)
 
     def open_count(self, srv) -> socket.socket:
         sock = self.open(srv, self.COUNT, "hi")
-        time.sleep(0.2)   # accepted and handed to its thread
+        time.sleep(0.2)   # accepted and being counted
         return sock
 
     def status_of(self, sock) -> bytes:
@@ -457,17 +457,15 @@ class ClientTests(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 3.0)
         self.assertEqual(self.status_of(counting), b"HTTP/1.1 200 OK")
 
-    def test_at_most_two_counts_run_at_once(self):
-        srv = self.slow_counts(1000)
-        answers = self.together(6, lambda: self.post(srv, self.COUNT, "hi"))
-        self.assertEqual(sorted(resp.status for resp, _ in answers), [200, 200, 503, 503, 503, 503])
-        for resp, data in answers:
-            if resp.status == 503:
-                self.assertEqual((json.loads(data)["type"], json.loads(data)["error"]["type"]), ("error", "overloaded_error"))
-        self.open_count(srv), self.open_count(srv)   # both slots are free again, and busy when SIGINT comes
-        srv.proc.send_signal(signal.SIGINT)
-        self.assertEqual(srv.proc.wait(timeout=10), 0)
-        self.assertIn(f"refused POST {self.COUNT} 503: ", srv.proc.stderr.read())
+    def test_eight_counts_run_at_once(self):
+        # eight readers, all busy: the chat request waits in the backlog (up to --reader-wait-ms) and is then answered
+        srv = self.slow_counts(1000, "--reader-wait-ms", "10000")
+        t0 = time.monotonic()
+        counting = [self.open(srv, self.COUNT, "hi") for _ in range(8)]
+        resp, data = self.post(srv, CHAT, "after")
+        self.assertEqual(json.loads(data)["choices"][0]["message"]["content"], "Echo: after")
+        self.assertEqual([self.status_of(s) for s in counting], [b"HTTP/1.1 200 OK"] * 8)
+        self.assertLess(time.monotonic() - t0, 5.0)   # one after the other: 8 s
 
     def together(self, n, call) -> list:
         """n threads that call at the same moment; their results (an exception stands for its result)."""

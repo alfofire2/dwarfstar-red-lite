@@ -45,6 +45,21 @@ def _loopback(host: str) -> bool:
         return False
 
 
+def _open_host(host: str, key: str | None, extra: list[str], flags: tuple = ("--api-key-file",)) -> str | None:
+    """dev88: the host the server takes (the last --host, also one inside --engine-args) when it would answer anyone
+    there: not loopback, and no key given by serve or by one of `flags` among the engine arguments. Else None."""
+    from .service import address
+    host = address(["", "--host", host, *extra])[0]
+    keyed = key or any(a.split("=")[0].replace("_", "-") in flags for a in extra)
+    return None if keyed or _loopback(host) else host
+
+
+def _warn_open_host(host: str | None) -> None:
+    if host:
+        print(f"[redlite] warning: this server on {host} answers anyone who reaches it: add --api-key-file FILE, or keep "
+              "--host 127.0.0.1", file=sys.stderr)
+
+
 KEY_FILE_LIMIT = 4096
 
 
@@ -786,10 +801,8 @@ def _qwen4_cmd(args) -> list[str]:
                   f"{NATIVE_WORKING_SET_FRACTION:.0%} of this Mac's memory: the GPU may run out (lower --context"
                   f"{', or --kv f16' if kv == 'f32' else ''}"
                   f"{', or --no-mtp with --cache-mib 17408' if mtp_on else ''})")
-        # dev88: the server takes the last --host, also one inside --engine-args
-        from .service import address
-        host = address(["", "--host", args.host, *args.extra])[0]
-        if not _loopback(host) and not key and "--api-key-file" not in args.extra:
+        host = _open_host(args.host, key, args.extra)
+        if host:
             _die(f"redlite-qwen4-server on {host} would answer anyone who reaches it: add --api-key-file FILE (the "
                  "key is the file's first line; clients send it as Authorization: Bearer KEY), or keep --host 127.0.0.1")
         try:
@@ -808,6 +821,7 @@ def _qwen4_cmd(args) -> list[str]:
           "sets reasoning_effort: off, low, high, xhigh)")
     if hw.ram_bytes / GIB < 40:
         print("[redlite] note: Qwen4 is measured on a 48 GiB Mac only; on this Mac start with a short context")
+    _warn_open_host(_open_host(args.host, key, args.extra, ("--api-key-file", "--api-key")))
     try:
         return qwen4_server_cmd(str(model), args.host, args.port, context, mtp,
                                 [*args.extra, *(["--api-key-file", key] if key else [])],
@@ -1001,6 +1015,7 @@ def _serve_native(args) -> int:
     batch, mtp = _gpu_tuning(model, cache_mib, args, plan_context)
     lookup = _lookup_for(model, cache_mib, mtp, args)
     _route_bias_env(model, cache_mib, args, lookup)
+    _warn_open_host(_open_host(args.host, key, []))
     try:
         return run_native_server(
             str(model), args.host, args.port, context, cache_mib,

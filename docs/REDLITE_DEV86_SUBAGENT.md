@@ -219,7 +219,7 @@ One way to make the key file: `mkdir -p ~/.config/redlite && (umask 077 && opens
 first line, llama-server takes every line as a key) and make the file readable by you only. It stays in a file because a key given on the command
 line (`--api-key KEY`) is visible to every user of the Mac in the process list. `--api-key-file` goes to llama-server,
 or to the native server, which then answers 401 to every request but `GET /health` that lacks `Authorization: Bearer
-KEY` (the native server also takes `x-api-key: KEY`); `--engine-args --api-key-file FILE`, the older form of the llama-server recipe, still works. The native server bound beyond 127.0.0.1 without a key file does not start.
+KEY` (the native server also takes `x-api-key: KEY`); `--engine-args --api-key-file FILE`, the older form of the llama-server recipe, still works. The native server bound beyond 127.0.0.1 without a key file does not start. llama-server (`serve --qwen4`) and `redlite-server` (`serve --native`) start there without one, and `redlite serve` prints a warning.
 
 The client sends the key as a bearer token: an OpenAI SDK takes it as its API key (`OPENAI_API_KEY`, or `api_key=`)
 and sends `Authorization: Bearer KEY` itself. For pi on the other machine, `redlite setup-pi --qwen4

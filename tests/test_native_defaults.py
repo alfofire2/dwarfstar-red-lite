@@ -144,6 +144,20 @@ class NativeServeCliTests(unittest.TestCase):
         self.assertNotIn("placeholder", text)
         self.assertNotIn("--api-key-file", self._run(48))
 
+    def test_serve_native_warns_beyond_loopback_without_a_key(self):
+        def warned(*extra):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertNotIn("warning: this server", self._run(48, *extra))
+            return err.getvalue()
+
+        self.assertIn("warning: this server on 0.0.0.0 answers anyone", warned("--host", "0.0.0.0"))
+        self.assertNotIn("answers anyone", warned())
+        with tempfile.TemporaryDirectory() as tmp:
+            key = Path(tmp) / "key"
+            key.write_text("placeholder\n")
+            self.assertNotIn("answers anyone", warned("--host", "0.0.0.0", "--api-key-file", str(key)))
+
     def test_serve_native_builds_the_redlite_server_command(self):
         text = self._run(48, "--port", "9000", "-c", "8192", "--batch", "256")
         self.assertIn("/x/redlite-server", text)
