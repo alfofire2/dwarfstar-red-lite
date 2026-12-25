@@ -225,8 +225,8 @@ int rl_qwen4_metal_state_save(rl_qwen4 *m, int with_mtp, FILE *f, char *error, s
 int rl_qwen4_metal_state_load(rl_qwen4 *m, int with_mtp, FILE *f, uint64_t bytes, char *error, size_t cap);
 /* dev88: room in the Metal state for `positions` positions (clamped to the context), allocated now instead of by the pass
  * that needs it. 1 done or already there; 0 with the reason: the session is then unchanged and can go on within the
- * capacity it has. The state starts at RL_QWEN4_GROW positions (default 16384; 0 = the whole context at open) and grows
- * by itself in such steps. */
+ * capacity it has. With RL_QWEN4_GROW=N the state starts at N positions and grows by itself in steps of N; the default, 0,
+ * is the whole context at open. */
 int rl_qwen4_metal_reserve(rl_qwen4 *m, uint32_t positions, char *error, size_t cap);
 /* dev87: the Metal trunk's state (and the MTP block's attention rows, when the file has the block) copied into the CPU
  * reference, which then steps from the same position: a parity aid for positions the reference cannot reach by itself in

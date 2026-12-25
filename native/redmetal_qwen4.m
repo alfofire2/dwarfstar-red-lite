@@ -1533,7 +1533,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
         g->kv_elem = rl_kv_elem_bytes();
         g->stats.kv_f16 = g->kv_elem == 2u;
         const char *gr = getenv("RL_QWEN4_GROW");
-        g->grow_step = gr ? (uint32_t)MIN(strtoul(gr, NULL, 10), (unsigned long)UINT32_MAX) : 16384u;
+        g->grow_step = gr ? (uint32_t)MIN(strtoul(gr, NULL, 10), (unsigned long)UINT32_MAX) : 0u;   /* dev88: 16384 is the step measured in docs/REDLITE_DEV88_MEMORY.md, which says why it is not the default */
         const uint32_t n_blocks = in->n_layer + (in->has_mtp ? 1u : 0u);   /* the trunk and the MTP block */
         g->layers = (q4m_layer *)calloc(n_blocks, sizeof(q4m_layer));
         if (!e || !g->layers) { snprintf(error, cap, "Qwen4 Metal allocation failed"); goto fail; }
