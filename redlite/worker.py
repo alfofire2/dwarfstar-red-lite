@@ -185,7 +185,10 @@ def ensure_server(port: int, context: int | None, wait: int = SERVER_WAIT, build
     if service.serves(port):
         print(f"[redlite] the login service is loaded for port {port}: waiting up to {wait} s for it (log: "
               f"{service.log_path()})", file=sys.stderr)
-        service.start()   # loaded is not running: after a clean stop launchd does not start it again by itself
+        if rc := service.start():   # loaded is not running: after a clean stop launchd does not start it again by itself
+            print(f"[redlite] the login service could not be started: launchctl kickstart failed (exit {rc})",
+                  file=sys.stderr)
+            return server_ok(port)
         t0 = time.monotonic()
         while time.monotonic() - t0 < wait:
             if server_ok(port):
