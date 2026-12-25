@@ -96,8 +96,10 @@ class ClientTests(unittest.TestCase):
             self.assertNotIn("ping", self.post(srv, path, "__emit__:" + CALL, tools=[tool])[1].decode())   # not streaming
 
     def test_no_ping_when_text_went_out_less_than_ping_ms_ago(self):
-        srv = self.server("--token-delay-ms", "20", "--ping-ms", "2000")   # over 2.4 s of text, then a call of about 0.6 s
-        text = self.post(srv, CHAT, "__emit__:" + "a" * 360 + "\n" + CALL, tools=[WEATHER_OAI], stream=True)[1].decode()
+        # over 6.6 s of text, then a call of about 0.6 s: a tenth of --ping-ms. With 2000 ms and 2.4 s of text GitHub's
+        # macOS runner, under ASan, took over 2 s for the call and sent one ping
+        srv = self.server("--token-delay-ms", "20", "--ping-ms", "6000")
+        text = self.post(srv, CHAT, "__emit__:" + "a" * 990 + "\n" + CALL, tools=[WEATHER_OAI], stream=True)[1].decode()
         self.assertEqual(text.count(PINGS[CHAT]), 0, text)
 
     def test_no_pings_when_they_are_off(self):
@@ -687,11 +689,11 @@ class ClientTests(unittest.TestCase):
 
     def test_a_body_is_given_time_for_the_bytes_that_arrived(self):
         srv = self.impatient()   # 1 s of grace plus 1 s for each 16 KiB received
-        body = json.dumps(self.body("x" * (64 << 10))).encode()
+        body = json.dumps(self.body("x" * (320 << 10))).encode()
         sock = self.connect(srv, self.head(len(body)))
         t0 = time.monotonic()
-        for i in range(0, len(body), 2048):   # 40 KiB/s, above the minimum
-            sock.sendall(body[i:i + 2048])
+        for i in range(0, len(body), 8192):   # 160 KiB/s, ten times the minimum: a slow test machine still keeps up
+            sock.sendall(body[i:i + 8192])
             time.sleep(0.05)
         self.assertGreater(time.monotonic() - t0, 1.5)   # longer than the grace
         self.assertTrue(sock.recv(4096).startswith(b"HTTP/1.1 200 "))

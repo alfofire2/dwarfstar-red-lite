@@ -551,6 +551,12 @@ them.
 - A shell block meant to be pasted must have no inline comments: interactive zsh, the macOS default, does not treat `#`
   as a comment, and the Claude Code recipe's first block set no variable there (an apostrophe in a comment left a quote
   open; `zsh -f -i`, 2026-12-25).
+- **A test that expects no ping assumes a fast machine (dev88, trap).**
+  `test_no_ping_when_text_went_out_less_than_ping_ms_ago` let a tool call of about 0.6 s be written under a ping
+  interval of 2 s. On GitHub's macOS runner the server tests of `make sanitize` took 225 s (about 60 s on the M4 Max),
+  the call took over 2 s and one ping went out (2026-12-25). The interval is now ten times the call. A test whose
+  pass depends on something finishing within a time needs that margin there; tests that expect at least N pings get
+  more of them on a slow machine and are safe.
 - **A client that stops reading costs two write timeouts on Linux, one on macOS (dev88, trap).** The server drops such
   a client when a `send` with `SO_SNDTIMEO` gives up. Linux returns the part of the bytes that went out when the
   timeout runs out, so `send_all` sends the rest and waits a whole timeout again; macOS waits before it sends any byte
