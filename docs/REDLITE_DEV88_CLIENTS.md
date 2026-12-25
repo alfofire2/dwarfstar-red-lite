@@ -245,7 +245,10 @@ ids.
 The Claude Code recipe in [REDLITE_DEV87_SERVER.md](REDLITE_DEV87_SERVER.md), section 4, now sets the context window
 (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`), the output limit, and switches off tool search and the requests Claude Code makes on
 the side. The names and values come from the plan's table, checked against Claude Code's documentation on 2026-12-24.
-They were not run here: no Claude Code session was started with them.
+They were not run here: no Claude Code session was started with them. The shell block was pasted on stdin into
+`zsh -f -i`, `zsh -i` and `bash` on 2026-12-25 (the Apple M4 Max) and sets all six in each. Its first version had a
+reason as a comment on every line and set none in zsh: interactive zsh does not treat `#` as a comment, and the
+apostrophe of the first one left a quote open.
 
 ## Scope boundary
 
@@ -306,6 +309,9 @@ PYTHONPATH=. .deps/venv-sdk/bin/python -m unittest discover -s tests -p 'test_na
   did not update `last_ms`, so a ping goes out at the start of every call that follows more than `ping_ms` of text
   (1 ping instead of none in `test_no_ping_when_text_went_out_less_than_ping_ms_ago`, scratch build, 2026-12-25).
   Every byte sent now updates it, in `sse_send`.
+- A shell block meant to be pasted must have no inline comments: interactive zsh, the macOS default, does not treat `#`
+  as a comment, and the Claude Code recipe's first block set no variable there (an apostrophe in a comment left a quote
+  open; `zsh -f -i`, 2026-12-25).
 
 ### docs/README.md
 

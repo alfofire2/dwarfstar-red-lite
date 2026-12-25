@@ -64,7 +64,7 @@ Mapped:
 - Message roles: `user`, `assistant`, and `system` (Claude Code 2.1 sends system messages among the turns; text only).
 - Message content: a string or blocks. `text` blocks are joined like the system text; `thinking` becomes the assistant
   message's reasoning (`signature` ignored, `redacted_thinking` ignored); `tool_use` becomes a tool call with its
-  object input; each `tool_result` (string or text blocks) becomes a `tool` message placed before the text of the same
+  object input; each `tool_result` (string or blocks) becomes a `tool` message placed before the text of the same
   user message. `image` and `document` blocks and unknown block types become a line of text that says they were left
   out.
 - `tools`: `{name, description, input_schema}` become OpenAI function tools; a tool without `input_schema` (a server-side
@@ -82,6 +82,7 @@ Mapped:
   calls, then `message_delta` (stop reason, and the usage with the final counts) and `message_stop`. Tool calls are sent
   whole after generation ends (one start, one `input_json_delta` with the complete JSON, one stop each), as the OpenAI
   route decides them at the end too. A failure after the stream began is an `event: error`.
+- `POST /v1/messages/count_tokens` answers `{"input_tokens":N}` for the same body, with no context check.
 - `GET /v1/models` and `GET /v1/models/{id}`: the entries carry Anthropic's fields (`type`, `display_name`,
   `created_at`) with `context_length`; with an `anthropic-version` header their errors have Anthropic's shape.
 - Auth: with a key file, `x-api-key: KEY` is accepted on every route as well as `Authorization: Bearer KEY`.
@@ -99,13 +100,22 @@ server reports (`qwen4-35b-a3b`; the server ignores the model field); `CLAUDE_CO
 Since dev88, set these too, so that Claude Code knows the real context window and sends no request on the side:
 
 ```bash
-export CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072   # the server's context_length (/v1/models; 131072 by default from 40 GiB of RAM). Claude Code assumes 1M for a model id it does not know and would compact too late
-export CLAUDE_CODE_MAX_OUTPUT_TOKENS=16000   # the default for an unknown model is 32000, a quarter of the context
-export ENABLE_TOOL_SEARCH=false   # the server has no deferred tools: every definition is in the prompt anyway
-export CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1   # no background request for a session title: it would replace the one state the server holds
-export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false   # the same, for prompt suggestions
-export CLAUDE_CODE_ENABLE_AWAY_SUMMARY=0   # the same, for session recaps
+export CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072
+export CLAUDE_CODE_MAX_OUTPUT_TOKENS=16000
+export ENABLE_TOOL_SEARCH=false
+export CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1
+export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false
+export CLAUDE_CODE_ENABLE_AWAY_SUMMARY=0
 ```
+
+- `CLAUDE_CODE_MAX_CONTEXT_TOKENS`: the server's `context_length` (`/v1/models`; 131072 by default from 40 GiB of RAM).
+  Claude Code assumes 1M for a model id it does not know and would compact too late.
+- `CLAUDE_CODE_MAX_OUTPUT_TOKENS`: the default for an unknown model is 32000, a quarter of the context.
+- `ENABLE_TOOL_SEARCH`: the server has no deferred tools, every definition is in the prompt anyway.
+- `CLAUDE_CODE_DISABLE_TERMINAL_TITLE`: no background request for a session title, which would replace the one state the
+  server holds.
+- `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION` and `CLAUDE_CODE_ENABLE_AWAY_SUMMARY`: the same, for prompt suggestions and
+  session recaps.
 
 The names and values were checked against Claude Code's documentation on 2026-12-24:
 [model-config](https://code.claude.com/docs/en/model-config),
