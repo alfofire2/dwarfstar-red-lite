@@ -29,8 +29,14 @@
 #define RL_SERVER_MAX_HEADER (64u * 1024u)
 #define RL_SERVER_MAX_BODY (32u * 1024u * 1024u)
 #define RL_JSON_MAX_DEPTH 64
+#define RL_JSON_MAX_VALUES 1000000u        /* dev88: per request body; a parsed value costs far more than its bytes */
+#define RL_JSON_TOO_MANY "too many JSON values (limit 1000000)"
+#define RL_SERVER_LOG_PATH 80u             /* dev88: bytes of the request path in a refusal line */
+#define RL_SERVER_LOG_LINES 20u            /* dev88: refusal lines per RL_SERVER_LOG_WINDOW_MS */
+#define RL_SERVER_LOG_WINDOW_MS 10000.0
 #define RL_SERVER_COUNTS 2u               /* dev88: token counts that run at the same time */
 #define RL_SERVER_COUNT_BYTES_PER_TOKEN 8u /* dev88: rendered bytes per token of context above which a count is a 413 */
+#define RL_SERVER_COUNT_MIN_BYTES (1u << 20) /* dev88: and never below this */
 
 static void set_error(char *error, size_t cap, const char *fmt, ...) {
     if (!error || !cap) return;
@@ -188,6 +194,27 @@ static void jws(jp *j) {
 static int jfail(jp *j, const char *msg) {
     if (j->error && j->cap && !j->error[0]) set_error(j->error, j->cap, "%s", msg);
     return 0;
+}
+
+/* dev88: the values of a JSON text (strings that are not member names, numbers, literals, arrays, objects), counted on the
+ * raw text before anything is allocated for it. */
+static size_t json_values(const char *p, size_t n) {
+    const char *end = p + n;
+    size_t count = 0;
+    while (p < end) {
+        const char c = *p++;
+        if (c == '{' || c == '[') count++;
+        else if (c == '"') {
+            while (p < end && *p != '"') p += *p == '\\' && p + 1 < end ? 2 : 1;
+            if (p < end) p++;
+            while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+            if (p >= end || *p != ':') count++;
+        } else if (!strchr(" \t\r\n,:]}", c)) {
+            count++;
+            while (p < end && !strchr(" \t\r\n,:[]{}\"", *p)) p++;
+        }
+    }
+    return count;
 }
 
 static int hexval(char c) {
@@ -433,16 +460,19 @@ static int jvalue(jp *j, struct rl_json *out) {
                 if (j->p >= j->end || *j->p != ':') { free(key); return jfail(j, "expected ':' in JSON object"); }
                 j->p++;
             }
-            struct rl_json *items = (struct rl_json *)realloc(out->items, (out->count + 1u) * sizeof(*items));
-            if (!items) { free(key); return jfail(j, "out of memory"); }
-            out->items = items;
-            if (out->type == 'o') {
-                char **keys = (char **)realloc(out->keys, (out->count + 1u) * sizeof(*keys));
-                if (!keys) { free(key); return jfail(j, "out of memory"); }
-                out->keys = keys;
-                keys[out->count] = key;
+            if (!(out->count & (out->count - 1u))) {   /* dev88: full at 0, 1, 2, 4, ...: double */
+                const size_t cap = out->count ? 2u * (size_t)out->count : 1u;
+                struct rl_json *items = (struct rl_json *)realloc(out->items, cap * sizeof(*items));
+                if (!items) { free(key); return jfail(j, "out of memory"); }
+                out->items = items;
+                if (out->type == 'o') {
+                    char **keys = (char **)realloc(out->keys, cap * sizeof(*keys));
+                    if (!keys) { free(key); return jfail(j, "out of memory"); }
+                    out->keys = keys;
+                }
             }
-            memset(&out->items[out->count], 0, sizeof(*items));
+            if (out->type == 'o') out->keys[out->count] = key;
+            memset(&out->items[out->count], 0, sizeof(*out->items));
             out->count++;
             if (!jvalue(j, &out->items[out->count - 1u])) return 0;
             jws(j);
@@ -569,6 +599,8 @@ static int tool_call_function_member(jp *j, const char *key, void *user) {
         c->arguments = jvalue_new(j);
         if (!c->arguments) return 0;
         if (c->arguments->type != 's' && c->arguments->type != 'o') return jfail(j, "tool call arguments must be a string or an object");
+        if (c->arguments->type == 's' && json_values(c->arguments->str, strlen(c->arguments->str)) > RL_JSON_MAX_VALUES)
+            return jfail(j, RL_JSON_TOO_MANY);   /* the renderer parses the string */
         return 1;
     }
     return jskip(j);
@@ -947,7 +979,7 @@ int rl_chat_request_parse(const char *body, size_t len, rl_chat_request *out, ch
     chat_request_init(out);
     if (error && error_cap) error[0] = '\0';
     jp j = {body, body + len, 0, error, error_cap, 0};
-    int ok = jobject(&j, request_member, out);
+    int ok = json_values(body, len) <= RL_JSON_MAX_VALUES ? jobject(&j, request_member, out) : jfail(&j, RL_JSON_TOO_MANY);
     if (ok) {
         jws(&j);
         if (j.p != j.end) ok = jfail(&j, "trailing data after the JSON body");
@@ -1082,7 +1114,7 @@ static int messages_parse(const char *body, size_t len, rl_chat_request *out, in
     out->anthropic = 1;
     if (error && cap) error[0] = '\0';
     jp j = {body, body + len, 0, error, cap, 0};
-    struct rl_json *root = jvalue_new(&j);
+    struct rl_json *root = json_values(body, len) <= RL_JSON_MAX_VALUES ? jvalue_new(&j) : (jfail(&j, RL_JSON_TOO_MANY), NULL);
     int ok = root != NULL;
     if (ok) { jws(&j); if (j.p != j.end) ok = jfail(&j, "trailing data after the JSON body"); }
     if (ok && root->type != 'o') ok = jfail(&j, "the request body must be a JSON object");
@@ -1593,22 +1625,46 @@ static int is_health(const http_request *req) {
     return strcmp(req->method, "GET") == 0 && (strcmp(req->path, "/health") == 0 || strcmp(req->path, "/v1/health") == 0);
 }
 
-/* dev88: reads and drops the body of a refused request (have bytes of it came with the headers), so that the client reads the
- * answer and not a reset. A body of more than twice the limit is not waited for. */
-static void drain_body(int fd, char *buf, size_t have, long long content_length) {
-    if (content_length > 2ll * (long long)RL_SERVER_MAX_BODY) return;
-    size_t left = content_length > (long long)have ? (size_t)content_length - have : 0u;
-    while (left) {
-        const ssize_t r = recv(fd, buf, left < RL_SERVER_MAX_HEADER ? left : RL_SERVER_MAX_HEADER, 0);
+static double mono_ms(void);
+
+/* dev88: recv with a deadline on the monotonic clock, waited for in slices that also look at *stop. -1 with errno ETIMEDOUT
+ * past the deadline and ECANCELED on *stop. */
+static ssize_t recv_by(int fd, char *buf, size_t n, double deadline, volatile sig_atomic_t *stop) {
+    for (;;) {
+        if (stop && *stop) { errno = ECANCELED; return -1; }
+        const double left = deadline - mono_ms();
+        if (left <= 0.0) { errno = ETIMEDOUT; return -1; }
+        struct pollfd p = {fd, POLLIN, 0};
+        const int pr = poll(&p, 1, left < 250.0 ? (int)left + 1 : 250);
+        if (pr == 0 || (pr < 0 && errno == EINTR)) continue;
+        if (pr < 0) return -1;
+        const ssize_t r = recv(fd, buf, n, 0);
         if (r < 0 && errno == EINTR) continue;
-        if (r <= 0) break;
-        left -= (size_t)r;
+        return r;
     }
 }
 
+/* dev88: reads and drops the body of a refused request (have bytes of it came with the headers), so that the client reads the
+ * answer and not a reset, for at most ms. A body of more than twice the limit is not waited for. 0 when *stop was set. */
+static int drain_body(int fd, char *buf, size_t have, long long content_length, uint32_t ms, volatile sig_atomic_t *stop) {
+    if (content_length > 2ll * (long long)RL_SERVER_MAX_BODY) return 1;
+    const double deadline = mono_ms() + (double)ms;
+    size_t left = content_length > (long long)have ? (size_t)content_length - have : 0u;
+    while (left) {
+        const ssize_t r = recv_by(fd, buf, left < RL_SERVER_MAX_HEADER ? left : RL_SERVER_MAX_HEADER, deadline, stop);
+        if (r <= 0) return !(r < 0 && errno == ECANCELED);
+        left -= (size_t)r;
+    }
+    return 1;
+}
+
 /* Returns 0 on success, otherwise the HTTP status to answer with (-1: connection unusable). With api_key set, a request
- * without the right key (GET /health excepted) is answered 401 before its body is read into memory or parsed. */
-static int read_request(int fd, http_request *req, const char *api_key, char *msg, size_t msg_cap) {
+ * without the right key (GET /health excepted) is answered 401 before its body is read into memory or parsed. The header
+ * block and the body each have one deadline (rl_server_config). */
+static int read_request(int fd, http_request *req, const rl_server_config *cfg, volatile sig_atomic_t *stop,
+                        char *msg, size_t msg_cap) {
+    const char *api_key = cfg->api_key;
+    const double header_deadline = mono_ms() + (double)cfg->header_ms;
     memset(req, 0, sizeof(*req));
     char *buf = (char *)malloc(RL_SERVER_MAX_HEADER + 1u);
     if (!buf) { set_error(msg, msg_cap, "out of memory"); return 500; }
@@ -1616,9 +1672,8 @@ static int read_request(int fd, http_request *req, const char *api_key, char *ms
     char *header_end = NULL;
     while (!header_end) {
         if (len >= RL_SERVER_MAX_HEADER) { free(buf); set_error(msg, msg_cap, "request headers too large"); return 413; }
-        const ssize_t r = recv(fd, buf + len, RL_SERVER_MAX_HEADER - len, 0);
-        if (r < 0 && errno == EINTR) continue;
-        if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { free(buf); set_error(msg, msg_cap, "request timed out"); return 408; }
+        const ssize_t r = recv_by(fd, buf + len, RL_SERVER_MAX_HEADER - len, header_deadline, stop);
+        if (r < 0 && errno == ETIMEDOUT) { free(buf); set_error(msg, msg_cap, "request timed out"); return 408; }
         if (r <= 0) { free(buf); return -1; }
         len += (size_t)r;
         buf[len] = '\0';
@@ -1643,7 +1698,7 @@ static int read_request(int fd, http_request *req, const char *api_key, char *ms
 
     /* headers */
     long long content_length = -1;
-    int chunked = 0, bad_length = 0, auth_headers = 0, auth_ok = 0, xkey_headers = 0, xkey_ok = 0;
+    int chunked = 0, bad_length = 0, expect = 0, auth_headers = 0, auth_ok = 0, xkey_headers = 0, xkey_ok = 0;
     for (char *h = line_end + 2; h < header_end;) {
         char *e = strstr(h, "\r\n");
         if (!e || e > header_end) break;
@@ -1661,6 +1716,8 @@ static int read_request(int fd, http_request *req, const char *api_key, char *ms
                 else content_length = cl;
             } else if (name_len == 17 && strncasecmp(h, "Transfer-Encoding", 17) == 0) {
                 chunked = 1;
+            } else if (name_len == 6 && strncasecmp(h, "Expect", 6) == 0) {
+                expect = e - v >= 12 && strncasecmp(v, "100-continue", 12) == 0;
             } else if (name_len == 17 && strncasecmp(h, "anthropic-version", 17) == 0) {
                 req->anthropic_version = 1;
             } else if (api_key && name_len == 13 && strncasecmp(h, "Authorization", 13) == 0) {
@@ -1680,8 +1737,10 @@ static int read_request(int fd, http_request *req, const char *api_key, char *ms
     }
     if (api_key && !(auth_headers == 1 && auth_ok) && !(xkey_headers == 1 && xkey_ok) && !is_health(req)) {
         /* drop a body that came with the headers or follows them (bounded), so the client reads the 401, not a reset */
-        if (!chunked && !bad_length) drain_body(fd, buf, len - header_len, content_length);
+        const int drained = chunked || bad_length ||
+                            drain_body(fd, buf, len - header_len, content_length, cfg->drain_nokey_ms, stop);
         free(buf);
+        if (!drained) return -1;
         set_error(msg, msg_cap, auth_headers || xkey_headers ? "invalid API key" : "missing API key: send Authorization: Bearer KEY or x-api-key: KEY");
         return 401;
     }
@@ -1689,8 +1748,10 @@ static int read_request(int fd, http_request *req, const char *api_key, char *ms
     if (chunked) { free(buf); set_error(msg, msg_cap, "chunked request bodies are not supported"); return 501; }
     if (content_length < 0) content_length = 0;
     if (content_length > (long long)RL_SERVER_MAX_BODY) {
-        drain_body(fd, buf, len - header_len, content_length);
-        free(buf); set_error(msg, msg_cap, "request body too large"); return 413;
+        const int drained = drain_body(fd, buf, len - header_len, content_length, cfg->drain_ms, stop);
+        free(buf);
+        if (!drained) return -1;
+        set_error(msg, msg_cap, "request body too large"); return 413;
     }
 
     const size_t body_len = (size_t)content_length;
@@ -1700,10 +1761,12 @@ static int read_request(int fd, http_request *req, const char *api_key, char *ms
     if (have > body_len) have = body_len;
     memcpy(body, buf + header_len, have);
     free(buf);
+    if (expect && have < body_len) send_all(fd, "HTTP/1.1 100 Continue\r\n\r\n", 25u);
+    /* the grace, then at least 64 KiB per second */
+    const double body_deadline = mono_ms() + (double)cfg->body_grace_ms + (double)body_len * 1000.0 / 65536.0;
     while (have < body_len) {
-        const ssize_t r = recv(fd, body + have, body_len - have, 0);
-        if (r < 0 && errno == EINTR) continue;
-        if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { free(body); set_error(msg, msg_cap, "request timed out"); return 408; }
+        const ssize_t r = recv_by(fd, body + have, body_len - have, body_deadline, stop);
+        if (r < 0 && errno == ETIMEDOUT) { free(body); set_error(msg, msg_cap, "request timed out"); return 408; }
         if (r <= 0) { free(body); return -1; }
         have += (size_t)r;
     }
@@ -2439,8 +2502,8 @@ static void close_client(int fd) {
 /* A queued streaming request hears the headers and pings too. Called by the accepting thread. A job in the list belongs
  * to no worker, and a worker takes it only under mu: one writer per socket. The writes do not block (a client whose
  * buffer is full is dropped), so mu is never held on a slow client and the accepting thread never stalls.
- * ponytail: a request read slowly on the accepting thread delays these pings (read_timeout_s per read); a thread of
- * their own if that ever nears a client's silence limit. */
+ * ponytail: a request read slowly on the accepting thread delays these pings (up to its deadlines, rl_server_config); a
+ * thread of their own if that ever nears a client's silence limit. */
 static void ping_queued(chat_queue *q) {
     pthread_mutex_lock(&q->mu);
     for (chat_job *job = q->head; job; job = job->next) {
@@ -2487,12 +2550,36 @@ static void *chat_worker(void *user) {
 }
 
 /* dev88: the answer to a request that starts no generation, with one line in the log (the path has no query string) */
+/* dev88: at most RL_SERVER_LOG_LINES refusal lines in RL_SERVER_LOG_WINDOW_MS; the next one written says how many were
+ * dropped. Called from the accepting thread and the count threads. */
+static void log_refusal(const char *line) {
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    static double since = -RL_SERVER_LOG_WINDOW_MS;
+    static unsigned long lines, dropped;
+    pthread_mutex_lock(&mu);
+    const double now = mono_ms();
+    if (now - since >= RL_SERVER_LOG_WINDOW_MS) { since = now; lines = 0; }
+    if (lines >= RL_SERVER_LOG_LINES) dropped++;
+    else {
+        lines++;
+        if (dropped) fprintf(stderr, "[redlite-server] refused %s (%lu refusal lines dropped)\n", line, dropped);
+        else fprintf(stderr, "[redlite-server] refused %s\n", line);
+        dropped = 0;
+    }
+    pthread_mutex_unlock(&mu);
+}
+
 static void refuse(int fd, const http_request *req, int status, const char *message, int anthropic) {
     sb b = {0};
     const char *method = req->method[0] ? req->method : "-", *path = req->path[0] ? req->path : "-";
+    size_t path_len = strlen(path);
+    if (path_len > RL_SERVER_LOG_PATH) {   /* not inside a UTF-8 sequence */
+        path_len = RL_SERVER_LOG_PATH;
+        while (path_len && ((unsigned char)path[path_len] & 0xc0u) == 0x80u) path_len--;
+    }
     json_escape(&b, method, strlen(method));
     sb_puts(&b, " ");
-    json_escape(&b, path, strlen(path));
+    json_escape(&b, path, path_len);
     sb_printf(&b, " %d: ", status);
     json_escape(&b, message, strlen(message));
     /* DEL and the C1 controls (U+009B starts an escape sequence on some terminals) come through JSON escaping */
@@ -2501,7 +2588,7 @@ static void refuse(int fd, const http_request *req, int status, const char *mess
         if (ch == 0x7f) b.data[i] = '?';
         else if (ch == 0xc2 && next >= 0x80 && next <= 0x9f) b.data[i] = b.data[i + 1u] = '?';
     }
-    if (!b.oom) fprintf(stderr, "[redlite-server] refused %s\n", b.data);
+    if (!b.oom) log_refusal(b.data);
     sb_free(&b);
     send_api_error(fd, status, message, anthropic);
 }
@@ -2535,10 +2622,11 @@ static int count_prompt(const rl_server_backend *be, const rl_chat_request *chat
     if (be->tool_format != RL_TOOLS_QWEN4 || rl_server_qwen4_effort(chat, NULL, 0)) {   /* else the backend's 400 */
         char *prompt = rl_server_prompt(chat, be->tool_format);
         if (!prompt) { set_error(error, cap, "out of memory"); return 500; }
-        const size_t len = strlen(prompt), most = (size_t)be->context * RL_SERVER_COUNT_BYTES_PER_TOKEN;
+        const size_t len = strlen(prompt), per_context = (size_t)be->context * RL_SERVER_COUNT_BYTES_PER_TOKEN;
+        const size_t most = per_context > RL_SERVER_COUNT_MIN_BYTES ? per_context : RL_SERVER_COUNT_MIN_BYTES;
         free(prompt);
         if (len > most) {
-            set_error(error, cap, "the prompt has %zu bytes; count_tokens takes at most %zu (%u bytes per token of the context)",
+            set_error(error, cap, "the prompt has %zu bytes; count_tokens takes at most %zu (%u bytes per token of the context, at least 1 MiB)",
                       len, most, RL_SERVER_COUNT_BYTES_PER_TOKEN);
             return 413;
         }
@@ -2605,7 +2693,7 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
                               chat_queue *q, unsigned long request_no) {
     char msg[256] = {0};
     http_request req;
-    const int status = read_request(fd, &req, cfg->api_key, msg, sizeof(msg));
+    const int status = read_request(fd, &req, cfg, q->stop, msg, sizeof(msg));
     /* dev87: the Anthropic route answers in Anthropic's error shape (req.path is filled before the key is checked);
      * dev88: /v1/models does for a client that says it is Anthropic's */
     const int models = strncmp(req.path, "/v1/models", 10) == 0 && (!req.path[10] || req.path[10] == '/');
@@ -2636,7 +2724,7 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
         if (strcmp(req.method, "GET") != 0) refuse(fd, &req, 405, "use GET", anth);
         else if (id && strcmp(id, backend->model_id) != 0) {
             char missing[320];
-            snprintf(missing, sizeof(missing), "model \"%s\" not found", id);
+            snprintf(missing, sizeof(missing), "model \"%.80s\" not found", id);
             refuse(fd, &req, 404, missing, anth);
         } else {
             sb b = {0};
@@ -2755,7 +2843,10 @@ void rl_server_config_default(rl_server_config *cfg) {
     cfg->nothinking_temperature = cfg->nothinking_top_p = -1.0f;   /* none: the defaults above apply */
     cfg->nothinking_top_k = -1;
     cfg->nothinking_presence_penalty = NAN;
-    cfg->read_timeout_s = 30;
+    cfg->header_ms = 10000;
+    cfg->body_grace_ms = 30000;
+    cfg->drain_nokey_ms = 1000;
+    cfg->drain_ms = 5000;
     cfg->write_timeout_s = 30;
     cfg->queue_max = 16;
 }
@@ -2829,9 +2920,7 @@ int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
 #ifdef SO_NOSIGPIPE
         { const int one = 1; setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)); }
 #endif
-        struct timeval tv = {cfg->read_timeout_s > 0 ? cfg->read_timeout_s : 30, 0};
-        setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        tv.tv_sec = cfg->write_timeout_s > 0 ? cfg->write_timeout_s : 30;
+        const struct timeval tv = {cfg->write_timeout_s > 0 ? cfg->write_timeout_s : 30, 0};
         setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
         handle_connection(cfd, cfg, backend, &q, ++request_no);
     }

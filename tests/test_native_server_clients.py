@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import socket
 import struct
@@ -95,7 +96,8 @@ class ClientTests(unittest.TestCase):
         text = self.post(srv, MESSAGES, "__emit__:" + CALL, tools=[WEATHER], stream=True)[1].decode()
         self.assertNotIn("ping", text)
 
-    def test_both_servers_ping(self):
+    def test_both_server_sources_set_the_ping_interval(self):
+        """Matches lines of the source text; nothing is run."""
         for name in ("redlite_native_server_cli.c", "redlite_native_qwen4_server_cli.c"):
             self.assertIn("scfg.ping_ms = 10000u;", (NATIVE / name).read_text(), name)
 
@@ -245,7 +247,8 @@ class ClientTests(unittest.TestCase):
             if path == CHAT:
                 self.assertEqual(err["code"], "context_length_exceeded")
 
-    def test_both_servers_have_the_same_overflow_rule(self):
+    def test_both_server_sources_hold_the_same_overflow_lines(self):
+        """Matches lines of the source text; nothing is run."""
         for name in ("redlite_native_server_cli.c", "redlite_native_qwen4_server_cli.c"):
             text = (NATIVE / name).read_text()
             for line in ("if ((uint32_t)needed >= context) {",
@@ -333,7 +336,8 @@ class ClientTests(unittest.TestCase):
              "display_name": "redlite-fake-echo", "created_at": "1970-01-01T00:00:00Z", "context_length": 32768,
              "max_completion_tokens": 32768, "default_max_tokens": 256}
 
-    def test_both_servers_describe_themselves(self):
+    def test_both_server_sources_fill_the_backend_fields(self):
+        """Matches lines of the source text; nothing is run."""
         for name in ("redlite_native_server_cli.c", "redlite_native_qwen4_server_cli.c"):
             fields = re.search(r"rl_server_backend backend = \{(.*?)\};", (NATIVE / name).read_text(), re.S)[1]
             for field in (".ctx = ", ".model_id = ", ".generate = ", ".tool_format = ", ".context = ", ".version = REDLITE_VERSION"):
@@ -393,7 +397,9 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(list(out), ["input_tokens"])
         return out["input_tokens"]
 
-    def test_count_equals_the_usage_of_the_same_body(self):
+    def test_count_parses_and_renders_a_body_like_a_generation(self):
+        """In the fake both sides are the length of the same rendered prompt: this checks parsing and rendering, not token
+        counts (those are compared on a model by scripts/dev/qwen4_server_check.py)."""
         bodies = [{"content": "hi"}, {"content": "hi", "system": "Be brief.", "tools": [WEATHER]},
                   {"content": [self.IMAGE, {"type": "text", "text": "è"}]}, {"content": "hi", "thinking": {"type": "disabled"}},
                   {"messages": self.TURN2}]
@@ -461,12 +467,12 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(srv.proc.wait(timeout=10), 0)
 
     def test_count_refuses_a_prompt_far_longer_than_the_context(self):
-        srv = self.server()   # context 32768: at most 262144 rendered bytes
-        self.assertGreater(self.count(srv, "x" * 261000), 261000)
-        resp, data = self.post(srv, self.COUNT, "x" * 263000)
+        srv = self.server()   # context 32768: 8 bytes per token is 256 KiB, below the floor of 1 MiB
+        self.assertGreater(self.count(srv, "x" * 1048000), 1048000)
+        resp, data = self.post(srv, self.COUNT, "x" * 1049000)
         err = json.loads(data)["error"]
         self.assertEqual((resp.status, err["type"]), (413, "request_too_large"))
-        self.assertIn("262144", err["message"])
+        self.assertIn("1048576", err["message"])
 
     def test_a_backend_without_a_tokenizer_answers_404(self):
         srv = self.server("--no-count-tokens")
@@ -481,7 +487,8 @@ class ClientTests(unittest.TestCase):
         resp, data = self.post(srv, self.COUNT, messages=[])
         self.assertEqual((resp.status, json.loads(data)["error"]["type"]), (400, "invalid_request_error"))
 
-    def test_both_servers_count(self):
+    def test_both_server_sources_give_a_token_counter(self):
+        """Matches lines of the source text; nothing is run."""
         for name, spans in (("redlite_native_server_cli.c", False), ("redlite_native_qwen4_server_cli.c", True)):
             text = (NATIVE / name).read_text()
             self.assertIn(".count_tokens = ", text, name)
@@ -554,7 +561,8 @@ class ClientTests(unittest.TestCase):
         self.assert_answers_soon(srv, 5.5)   # one timeout, not one per write
         self.assertIn("client disconnected after", self.log(srv))
 
-    def test_the_qwen4_prefill_asks_whether_the_client_is_there(self):
+    def test_the_qwen4_server_source_asks_in_the_prefill_loop(self):
+        """Matches lines of the source text; nothing is run."""
         text = (NATIVE / "redlite_native_qwen4_server_cli.c").read_text()
         self.assertIn('if (i && !c->emit(c->sink, "", 0)) return 2;', text)
         self.assertNotIn("(void)c->emit(", text)
@@ -563,6 +571,145 @@ class ClientTests(unittest.TestCase):
         self.assertNotIn("reused % chunk", text)
         # the headers a ping sends during the prefill carry the reused count
         self.assertLess(text.index("result->cached_tokens = reused;"), text.index("const double t_prefill = now_ms();"))
+
+    # ---- after the review: large bodies, deadlines, the log, Expect
+
+    DEADLINES = "1000,1000,500,2000"   # header, body grace, drain without a key, drain (milliseconds)
+
+    def impatient(self, *args) -> FakeServer:
+        with mock.patch.dict(os.environ, {"REDLITE_FAKE_DEADLINES_MS": self.DEADLINES}):
+            return self.server(*args)
+
+    def keyed(self) -> str:
+        key = Path(self.tmp.name) / "key"
+        key.write_text("sk-test-key\n")
+        return str(key)
+
+    def connect(self, srv, data=b"") -> socket.socket:
+        sock = socket.create_connection(("127.0.0.1", srv.port), timeout=15)
+        self.addCleanup(sock.close)
+        sock.sendall(data)
+        return sock
+
+    def answer(self, sock) -> bytes:
+        """Everything the server sends until it closes."""
+        data = b""
+        try:
+            while chunk := sock.recv(4096):
+                data += chunk
+        except ConnectionResetError:
+            pass
+        return data
+
+    def head(self, length, *headers) -> bytes:
+        lines = [f"POST {CHAT} HTTP/1.1", "Host: x", f"Content-Length: {length}", *headers]
+        return "\r\n".join(lines).encode() + b"\r\n\r\n"
+
+    def test_health_answers_after_a_body_of_millions_of_values(self):
+        srv = self.server()
+        body = b'{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[' + b"0," * (15 << 20) + b"0]}"
+        sock = self.connect(srv, self.head(len(body)) + body)
+        t0 = time.monotonic()
+        self.assertEqual(srv.request("GET", "/health")[0].status, 200)
+        self.assertLess(time.monotonic() - t0, 3.0)
+        self.assertIn(b"too many JSON values (limit 1000000)", self.answer(sock))
+
+    def test_a_body_holds_at_most_a_million_json_values(self):
+        srv = self.server()
+        def body(zeros):   # 8 other values: the root, "m", 1, messages, one message, "user", the text, pad
+            return (b'{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"a, [b] {c}: \\" d"}],"pad":['
+                    + b",".join([b"0"] * zeros) + b"]}")
+        for path, shape in ((CHAT, None), (MESSAGES, "error"), (self.COUNT, "error")):
+            self.assertEqual(srv.request("POST", path, raw=body(999992))[0].status, 200, path)
+            resp, data = srv.request("POST", path, raw=body(999993))
+            out = json.loads(data)
+            self.assertEqual((resp.status, out.get("type"), out["error"]["message"]),
+                             (400, shape, "too many JSON values (limit 1000000)"), path)
+        # OpenAI carries a call's arguments as a string of JSON, which is parsed into values of its own
+        call = {"id": "c", "type": "function", "function": {"name": "f", "arguments": "[" + "0," * 1000000 + "0]"}}
+        resp, data = self.post(srv, CHAT, messages=[{"role": "user", "content": "Go"},
+                                                    {"role": "assistant", "content": None, "tool_calls": [call]},
+                                                    {"role": "tool", "tool_call_id": "c", "content": "ok"}])
+        self.assertEqual(resp.status, 400)
+        self.assertIn(b"too many JSON values", data)
+
+    def trickle(self, sock, data) -> tuple[bytes, float]:
+        """data one byte every 0.3 s until the server answers; the answer and the seconds it took."""
+        t0 = time.monotonic()
+        for i in range(len(data)):
+            sock.sendall(data[i:i + 1])
+            if select.select([sock], [], [], 0.3)[0]:
+                break
+        return self.answer(sock), time.monotonic() - t0
+
+    def test_a_slow_header_block_has_one_deadline(self):
+        srv = self.impatient()
+        health = self.connect(srv)
+        sock = self.connect(srv)
+        health.close()
+        t0 = time.monotonic()
+        sock.sendall(b"P")
+        waiting = self.connect(srv, b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n")
+        answer, took = self.trickle(sock, b"OST /v1/chat/completions HTTP/1.1\r\n")
+        self.assertTrue(answer.startswith(b"HTTP/1.1 408 "), answer)
+        self.assertTrue(0.8 < took < 2.5, took)
+        self.assertTrue(self.answer(waiting).startswith(b"HTTP/1.1 200 "))
+        self.assertLess(time.monotonic() - t0, 3.0)
+
+    def test_a_body_that_stalls_has_a_deadline(self):
+        srv = self.impatient()
+        answer, took = self.trickle(self.connect(srv, self.head(1000)), b"{" * 100)
+        self.assertTrue(answer.startswith(b"HTTP/1.1 408 "), answer)
+        self.assertTrue(0.8 < took < 2.5, took)
+        self.assertEqual(srv.request("GET", "/health")[0].status, 200)
+
+    def test_a_long_body_has_time_by_its_length(self):
+        srv = self.impatient()   # 1 s of grace plus 1 s for each 64 KiB
+        body = json.dumps(self.body("x" * (128 << 10))).encode()
+        sock = self.connect(srv, self.head(len(body)) + body[:100])
+        time.sleep(2.0)
+        sock.sendall(body[100:])
+        self.assertTrue(sock.recv(4096).startswith(b"HTTP/1.1 200 "))
+
+    def test_the_body_of_a_refused_request_is_waited_for_less_without_a_key(self):
+        srv = self.impatient("--api-key-file", self.keyed())
+        for headers, status, low, high in (((), b"401", 0.3, 1.4), (("x-api-key: sk-wrong",), b"401", 0.3, 1.4),
+                                           (("x-api-key: sk-test-key",), b"413", 1.7, 3.5)):
+            t0 = time.monotonic()
+            answer = self.answer(self.connect(srv, self.head(40 << 20, *headers) + b"{"))
+            self.assertTrue(answer.startswith(b"HTTP/1.1 " + status), answer)
+            self.assertTrue(low < time.monotonic() - t0 < high, (headers, time.monotonic() - t0))
+
+    def test_sigint_ends_a_stalled_read(self):
+        for data in (b"POST", self.head(1000), self.head(1000, "x-api-key: sk-wrong")):
+            srv = self.server("--api-key-file", self.keyed())
+            self.connect(srv, data)
+            time.sleep(0.3)
+            srv.proc.send_signal(signal.SIGINT)
+            self.assertEqual(srv.proc.wait(timeout=1), 0, data)
+
+    def test_refusal_lines_are_cut_and_limited(self):
+        srv = self.server()
+        for i in range(25):
+            srv.request("GET", f"/{i:02}" + "a" * 200)
+        time.sleep(10.2)
+        srv.request("GET", "/last")
+        lines = [line for line in self.log(srv).splitlines() if "refused" in line]
+        self.assertEqual(len(lines), 21, lines)
+        self.assertIn("GET /00" + "a" * 77 + " 404: unknown endpoint", lines[0])
+        self.assertNotIn("a" * 78, lines[0])
+        self.assertIn("GET /last 404: unknown endpoint (5 refusal lines dropped)", lines[20])
+
+    def test_expect_100_continue(self):
+        srv = self.server("--api-key-file", self.keyed())
+        body = json.dumps(self.body("hi")).encode()
+        sock = self.connect(srv, self.head(len(body), "Expect: 100-continue", "x-api-key: sk-test-key"))
+        sock.settimeout(3)
+        self.assertEqual(sock.recv(4096), b"HTTP/1.1 100 Continue\r\n\r\n")
+        sock.sendall(body)
+        self.assertTrue(sock.recv(4096).startswith(b"HTTP/1.1 200 "))
+        sock = self.connect(srv, self.head(len(body), "Expect: 100-continue", "x-api-key: sk-wrong"))
+        self.assertTrue(self.answer(sock).startswith(b"HTTP/1.1 401 "))
 
 
 if __name__ == "__main__":

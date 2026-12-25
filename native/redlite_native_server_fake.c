@@ -156,6 +156,11 @@ int main(int argc, char **argv) {
     int no_count = 0;
     const char *count_ms = getenv("REDLITE_FAKE_COUNT_MS");
     if (count_ms) ctx.count_ms = (unsigned)strtoul(count_ms, NULL, 10);
+    const char *deadlines = getenv("REDLITE_FAKE_DEADLINES_MS");   /* header,body grace,drain without a key,drain */
+    if (deadlines && sscanf(deadlines, "%u,%u,%u,%u", &cfg.header_ms, &cfg.body_grace_ms, &cfg.drain_nokey_ms, &cfg.drain_ms) != 4) {
+        fprintf(stderr, "REDLITE_FAKE_DEADLINES_MS takes four numbers\n");
+        return 2;
+    }
     pthread_mutex_init(&ctx.mu, NULL);
     static char api_key[RL_SERVER_MAX_API_KEY + 1u];
     for (int i = 1; i < argc; ++i) {

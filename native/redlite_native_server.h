@@ -132,7 +132,11 @@ typedef struct {
     float nothinking_top_p;
     int32_t nothinking_top_k;
     float nothinking_presence_penalty;
-    int read_timeout_s;         /* per-connection receive timeout (default 30) */
+    /* dev88: one deadline for each part of reading a request, on the accepting thread */
+    uint32_t header_ms;         /* the header block, from the accept (default 10000) */
+    uint32_t body_grace_ms;     /* a body: this plus one second for each 64 KiB of its length (default 30000) */
+    uint32_t drain_nokey_ms;    /* the body of a refused request without a valid key (default 1000) */
+    uint32_t drain_ms;          /* the body of any other refused request (default 5000) */
     int write_timeout_s;        /* dev88: per-send timeout, a client that stops reading is dropped (default 30) */
     uint32_t queue_max;         /* chat requests waiting behind the running ones before 503 (default 16) */
     uint32_t ping_ms;           /* dev87: see rl_server_emit_fn (default 0: never). pi gives up after 300 s without a byte */
