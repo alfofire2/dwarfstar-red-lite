@@ -7,7 +7,8 @@ is true today.
 
 Text, in `README.md`, `site/index.html`, `docs/FINDINGS.md` and `docs/MEMORY.md`, plus their tests, and from G3 one
 image, the social card (`docs/img/social-preview.svg` and `.png`). Every changed sentence was checked against a file in
-the repository. Nothing was measured and nothing ran on the GPU. The owner decides the merge of G3. For G1 and G2,
+the repository. For G1 to G3 nothing was measured and nothing ran on the GPU; G4 ran the two quick starts on the M4 Max
+to check their commands, and no speed is quoted from those runs. The owner decides the merge of G3. For G1 and G2,
 independent reviews checked the items against their sources; their minor findings are under *Reviewers' findings*. A second reader
 then made an independent read of the whole diff against the sources (an Opus model, not the author of the text); what
 it found is under *Second reader's findings*.
@@ -225,6 +226,89 @@ table does; the hero text reaches both window edges, as it does on `main`.
 - The comparison with llama.cpp on the 80B model left the first screen, as the plan page says; it stays in the FAQ and
   in *Two runtimes*.
 
+## G4
+
+The two command blocks at the top of "Install" were each run once from a clean shell: 2026-12-25, Apple M4 Max 48 GiB,
+macOS 27.3.1, with the release tarball of v0.11.0 (`env -i`, `zsh -f`, a temporary `HOME`, under the GPU lock). The
+Homebrew lines were not run (Homebrew path: not run). These runs check commands: no speed is quoted from them. No
+second reader has read this package. Line numbers below are those of the commit that adds this section.
+
+| Text | Record that settles it |
+|---|---|
+| README:81, Homebrew from release 0.5.5 | `CHANGELOG.md`, "0.5.5", the Homebrew bullet |
+| README:88, Homebrew asks to trust a third-party tap | `docs/REDLITE_DEV88_PLAN_F_RELEASE.md:1011` |
+| README:90, 105, 106, sizes 19.3, 16.6 and 11.5 GB | the dry runs below; `redlite/model_catalog.py:39,162-183` |
+| README:94-95, MTP needs every expert resident | `README.md:151-156`, `docs/FINDINGS.md:90-91` |
+| README:110, 26.2 GiB at a 131,072-token context, M4 Max | `docs/REDLITE_DEV87_CONTEXT.md:38` (26.15 GiB, the server's peak process footprint), `README.md:311` |
+| README:128-129, the tarball needs the Hugging Face CLI | `redlite/cli.py:247-253`, `Formula/redlite.rb:10` |
+| site:495, the MTP head is 2.4 GB and used only with every expert resident | `redlite/model_catalog.py:129`, `README.md:151-156` |
+| site:926, the 24 GB command no longer downloads the MTP head | the same |
+
+**Block A** (`quickstart-a.log`): the tarball lines, `redlite doctor`, `redlite download 24gb --dry-run`, then
+`redlite chat` with the question piped in. The F2 file is not on disk and was not downloaded: chat on F2: not run; the
+chat ran on Bartowski's IQ2_XXS. Last lines, the temporary home written as `$H`:
+
+```
+you> redlite> The sky appears blue because shorter blue wavelengths of sunlight are scattered more by air molecules
+and particles in the atmosphere than other colors, a phenomenon known as Rayleigh scattering.
+[redlite] model Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2_XXS.gguf (best native model in $H/.redlite/models for 48 GiB RAM)
+chat exit 0
+health after: []
+```
+
+(The answer is wrapped here; the launcher's `[redlite]` lines go to stderr and land after it in the log.)
+
+**Block B** (`quickstart-b.log`): the tarball lines, `redlite doctor`, `pi --version` (1.3.0, already installed), both
+downloads with `--dry-run`, then `redlite delegate --native --build ista-iq3s` on a two-file project with one wrong
+operator. `delegate` started its own `redlite-qwen4-server` (context 131072, MTP at depth 2, `server-b.log`). Last
+lines:
+
+```
+DELEGATE DONE
+## The local model's report
+Fixed `calc.py` ... Tests pass.
+## Files changed (1)
+ M calc.py
+delegate exit 0
+Ran 1 test in 0.000s
+OK
+tests exit 0
+health after: []
+```
+
+The server was still listening after `delegate` returned; the script's last line stopped it. `footprint(1)`, sampled
+every 5 s from outside the script, read 18 GB and then 25 GB for that server during this short task (field
+observation; process footprint, without the mapped dense weights).
+
+**Downloads** (`downloads.log`, nothing downloaded): with an empty models folder, `24gb`, `qwen4-ista-iq3s` (with the
+`note` naming `qwen4-table`) and `qwen4-table` print the variant, repository and file the plan page expects, and a
+`HEAD` request for each file answered 302.
+
+**Not run:** `brew tap`, `brew trust`, `brew install`; `npm install -g`; any model download; the chat on F2; the
+`xattr` line (macOS did not refuse a binary); `redlite download mtp`. The task and `--cwd` of block B are the script's
+own in place of the README's placeholders. No 24 GiB Mac was available.
+
+**Differs from the plan page:**
+
+- The two release files were not downloaded again: the copies in the main checkout's `dist/` were used, after their
+  sha256 matched the digests GitHub gives for the v0.11.0 assets (`95414bc7...` and `41d3f39b...`).
+- In each temporary `HOME`, `~/.redlite` was a link to a folder under `$DEV88_OUT/G4/`, so that the venv lives there.
+  The scripts themselves do not know it.
+- A wrapper (`run.sh`) checked under the GPU lock that port 8080 was free before each script.
+
+### Needs the owner or a measurement
+
+- The line under block B is the plan page's, word for word. Its 26.2 GiB is the server's **peak** process footprint,
+  after a first prompt: before it the server held 17.75 GiB, and neither figure counts the mapped dense weights (about
+  3 GiB, estimated; `docs/REDLITE_DEV87_CONTEXT.md:25-38`). "Peaks at" would be more exact than "stays loaded".
+- The Homebrew path of both blocks has not been run on this Mac.
+- Block A says "24 GiB or more"; release 0.11.0 has not run on a 24 GiB Mac.
+
+### Seen and left as it is
+
+- README, `redlite delegate`, "It stays loaded": 24.6 GiB resident at a 65536 context, another measure than the 26.2
+  GiB above.
+
 ## Entries for shared files
 
 G1 and G2: moved to `CHANGELOG.md`, under "Unreleased".
@@ -235,4 +319,12 @@ G3, for `CHANGELOG.md`, under "Unreleased" (nothing for `CLAUDE.md`, `docs/ROADM
 - dev88: the first screen of the README and of the site shows both products, Qwen3-Next 80B on a 24 GiB Mac and the
   Qwen4 coding worker on a 48 GiB Mac, with a table of what runs on which Mac; new social card. Text and one image,
   nothing measured.
+```
+
+G4, for `CHANGELOG.md`, under "Unreleased" (nothing for `CLAUDE.md`, `docs/ROADMAP.md` or `docs/WHAT_DID_NOT_WORK.md`):
+
+```
+- dev88: "Install" opens with two marked quick starts, Qwen3-Next 80B chat and the Qwen4 coding worker, both run once
+  from a clean shell with the 0.11.0 release tarball on the M4 Max (Homebrew lines not run). The tarball block installs
+  the Hugging Face CLI that `redlite download` needs; the MTP head is no longer part of the first commands.
 ```

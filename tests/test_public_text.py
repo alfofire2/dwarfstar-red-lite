@@ -205,5 +205,21 @@ class FirstScreenTests(unittest.TestCase):
                             "c36c40370470d8d880ada53bea6de3b5492867386445d256a77b1bd2cdf0ba44")
 
 
+class QuickStartTests(unittest.TestCase):
+    def test_the_two_quick_starts_are_marked_and_complete(self):
+        need = {"a": ("brew install redlite", "redlite download 24gb", "redlite chat"),
+                "b": ("npm install -g @earendil-works/pi-coding-agent", "redlite download qwen4-ista-iq3s",
+                      "redlite download qwen4-table", "redlite delegate --native --build ista-iq3s")}
+        for mark, lines in need.items():
+            block = re.search(rf"<!-- quickstart:{mark} -->\n```bash\n(.*?)```", read("README.md"), re.S)
+            self.assertIsNotNone(block, mark)
+            for line in lines:
+                self.assertIn(line, block.group(1))
+        after_b = read("README.md").split("<!-- quickstart:b -->")[1].split("```", 2)[2][:600]
+        self.assertIn("kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)", after_b)
+        entry = re.search(r'^\s+"24": \{.*$', read("site/index.html"), re.M).group(0)
+        self.assertNotIn("download mtp &&", entry)
+
+
 if __name__ == "__main__":
     unittest.main()

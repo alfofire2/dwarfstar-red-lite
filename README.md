@@ -78,15 +78,36 @@ Also:
 
 ## Install
 
-**With Homebrew** (from release 0.5.5; no compiler, no source checkout):
+Both quick starts use Homebrew (from release 0.5.5; no compiler, no source checkout).
 
+**Qwen3-Next 80B, one chat** (24 GiB or more):
+
+<!-- quickstart:a -->
 ```bash
 brew tap alfofire2/redlite https://github.com/alfofire2/dwarfstar-red-lite
-brew trust --tap alfofire2/redlite     # Homebrew 7 loads formulae from third-party taps only once trusted
+brew trust --tap alfofire2/redlite        # newer Homebrew asks to trust a third-party tap once
 brew install redlite
-redlite download 24gb && redlite download mtp     # into ~/.redlite/models (REDLITE_MODELS changes it)
-redlite doctor && redlite chat
+redlite download 24gb                     # Red Lite F2 (19.3 GB)
+redlite chat
 ```
+
+`redlite download mtp` adds speculative decoding when every expert is resident (on 24 GiB, after raising the GPU
+limit; see *Faster answers with MTP*). If something fails, `redlite doctor` says what is missing.
+
+**Qwen4 as a local coding worker** (48 GiB):
+
+<!-- quickstart:b -->
+```bash
+brew tap alfofire2/redlite https://github.com/alfofire2/dwarfstar-red-lite
+brew trust --tap alfofire2/redlite
+brew install redlite node
+npm install -g @earendil-works/pi-coding-agent
+redlite download qwen4-ista-iq3s          # 16.6 GB, ISTA-DASLab's IQ3_S
+redlite download qwen4-table              # 11.5 GB, the n-gram table that build does not carry
+redlite delegate --native --build ista-iq3s --cwd PATH/TO/PROJECT "the task, and how to verify it"
+```
+
+The server `delegate` starts stays loaded (26.2 GiB at the 131,072-token context, M4 Max) until you stop it: `kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)`.
 
 The formula installs prebuilt binaries but has no Homebrew bottle, so Homebrew treats it as a source build and asks
 for Command Line Tools that support your macOS. On 2026-12-21, on an M4 Max with macOS 27.0.1 whose Command Line
@@ -104,6 +125,8 @@ tar -xzf redlite-0.11.0-macos-arm64.tar.gz
 xattr -dr com.apple.quarantine redlite-0.11.0-macos-arm64   # only if macOS refuses to run a binary
 export PATH="$PWD/redlite-0.11.0-macos-arm64/bin:$PATH"     # the native binaries
 alias redlite="PYTHONPATH=$PWD/redlite-0.11.0-macos-arm64/python python3 -m redlite.cli"   # the launcher
+python3 -m venv ~/.redlite/venv && ~/.redlite/venv/bin/pip install -U huggingface_hub
+export PATH="$HOME/.redlite/venv/bin:$PATH"   # redlite download calls hf
 redlite doctor
 ```
 
