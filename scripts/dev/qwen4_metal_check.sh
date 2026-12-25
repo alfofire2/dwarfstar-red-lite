@@ -33,7 +33,8 @@ if [[ -n "${REDLITE_QWEN4_PLE:-}" ]]; then PLE=(--ple "$REDLITE_QWEN4_PLE"); fi
 fail=0
 GROW="${RL_QWEN4_GROW:-0}"; grown=0   # dev88: with a small step the state must grow somewhere in the run
 if (( GROW > 0 )); then export RL_QWEN4_GROW_LOG=1; fi
-count_grows() { if (( GROW > 0 )); then grown=$(( grown + $(grep -c '^\[redlite-qwen4\] state grown' "$1") )); fi; }
+# the line can start in the middle of another: stdout, buffered, goes to the same file
+count_grows() { if (( GROW > 0 )); then grown=$(( grown + $(grep -c '\[redlite-qwen4\] state grown' "$1") )); fi; }
 
 parity() {   # name, ids, extra arguments
   local name="$1" ids="$2"; shift 2
