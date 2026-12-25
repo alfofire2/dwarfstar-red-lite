@@ -1,0 +1,53 @@
+name: Hardware report
+description: What Red Lite did on your Mac, working or not
+title: "Hardware report: "
+body:
+  - type: markdown
+    attributes:
+      value: A report from a Mac we have not tested is useful even when everything works. Remove anything private (names, home paths) before you paste.
+  - type: input
+    id: mac_model
+    attributes:
+      label: Mac model and chip
+      placeholder: MacBook Air, Apple M2
+    validations:
+      required: true
+  - type: input
+    id: memory
+    attributes:
+      label: Unified memory (GiB)
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+    validations:
+      required: true
+  - type: input
+    id: model_file
+    attributes:
+      label: Model file
+      placeholder: Qwen3-Next-80B-A3B-Instruct-RedLite-F2.gguf
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command you ran
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: numbers
+    attributes:
+      label: Numbers and output
+      description: The --stats line or the server log lines, and what went wrong if something did
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of redlite doctor
+      render: shell

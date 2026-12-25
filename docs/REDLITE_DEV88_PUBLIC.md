@@ -23,6 +23,42 @@ JSON-LD text lines and the fit-check lines are read: a speed in a `div`, a `figc
 seen. `docs/MEMORY.md` holds no block with an M4 Pro speed, so its note is checked by a test of its own.
 `tests/test_site.py` now also checks `#fragment` links between built pages; it found no broken one.
 
+## G6
+
+Three community files, `SECURITY.md`, `CONTRIBUTING.md` and `.github/ISSUE_TEMPLATE/hardware-report.yml`, with
+`tests/test_community_files.py`; `NOTICE.md` gained the IQ2_XXS grid. Nothing measured. Line numbers are those of the
+commit that adds this section.
+
+| Text | Record that settles it |
+|---|---|
+| SECURITY: `redlite --version` | `redlite/cli.py:1059` |
+| SECURITY: no response time, fixes in the next release, only the latest supported | a decision, `docs/REDLITE_DEV88_PLAN_G_PUBLIC.md`, G6 |
+| SECURITY: `serve` and the native servers listen on 127.0.0.1, plain HTTP | `redlite/cli.py:1172`, `native/redlite_native_server.c:2515` |
+| SECURITY: the key covers every request but the two health paths | `native/redlite_native_server.c:1557-1558,1631` |
+| SECURITY: llama-server takes the key file, its web UI pages stay open | `redlite/cli.py:808-810`; `tools/server/server-http.cpp:328-356` of llama.cpp at 3a4d304 |
+| SECURITY: no `Origin` or `Host` check | `native/redlite_native_server.c`, request reading (no such header is read); not tried in a browser |
+| SECURITY: a key file with no key, release 0.11.0 and `main` | `docs/REDLITE_DEV88_SERVICE.md`, "Key file checks"; `redlite/cli.py` at `v0.11.0`, `_api_key_file` (it checks only that the file exists) |
+| SECURITY: which commands refuse beyond loopback | `redlite/cli.py:789-791,866-884`, `redlite/runner.py:308`, `native/redlite_native_server.c:2579-2580` |
+| SECURITY: `delegate` runs pi with the user's rights, `--cwd` is no sandbox | `redlite/worker.py:302-304` (pi with its tools, run in `--cwd`) |
+| SECURITY: third-party software | `NOTICE.md:10`, `redlite/model_catalog.py:136,162-167` |
+| CONTRIBUTING: `make test`, ruff, `local_ci.sh` | `Makefile:9`, `CLAUDE.md:34,36,152`, `scripts/dev/local_ci.sh:18-23` |
+| CONTRIBUTING: branch from `main`, no new dependency, one topic | `CLAUDE.md:25`, `docs/REDLITE_DEV88_PLAN.md:194`, the plan page's G6 |
+| CONTRIBUTING: llama.cpp an oracle, some data tables copied | `docs/REDLITE_DEV88_PLAN.md:195`, `NOTICE.md` |
+| CONTRIBUTING: the honesty rule | `CLAUDE.md:317,332`, `docs/REDLITE_DEV88_PLAN.md:134` |
+| NOTICE: the IQ2_XXS grid | `native/redmetal_exec.m:81-83`, `native/redlite_native_iq2_xxs.c:6`, `redlite/iq2_reference.py:9` |
+
+### Needs the owner
+
+- **Before this reaches `main`:** turn on private vulnerability reporting (repository Settings, Code security). It was
+  off when the reviewer asked GitHub (2026-12-25), so the link in `SECURITY.md` does not work and the file asks not to
+  open a public issue.
+- The issue form can be tried only once it is on the default branch.
+- `SECURITY.md` names `redlite service install`, which is on `main` and not in release 0.11.0.
+- A fault in one of the Red Lite quantized files is not third-party: whether `SECURITY.md` should ask for such reports.
+- `redlite serve --qwen4 --native --engine-args --host 0.0.0.0` still passes without a key: code, not changed here.
+  The same for an `Origin` or `Host` check in the native servers.
+- The README's "Problems?" does not link the hardware report form.
+
 ## G1
 
 Item numbers are those of the plan page. Line numbers in the sources are those of commit `21867bc`.
