@@ -50,7 +50,7 @@ MacBook Pro.
 - **A local OpenAI-compatible server:** tool calling for coding agents such as pi, two requests at once, steering,
   and prompt states saved to disk. For Qwen3-Coder-Next it drafts tokens from the conversation and verifies them
   exactly (prompt lookup): agent sessions decode 15–25 % faster with the same output (7–10 % on a 24 GiB Mac with the
-  4 GiB expert cache). From 0.11.0 the native servers also answer the Anthropic Messages API (`POST /v1/messages`).
+  4 GiB expert cache†). From 0.11.0 the native servers also answer the Anthropic Messages API (`POST /v1/messages`).
 - **Qwen4-35B-A3B as a local coding sub-agent** (from 0.10.0, measured on a 48 GiB Mac only): `redlite serve
   --qwen4`, and `redlite delegate` with a Claude Code skill, so that a planner plans and reviews while the local model
   writes. See *Qwen4-35B-A3B* under [Install](#install).
@@ -119,7 +119,7 @@ multi-token-prediction head. When it sits in `models/` and every expert is resid
 answer is **exactly** the one plain decoding gives, with any sampler. Typical gain: +8 % (creative prose) to
 +30 % (code, arithmetic). `--no-mtp` turns it off.
 
-**24 GiB Macs: raise the GPU limit for +42–66 %.** macOS lets the GPU use 17.76 GiB on a 24 GiB Mac, just under
+**24 GiB Macs: raise the GPU limit for +42–66 %.†** macOS lets the GPU use 17.76 GiB on a 24 GiB Mac, just under
 what every expert needs. `./bin/redlite gpu-limit` (dev79) raises it to the value the model in `models/` needs, with
 `sudo`; `--boot` keeps it at every restart (a LaunchDaemon) and `--off` restores the macOS default. The limit is a
 ceiling, not a reservation. `redlite chat` and `redlite serve --native` then keep every expert resident and use MTP
@@ -148,7 +148,7 @@ Details: `docs/REDLITE_DEV51_24GB_DECODE.md`, `docs/REDLITE_DEV55_LONG_CONTEXT_2
 - **Harder tasks on this repository** (dev62): Qwen3-Coder-Next passed 70 % and F2 50 %, against 83 % for the
   full-precision model through Qwen's API. For agents, use the coding model.
 - **Red Lite CF2** (dev63), the Qwen3-Coder-Next file of `redlite download coder`: 12 of 12 harder tasks on both the
-  M4 Pro 24 GiB and the M4 Max, against 7 and 10 for Bartowski's IQ2_XXS, with no task over 270 s.
+  M4 Pro 24 GiB and the M4 Max, against 7 and 10 for Bartowski's IQ2_XXS, with no task over 270 s.†
 - **A 64K context window** (dev65): on the M4 Max, CF2 passed 16 of 18 harder tasks with a 64K window and 10 of 18
   with 32K; the agent loses earlier turns when the window fills. `setup-pi` writes 64K. On a 24 GiB Mac 64K no longer
   fits next to every expert with the float KV cache, so the server streams experts from the SSD (slower).
@@ -278,13 +278,13 @@ model's own summary, the files it changed and the run's numbers.
   change after 29K tokens; `docs/REDLITE_DEV87_INDEXER.md`). With the opt-in `--kv f16` (K/V stored
   as half, not parity-exact, no faster) a 254K-token prompt at context 262144 peaks at 27.4 GiB and the three codes
   are found (`docs/REDLITE_DEV87_KV16.md`).
-- **Both engines on the same day (dev87, 2026-12-23, ISTA IQ3_S, macOS 27.3.1):** without drafts the native runtime
-  decodes code at 74.6 tok/s and llama.cpp at 76.2, with one draft 93 and 95, with two 98 and 111 (rewriting a file:
-  104 and 120). A three-token pass costs the native runtime about 28.5 ms and llama.cpp 24.5; one step and a
-  two-token pass cost the same on both. The xhard agent suite (ten tasks, 360 hidden tests) through the native server
-  at a 131072 context: 8 of 10 tasks twice; llama.cpp 7 and 8 of 10, at 96 to 100 tok/s of decode against 78 to 80.
-  The GPU energy per token is the same (0.41 to 0.44 J) and the whole Mac draws about 100 W under either. llama.cpp
-  stays the default; `--native` keeps the same ids at any draft count and restores prompts from `--state-dir`
+- **Both engines on the same day (dev87, 2026-12-23, M4 Max, ISTA IQ3_S, macOS 27.3.1):** without drafts the native
+  runtime decodes code at 74.6 tok/s and llama.cpp 3a4d304 at 76.2, with one draft 93 and 95, with two 98 and 111
+  (rewriting a file: 104 and 120). A three-token pass costs the native runtime about 28.5 ms and llama.cpp 24.5; one
+  step and a two-token pass cost the same on both. The xhard agent suite (ten tasks, 360 hidden tests) through the
+  native server at a 131072 context: 8 of 10 tasks twice; llama.cpp 7 and 8 of 10, at 96 to 100 tok/s of decode against
+  78 to 80. The GPU energy per token is the same (0.41 to 0.44 J) and the whole Mac draws about 100 W under either.
+  llama.cpp stays the default; `--native` keeps the same ids at any draft count and restores prompts from `--state-dir`
   (`docs/REDLITE_DEV87_ENGINES.md`).
 - Plan of the native port and all numbers: `docs/REDLITE_DEV86_QWEN4_PLAN.md`.
 
@@ -307,7 +307,7 @@ python3 scripts/dev/steer_extract.py $M --pos POS.txt --neg NEG.txt --layer 24 -
   - IQ2_XS experts on layers 40–47.
 - **Perplexity:** 16.370 (Bartowski's scheme) → 16.216 (E3, dev54) → **15.379 (F2)**.
 - **Answers identical to Qwen's API:** 2 / 4 / 5 of 235.
-- **Speed:** plain decode 3 % slower than E3; with MTP on a 24 GiB Mac as fast or faster.
+- **Speed:** plain decode 3 % slower than E3; with MTP on a 24 GiB Mac as fast or faster.†
 - `redlite download 24gb` fetches F2 (`e3` the previous file), and `redlite chat` prefers it.
 - Details: `docs/REDLITE_DEV54_QUANT_MIX.md`, `docs/REDLITE_DEV58_DENSE_PRECISION.md`.
 - **Higher quality on 24 GiB** (dev61): the 48 GiB file (`redlite download 48gb`, IQ3_XXS, perplexity 14.29)
@@ -358,7 +358,7 @@ Yes, this one. Qwen3-Next-80B-A3B is a sparse mixture of experts: a token uses a
 - **Default:** Red Lite keeps about 1.4 GiB of dense weights and a 4 GiB expert cache in memory and reads the rest
   from the SSD. That gives 34 tok/s on an M4 Pro 24 GiB with F2 (4 October 2026)†, with nothing to configure.
 - **Raised GPU limit:** with `sudo` (see *24 GiB Macs* above) every expert stays on the GPU: 45 tok/s, 49–58 with
-  MTP.
+  MTP.†
 
 **How is it different from DwarfStar?**
 [DwarfStar](https://dwarfstar.sh/) ([antirez/ds4](https://github.com/antirez/ds4)) by Salvatore Sanfilippo runs

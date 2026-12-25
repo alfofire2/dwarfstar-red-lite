@@ -34,9 +34,13 @@ DATED = re.compile(r"†|no longer available")
 HEADLINES = (("README.md", "An 80B model on a 24 GiB MacBook Pro"), ("README.md", "llama.cpp,** at pinned"),
              ("README.md", "48 GiB, every expert resident"), ("site/index.html", "Red Lite 0.5.0 decoded"),
              ("site/index.html", "Against llama.cpp 7798007a2"), ("site/index.html", "Prefill at 1,100"),
-             ("site/index.html", "about 105 tok"))
-# 24 GiB speeds whose block does not name the machine: found by these words, in whichever public page holds them
-DATED_PLACES = ("controlled sweep completed all three depths", "Interactive Metal inference succeeded")
+             ("site/index.html", "about 105 tok"), ("site/index.html", "llama.cpp's 76.2"),
+             ("README.md", "Both engines on the same day"))
+# 24 GiB speeds that MEM24 and SPEED cannot see (the block does not name the machine, or gives a percentage or a time):
+# found by these words, in whichever public page holds them. A new sentence of this kind needs its words here.
+DATED_PLACES = ("controlled sweep completed all three depths", "Interactive Metal inference succeeded",
+                "Raised GPU limit:", "raise the GPU limit for", "on a 24 GiB Mac with the", "with MTP on a 24 GiB Mac",
+                "no task over 270 s")
 _spec = importlib.util.spec_from_file_location("build_site", ROOT / "scripts" / "dev" / "build_site.py")
 build_site = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(build_site)      # markdown-it is imported inside its main() only

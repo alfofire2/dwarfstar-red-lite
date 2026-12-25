@@ -11,9 +11,12 @@ reader has not yet checked the items against their sources (the plan asks for on
 
 `tests/test_public_text.py` fails when an old sentence comes back, when a documented `redlite` command no longer
 parses, when the launcher quick start names another file than the one it downloads, when a source quick start loses its
-clone line or when the runtime table stops limiting Qwen4 to the M4 Max. It also fails when a public page quotes an
-M4 Pro speed without its mark and note (in Markdown each top-level list item and each table row is taken on its own;
-nested sub-items share their parent's mark), or when a headline comparison loses its llama.cpp commit or its date.
+clone line or when the runtime table stops limiting Qwen4 to the M4 Max. It also fails when a block that names the
+M4 Pro and holds a tok/s figure or a benchmark table row lacks its mark and note (in Markdown each top-level list item
+and each table row is taken on its own; nested sub-items share their parent's mark), or when a headline comparison
+loses its llama.cpp commit or its date. A 24 GiB speed whose block does not name the M4 Pro, or that is given as a
+percentage or a time, is not found this way: the known ones are listed by their words in `DATED_PLACES`, and a new one
+goes unnoticed until its words are added there.
 `tests/test_site.py` now also checks `#fragment` links between built pages; it found no broken one.
 
 ## G1
@@ -95,14 +98,15 @@ the machine to 2026-12-20). No number was measured. Line numbers below are those
 | README:377-379; site:46, 650-652 | llama.cpp's own expert cache, `--moe-cache-mib`, is in none of these numbers | pinned checkout `.deps/llama.cpp-qwen4/common/arg.cpp:2764` (main checkout, not in git); no file under `redlite/` passes the option |
 | README:443-446 | 90.9 against 69.3 the same day (0.9.2, 8 October), in 0.5.0 86.2 against 72.5; 97 tok/s with MTP in 0.5.0 | `benchmarks/charts.json:8,42-44,56`, `m4max-48gb-dev45-mtp.json:15`, `CHANGELOG.md:789` |
 | site:42 | F2, 4 October 2026, the limit raised with sudo | as row 1 |
-| site:54, 594-595, 668 | about 105 tok/s on code with UD-Q4_K_XL is llama.cpp 3a4d304, December 2026, M4 Max | `docs/REDLITE_DEV86_QWEN4_PLAN.md:671,720` |
+| site:54, 594-595, 668 | about 105 tok/s on code with UD-Q4_K_XL is llama.cpp 3a4d304, December 2026, M4 Max | `benchmarks/m4max-dev86-qwen4-speculation.json:130-133`, `docs/REDLITE_DEV86_SUBAGENT.md:278`, `docs/REDLITE_DEV86_QWEN4_PLAN.md:39` (105.9 and 106 on UD-Q4_K_XL), `third_party/README.md:12-14` |
 | site:543-545 | M4 Pro rows dated 4 October 2026 | `benchmarks/m4pro-dev61-streaming.json:3,86-97`, `m4max-48gb-dev58-dense-precision.json:3,75-80` |
 | site:544 | prefill of F2 with every expert resident: "not recorded" instead of "~360" | no record. The 360 in `benchmarks/m4max-48gb-0.5.0.json:16` is the 4 GiB cache; F2's 350 and 367 are too (`docs/REDLITE_DEV61_STREAMING_24GB.md:52-58`) |
 | site:546-547 | M4 Max rows are release 0.5.0 (the 97 with MTP is its dev45 milestone) | `benchmarks/m4max-48gb-0.5.0.json:3,7-8`, `m4max-48gb-dev45-mtp.json:15` |
 | site:551-556 | llama.cpp commit and both dates, then the note | as row "README:375-379" |
-| README:47, 64, 127, 145, 159, 314, 454, 456, 521, 522, 528, 568, 650, 826; site:915-916 | the dagger only, no number changed | the block quotes an M4 Pro speed |
+| README:47, 53, 64, 122, 127, 145, 151, 158, 310, 314, 361, 454, 456, 521, 522, 528, 568, 650, 826; site:915-916 | the dagger only, no number changed | the block quotes an M4 Pro speed |
 | `docs/FINDINGS.md:13`, `docs/MEMORY.md:40` | the note | as the first paragraph |
 | site:544, 642-643 | the F2 row with every expert resident and the visible 24 GB answer say the limit is raised with `sudo`; the answer also names F2 and 4 October 2026 | `README.md:123-124,360`, `benchmarks/m4pro-dev61-streaming.json:3,33-44` |
+| README:281-282; site:616-617 | the same-day comparison names llama.cpp 3a4d304 and the M4 Max | `benchmarks/m4max-dev87-qwen4-engines.json:10`, `docs/REDLITE_DEV87_ENGINES.md:11`; M4 Max in the record's file name |
 
 README:448-454 also got the dagger and the words "M4 Pro" on the IQ2_XXS bullet
 (`benchmarks/m4pro-dev77-093.json:2-4` names the machine of release 0.9.3's numbers).
@@ -118,6 +122,11 @@ line, except 127,390 and 22 (`docs/REDLITE_DEV65_LONG_CONTEXT_AGENTS.md:35`) and
 
 - site, the Qwen4 answer (visible and JSON-LD) now reads "a pinned llama.cpp (llama.cpp 3a4d304, ...)". The wording
   is the plan page's; dropping the second "llama.cpp" is an edit of taste.
+- `docs/REDLITE_DEV86_QWEN4_PLAN.md:720` calls the 105.2 tok/s run UD-Q4_K_XL; that run was llama.cpp on ISTA IQ3_S
+  (the same page, lines 371-383, and `CHANGELOG.md:609-610`). UD-Q4_K_XL has its own figures, 97.8 in one run and
+  105.9 in another on code (`docs/REDLITE_DEV86_SUBAGENT.md:268,278`), so the site's "about 105" is the higher one.
+- site:573-579: "agent sessions decode 15-25 % faster" is an M4 Max figure (`docs/FINDINGS.md:368-369`) in a
+  paragraph whose only named machine is the M4 Pro.
 - The launcher's preset table in the README has no dagger of its own: the sentence above it carries the mark.
 - `docs/img/decode_m4pro.svg` is generated and carries no date inside the picture; the alt text and the note do.
 - The plan's sentence "llama.cpp has since gained its own MoE expert cache" is about llama.cpp at the Qwen4 pin. No

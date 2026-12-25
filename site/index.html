@@ -613,11 +613,11 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
             to the OpenAI one, and session state on disk: with <code>--state-dir</code> a request whose 7,168-token
             prefix was stored got its first token in 0.3 to 1.2 s instead of 9.7 to 22, after a restart or after
             another conversation; a new question on the same system prompt took 2.3 to 4.8 s.</p>
-          <p>On 23 December 2026, with both engines on ISTA-DASLab's IQ3_S, it decoded code at 74.6 tok/s against
-            llama.cpp's 76.2 with no draft, 93 against 95 with one and 98 against 111 with two. On the ten hard tasks
-            it passed 8 and 8 of 10 with one draft, against llama.cpp's 7 and 8; later native runs with two drafts
-            passed 6 to 10, so a single run moves by about two tasks and neither engine is ahead. llama.cpp is still
-            faster with two drafts and in agent work, and stays the default.</p>
+          <p>On 23 December 2026, on an M4 Max 48 GB with both engines on ISTA-DASLab's IQ3_S, it decoded code at 74.6 tok/s
+            against llama.cpp's 76.2 (commit 3a4d304) with no draft, 93 against 95 with one and 98 against 111 with
+            two. On the ten hard tasks it passed 8 and 8 of 10 with one draft, against llama.cpp's 7 and 8; later
+            native runs with two drafts passed 6 to 10, so a single run moves by about two tasks and neither engine is
+            ahead. llama.cpp is still faster with two drafts and in agent work, and stays the default.</p>
         </div>
         <div class="figs">
           <figure><img src="img/qwen4_xhard.svg" alt="Hidden tests passed by five Qwen4 builds on the ten-task xhard suite, two runs on the M4 Max: every build passed 7 to 9 tasks per run" loading="lazy">
