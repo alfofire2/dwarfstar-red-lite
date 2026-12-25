@@ -14,11 +14,14 @@
  * After a reset the Metal backend must reproduce its first run bit for bit.
  */
 
+#define _DARWIN_C_SOURCE 1   /* libproc.h */
 #include "redlite_native_qwen4_private.h"
 #include "redlite_native_qwen4_fixture.h"
 #include "redlite_native_engine_internal.h"
 
+#include <libproc.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -731,6 +734,60 @@ out:
     rl_qwen4_metal_close(m);
     rl_qwen4_close(m);
     return rc;
+}
+
+/*
+ * dev88: a closed model leaves nothing behind. Three cycles of open, prefill, mark, rewind, save and close at a context of
+ * 65536 positions, on a thread without an autorelease pool as the server's worker is; after each close the process's
+ * footprint must come back to within 96 MiB of the start. It did not twice over: the reference's K/V, freed blocks malloc
+ * kept and the next calloc cleared, and the state's buffers, autoreleased by `.contents` (295 and 319 MiB stayed here).
+ * Runs first: blocks an earlier check left with malloc would be part of the start.
+ */
+static double footprint_mib(void) {
+    struct rusage_info_v4 r;
+    return proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&r) ? -1.0 : (double)r.ri_phys_footprint / 1048576.0;
+}
+
+static void *footprint_run(void *arg) {
+    const char *path = (const char *)arg;
+    static float lg[VOCAB];
+    char err[512] = "";
+    uint32_t toks[13];
+    for (uint32_t i = 0; i < 13; ++i) toks[i] = test_token(i);
+    const double base = footprint_mib();
+    double worst = 0.0;
+    for (uint32_t k = 0; k < 3; ++k) {
+        rl_qwen4 *m = NULL;
+        char *blob = NULL;
+        size_t len = 0;
+        FILE *f = open_memstream(&blob, &len);
+        const int ok = f && rl_qwen4_open(path, NULL, 65536, 4, &m, err, sizeof(err)) && rl_qwen4_metal_open(m, 64u, err, sizeof(err)) &&
+            rl_qwen4_metal_prefill(m, toks, 13, lg, NULL, err, sizeof(err)) && rl_qwen4_metal_mark(m, err, sizeof(err)) &&
+            rl_qwen4_metal_step(m, 1u, lg, NULL, err, sizeof(err)) && rl_qwen4_metal_rewind(m, err, sizeof(err)) &&
+            rl_qwen4_metal_state_save(m, 0, f, err, sizeof(err));
+        if (f) fclose(f);
+        free(blob);
+        rl_qwen4_metal_close(m);
+        rl_qwen4_close(m);
+        if (!ok) { fprintf(stderr, "qwen4 metal test failed: footprint, cycle %u: %s\n", k, err); return NULL; }
+        double left = footprint_mib() - base;   /* the driver gives the buffers back a moment later */
+        for (int i = 0; i < 100 && left > 96.0; ++i) { usleep(100000); left = footprint_mib() - base; }
+        if (base < 0.0 || left > 96.0) { fprintf(stderr, "qwen4 metal test failed: footprint, cycle %u: %.0f MiB stay after the close\n", k, left); return NULL; }
+        if (left > worst) worst = left;
+    }
+    printf("redlite-qwen4 Metal footprint test: OK (3 cycles at 65536 positions, at most %.0f MiB above the start after a close)\n", worst);
+    return arg;
+}
+
+static int footprint_check(void) {
+    char path[256];
+    pthread_t t;
+    void *ok = NULL;
+    CHECK(rl_qwen4_fixture_temp_path(path, sizeof(path)) && rl_qwen4_fixture_write(path, "qwen4exp", &fixture, 0u), "cannot write the fixture");
+    const int ran = pthread_create(&t, NULL, footprint_run, path) == 0 && pthread_join(t, &ok) == 0;
+    rl_qwen4_fixture_temp_remove(path);
+    CHECK(ran, "no thread");
+    return ok ? 0 : 1;
 }
 
 /*
@@ -1510,6 +1567,7 @@ int main(int argc, char **argv) {
         printf("wrote %s (vocabulary %d)\n", argv[2], VOCAB);
         return 0;
     }
+    if (footprint_check()) return 1;
     for (int half = 0; half < 2; ++half) {
         setenv("RL_QWEN4_KV_F16", half ? "1" : "0", 1);
         rl_kv_set_half(half);

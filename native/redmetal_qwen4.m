@@ -1118,6 +1118,13 @@ static int q4m_blk_score(Q4Metal *g, const rl_qwen4_info *in, uint32_t n, uint32
     return 1;
 }
 
+/* dev88: a buffer's host pointer, for code outside every autorelease pool. ARC retains and autoreleases the object a method
+ * that returns an inner pointer is sent to; the server's worker thread has no pool, so there `b.contents` kept each buffer
+ * until the thread ended (a saved state: the K/V, 6.4 GiB at 131072 positions after each unload). */
+static void *q4m_host(id<MTLBuffer> b) {
+    @autoreleasepool { return b.contents; }
+}
+
 static void q4m_free_engine(rl_metal_engine *e) {
     if (!e) return;
     e->p_rows_f32 = e->p_rows_q8 = e->p_rows_q4k = e->p_rows_q5k = e->p_rows_q6k = e->p_rows_iq2xxs = e->p_rows_iq3 = nil;
@@ -1188,10 +1195,10 @@ void rl_qwen4_metal_reset(rl_qwen4 *m) {
     /* the K/V and indexer caches are only read below the position, so they need no clearing */
     for (uint32_t l = 0; l < in->n_layer; ++l) {
         const q4m_layer *t = &g->layers[l];
-        if (t->conv_state) memset(t->conv_state.contents, 0, t->conv_state.length);
-        if (t->rec_state) memset(t->rec_state.contents, 0, t->rec_state.length);
+        if (t->conv_state) memset(q4m_host(t->conv_state), 0, t->conv_state.length);
+        if (t->rec_state) memset(q4m_host(t->rec_state), 0, t->rec_state.length);
     }
-    memset(g->ple_ring.contents, 0, g->ple_ring.length);
+    memset(q4m_host(g->ple_ring), 0, g->ple_ring.length);
     for (uint32_t i = 0; i < RL_QWEN4_MAX_NGRAM; ++i) g->prev[i] = -1;
     g->position = 0; g->ple_pos = 0; g->reject_ok = 0; g->mark_ok = 0;
 }
@@ -1207,7 +1214,7 @@ static size_t q4m_mark_walk(rl_qwen4 *m, uint8_t *blob, int restore) {
         else if (m->layers[l].recurrent) { bufs[0] = g->layers[l].conv_state; bufs[1] = g->layers[l].rec_state; }
         for (int k = 0; k < 2; ++k) {
             if (!bufs[k]) continue;
-            if (blob) { if (restore) memcpy(bufs[k].contents, blob + at, bufs[k].length); else memcpy(blob + at, bufs[k].contents, bufs[k].length); }
+            if (blob) { if (restore) memcpy(q4m_host(bufs[k]), blob + at, bufs[k].length); else memcpy(blob + at, q4m_host(bufs[k]), bufs[k].length); }
             at += bufs[k].length;
         }
     }
@@ -1354,14 +1361,14 @@ static int q4m_state_walk(rl_qwen4 *m, uint32_t pos, int with_mtp, FILE *f, int 
     const size_t kvw = (size_t)in->n_head_kv * in->head_dim * g->kv_elem, ix = (size_t)in->idx_dim * 4u;
     for (uint32_t l = 0; l < in->n_layer + (with_mtp ? 1u : 0u); ++l) {
         const q4m_layer *t = &g->layers[l];
-        if (t->conv_state && !(q4m_seg(f, load, hash, total, t->conv_state.contents, t->conv_state.length) &&
-                               q4m_seg(f, load, hash, total, t->rec_state.contents, t->rec_state.length))) return 0;
-        if (t->kcache && !(q4m_seg(f, load, hash, total, t->kcache.contents, (size_t)pos * kvw) &&
-                           q4m_seg(f, load, hash, total, t->vcache.contents, (size_t)pos * kvw) &&
-                           q4m_seg(f, load, hash, total, t->idx_raw.contents, (size_t)pos * ix) &&
-                           q4m_seg(f, load, hash, total, t->idx_pool.contents, (size_t)(pos / in->kpool) * ix))) return 0;
+        if (t->conv_state && !(q4m_seg(f, load, hash, total, q4m_host(t->conv_state), t->conv_state.length) &&
+                               q4m_seg(f, load, hash, total, q4m_host(t->rec_state), t->rec_state.length))) return 0;
+        if (t->kcache && !(q4m_seg(f, load, hash, total, q4m_host(t->kcache), (size_t)pos * kvw) &&
+                           q4m_seg(f, load, hash, total, q4m_host(t->vcache), (size_t)pos * kvw) &&
+                           q4m_seg(f, load, hash, total, q4m_host(t->idx_raw), (size_t)pos * ix) &&
+                           q4m_seg(f, load, hash, total, q4m_host(t->idx_pool), (size_t)(pos / in->kpool) * ix))) return 0;
     }
-    return q4m_seg(f, load, hash, total, g->ple_ring.contents, g->ple_ring.length);
+    return q4m_seg(f, load, hash, total, q4m_host(g->ple_ring), g->ple_ring.length);
 }
 
 uint64_t rl_qwen4_metal_state_size(rl_qwen4 *m, uint32_t position, int with_mtp) {
@@ -1437,22 +1444,22 @@ int rl_qwen4_metal_to_cpu(rl_qwen4 *m, char *error, size_t cap) {
         const size_t i = m->layers[l].index;
         if (m->layers[l].recurrent) {
             const size_t c = t->conv_state.length / sizeof(float), r = t->rec_state.length / sizeof(float);
-            memcpy(m->conv + i * c, t->conv_state.contents, c * sizeof(float));
-            memcpy(m->rec + i * r, t->rec_state.contents, r * sizeof(float));
+            memcpy(m->conv + i * c, q4m_host(t->conv_state), c * sizeof(float));
+            memcpy(m->rec + i * r, q4m_host(t->rec_state), r * sizeof(float));
         } else {
             if (g->kv_elem == 2u) {
-                const __fp16 *k = (const __fp16 *)t->kcache.contents, *v = (const __fp16 *)t->vcache.contents;
+                const __fp16 *k = (const __fp16 *)q4m_host(t->kcache), *v = (const __fp16 *)q4m_host(t->vcache);
                 for (size_t j = 0; j < P * kvw; ++j) { m->kcache[i * in->context * kvw + j] = k[j]; m->vcache[i * in->context * kvw + j] = v[j]; }
             } else {
-                memcpy(m->kcache + i * in->context * kvw, t->kcache.contents, P * kvw * sizeof(float));
-                memcpy(m->vcache + i * in->context * kvw, t->vcache.contents, P * kvw * sizeof(float));
+                memcpy(m->kcache + i * in->context * kvw, q4m_host(t->kcache), P * kvw * sizeof(float));
+                memcpy(m->vcache + i * in->context * kvw, q4m_host(t->vcache), P * kvw * sizeof(float));
             }
-            memcpy(m->idx_raw + i * in->context * D, t->idx_raw.contents, P * D * sizeof(float));
-            memcpy(m->idx_pool + i * (in->context / in->kpool) * D, t->idx_pool.contents, P / in->kpool * D * sizeof(float));
+            memcpy(m->idx_raw + i * in->context * D, q4m_host(t->idx_raw), P * D * sizeof(float));
+            memcpy(m->idx_pool + i * (in->context / in->kpool) * D, q4m_host(t->idx_pool), P / in->kpool * D * sizeof(float));
         }
     }
     for (uint32_t h = 0; h < g->ple_hist; ++h)   /* the ring's slot ple_pos is the oldest input; the reference keeps them oldest first */
-        memcpy(m->ple_hist + h * W, (const float *)g->ple_ring.contents + (g->ple_pos + h) % g->ple_hist * W, W * sizeof(float));
+        memcpy(m->ple_hist + h * W, (const float *)q4m_host(g->ple_ring) + (g->ple_pos + h) % g->ple_hist * W, W * sizeof(float));
     memcpy(m->prev, g->prev, sizeof(m->prev));
     m->position = g->position;
     return 1;
@@ -3327,7 +3334,7 @@ int rl_qwen4_metal_verify(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float
         if (!g->ring_v) { snprintf(error, cap, "out of memory"); return 0; }
         g->ple_pos_v = g->ple_pos;
         for (uint32_t r = 1; r < n; ++r)
-            memcpy(g->ring_v + (r - 1u) * W, (const float *)g->ple_ring.contents + (size_t)((g->ple_pos + r) % g->ple_hist) * W, W * sizeof(float));
+            memcpy(g->ring_v + (r - 1u) * W, (const float *)q4m_host(g->ple_ring) + (size_t)((g->ple_pos + r) % g->ple_hist) * W, W * sizeof(float));
     }
     rl_qwen4_trace tr[3];
     memset(tr, 0, sizeof(tr));
@@ -3362,7 +3369,7 @@ int rl_qwen4_metal_take_back(rl_qwen4 *m, uint32_t rows, char *error, size_t cap
     if (in->ple_heads) {
         const size_t W = (size_t)in->hc * in->hidden;
         for (uint32_t r = kept + rows - 1u; r >= kept; --r)
-            memcpy((float *)g->ple_ring.contents + (size_t)((g->ple_pos_v + r) % g->ple_hist) * W, g->ring_v + (r - 1u) * W, W * sizeof(float));
+            memcpy((float *)q4m_host(g->ple_ring) + (size_t)((g->ple_pos_v + r) % g->ple_hist) * W, g->ring_v + (r - 1u) * W, W * sizeof(float));
         g->ple_pos = (g->ple_pos_v + kept) % g->ple_hist;
     }
     g->position -= rows;   /* the rows' K/V and indexer keys are overwritten by the next steps, their blocks pooled again */
@@ -3398,7 +3405,7 @@ uint64_t rl_qwen4_metal_state_hash(rl_qwen4 *m) {
         id<MTLBuffer> bufs[2] = {nil, nil};
         if (l == m->info.n_layer) bufs[0] = g->ple_ring;
         else if (m->layers[l].recurrent) { bufs[0] = g->layers[l].conv_state; bufs[1] = g->layers[l].rec_state; }
-        for (int k = 0; k < 2; ++k) if (bufs[k]) h = q4m_hash(h, bufs[k].contents, bufs[k].length);
+        for (int k = 0; k < 2; ++k) if (bufs[k]) h = q4m_hash(h, q4m_host(bufs[k]), bufs[k].length);
     }
     const uint32_t pos[2] = { g->position, g->ple_pos };
     h = q4m_hash(h, g->prev, sizeof(g->prev));

@@ -16,6 +16,9 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <sys/mman.h>
+#endif
 #include <time.h>
 
 static double q4_now_ms(void) {
@@ -703,6 +706,30 @@ static size_t q4_state_floats(const rl_qwen4_info *in, size_t *conv, size_t *rec
     return *conv + *rec + 2u * *kv + *raw + *pool + *hist;
 }
 
+/* Zero pages for the K/V and the indexer's keys: they cost memory only once the reference steps (the Metal backend has its
+ * own). On macOS from the kernel and straight back to it: malloc keeps a freed block, counted as this process's memory, and
+ * the calloc of the next open clears it, so the second open in a process paid for all of them, 6.4 GiB at 131072 positions
+ * (dev88, redlite-qwen4-server --idle-unload). */
+static float *q4_pages(size_t floats) {
+    if (!floats) floats = 1u;
+#ifdef __APPLE__
+    if (floats > SIZE_MAX / sizeof(float)) return NULL;
+    void *p = mmap(NULL, floats * sizeof(float), PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    return p == MAP_FAILED ? NULL : (float *)p;
+#else
+    return (float *)calloc(floats, sizeof(float));
+#endif
+}
+
+static void q4_pages_free(float *p, size_t floats) {
+#ifdef __APPLE__
+    if (p) munmap(p, (floats ? floats : 1u) * sizeof(float));
+#else
+    (void)floats;
+    free(p);
+#endif
+}
+
 void rl_qwen4_reset(rl_qwen4 *m) {
     size_t conv, rec, kv, raw, pool, hist;
     q4_state_floats(&m->info, &conv, &rec, &kv, &raw, &pool, &hist);
@@ -718,7 +745,12 @@ void rl_qwen4_close(rl_qwen4 *m) {
     if (!m) return;
     for (uint32_t i = 0; i < m->n_owned; ++i) free(m->owned[i]);
     free(m->owned);
-    free(m->conv); free(m->rec); free(m->kcache); free(m->vcache); free(m->idx_raw); free(m->idx_pool); free(m->ple_hist);
+    free(m->conv); free(m->rec); free(m->ple_hist);
+    if (m->kcache || m->vcache || m->idx_raw || m->idx_pool) {   /* allocated last: the info is complete */
+        size_t conv, rec, kv, raw, pool, hist;
+        q4_state_floats(&m->info, &conv, &rec, &kv, &raw, &pool, &hist);
+        q4_pages_free(m->kcache, kv); q4_pages_free(m->vcache, kv); q4_pages_free(m->idx_raw, raw); q4_pages_free(m->idx_pool, pool);
+    }
     if (m->ple_separate) rl_gguf_model_close(&m->ple_gguf);
     rl_gguf_model_close(&m->gguf);
     free(m);
@@ -923,9 +955,8 @@ int rl_qwen4_open(const char *path, const char *ple_path, uint32_t context, int 
         size_t conv, rec, kv, raw, pool, hist;
         q4_state_floats(in, &conv, &rec, &kv, &raw, &pool, &hist);
         m->conv = (float *)malloc(conv * sizeof(float)); m->rec = (float *)malloc(rec * sizeof(float));
-        /* calloc: pages of the reference's K/V cost memory only once the reference steps (the Metal backend has its own) */
-        m->kcache = (float *)calloc(kv, sizeof(float)); m->vcache = (float *)calloc(kv, sizeof(float));
-        m->idx_raw = (float *)calloc(raw, sizeof(float)); m->idx_pool = (float *)calloc(pool ? pool : 1u, sizeof(float));
+        m->kcache = q4_pages(kv); m->vcache = q4_pages(kv);
+        m->idx_raw = q4_pages(raw); m->idx_pool = q4_pages(pool);
         m->ple_hist = (float *)malloc(hist * sizeof(float));
         if (!m->conv || !m->rec || !m->kcache || !m->vcache || !m->idx_raw || !m->idx_pool || !m->ple_hist) { snprintf(error, cap, "state allocation failed"); goto fail; }
         rl_qwen4_reset(m);
