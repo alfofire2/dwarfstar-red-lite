@@ -108,10 +108,31 @@ the effort table, the 400; `test_both_servers_have_the_same_overflow_rule` reads
 `tests/test_native_server_anthropic.py`. The fake with `--tool-format qwen4` now refuses an unknown effort, as the real
 backend does.
 
+## A4. Usage
+
+`/v1/messages` reports the prompt in two parts, everywhere in this shape:
+
+`{"input_tokens":I,"cache_creation_input_tokens":0,"cache_read_input_tokens":C,"output_tokens":O}`
+
+`C` is the prompt tokens reused from the state the server held (or restored from `--state-dir`) and `I` the rest, so
+`I + C` is the whole prompt. `cache_creation_input_tokens` is always 0.
+
+`message_start` carries `I` and `C` when the prompt is already counted as the headers go out, with `output_tokens` 0.
+When the headers went out earlier (a ping while the request was queued), both are 0. `message_delta` always has the
+final values, so a client should take them from there. So that a ping sent during the prefill carries them, the Qwen4
+server now sets the reused count before the prefill, not after it.
+
+`/v1/chat/completions` usage is unchanged, `prompt_tokens_details.cached_tokens` included, and stays on the finish
+chunk. With `stream_options: {"include_usage": true}` one more chunk follows it, with `"choices":[]` and the same usage,
+before `data: [DONE]`. `stream_options` of any other shape is ignored.
+
+Tests, against the fake backend: the A4 block of `tests/test_native_server_clients.py`, and one more condition in the
+server's `--selftest`. The Qwen4 server's moved line is in no test: it needs a model.
+
 ## Scope boundary
 
-Implemented: A1, A2, A3. Tested without a model, on the Apple M4 Max (CPU only): the protocol tests above, all
-`tests/test_native_server*.py` (for A2 also against an ASan and UBSan build of the fake server; not repeated for A3), `make test`, and the
+Implemented: A1, A2, A3, A4. Tested without a model, on the Apple M4 Max (CPU only): the protocol tests above, all
+`tests/test_native_server*.py` (for A2 and A4 also against an ASan and UBSan build of the fake server; not repeated for A3), `make test`, and the
 build of the two real servers. Not run: a real model, a real
 client, `scripts/dev/local_ci.sh` (the track runs it once before the branch is handed over). Nothing was measured.
 
@@ -128,6 +149,8 @@ client, `scripts/dev/local_ci.sh` (the track runs it once before the branch is h
   documentation lists for compaction; `redlite-server` no longer refuses a request whose `max_tokens` goes past the
   context: the answer stops at its end, as on the Qwen4 server; the Qwen4 server accepts the efforts minimal, medium
   and max.
+- `/v1/messages` usage separates reused prompt tokens (`cache_read_input_tokens`) from new ones: `input_tokens` alone is
+  no longer the whole prompt; `stream_options.include_usage` is honoured.
 
 ### CLAUDE.md
 
