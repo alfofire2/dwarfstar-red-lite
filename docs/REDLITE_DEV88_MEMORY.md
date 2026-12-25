@@ -6,14 +6,18 @@ Work of [REDLITE_DEV88_PLAN_C_MEMORY.md](REDLITE_DEV88_PLAN_C_MEMORY.md). Everyt
 ## Scope boundary
 
 - **Implemented:** C0, `scripts/dev/metal_buffer_probe.m` and `scripts/dev/qwen4_ctx_mem.py`; C1, four memory fixes in
-  `native/redmetal_qwen4.m` ("Four fixes" below). The state does not grow yet.
+  `native/redmetal_qwen4.m` ("Four fixes" below); C2, a state that grows in steps of `RL_QWEN4_GROW` positions ("How the
+  state grows"). **It is opt-in:** unset, the state has the whole context at open, as before. Two of the plan's memory limits
+  for a full context did not hold ("Memory"). The state never shrinks while the model is loaded.
 - **Tested without a model:** `python3 scripts/dev/qwen4_ctx_mem.py --selftest`; each of the four fixes in
-  `redlite-qwen4-metal-test`, with K and V in float32 and in half.
+  `redlite-qwen4-metal-test`, with K and V in float32 and in half; the growth, its failures included, in the same test. With
+  K and V in half (`--kv f16`) the growth was tested without a model only.
 - **Measured:** the probe (a 1024 MiB buffer three times, 256 and 2048 MiB once each, and one run from a warm baseline) and
-  the memory runner on ISTA-DASLab IQ3_S at context 131072: one baseline run, two after the four fixes. These are field
-  observations.
-- **Not done for C1 alone:** the three real-model checks against the CPU reference and the server's. They run once, at the
-  end of C2, on both packages.
+  the memory runner on ISTA-DASLab IQ3_S at context 131072: one baseline run, two after the four fixes, and the runs of
+  "Memory" below. These are field observations, with K and V in float32.
+- **Checked on the real model** at the end of C2, for both packages: the parity checks against the CPU reference and the two
+  server checks ("Checks").
+- **Not covered:** one machine and one model file. Nothing here says anything about a Mac of 24 GiB.
 
 ## What a shared buffer costs
 
@@ -145,6 +149,120 @@ grows, and is nothing once a full chunk ends past position 114688. The answer an
 text in all three runs. The Mac slept for 16 minutes in the middle of run `c1`, so its times mean nothing; `c1b` repeats
 it on an awake Mac.
 
+## How the state grows
+
+The four buffers of every attention layer and of the MTP block (K rows, V rows, the indexer's raw keys, its pooled blocks)
+have room for a number of positions, the capacity, instead of the whole context. `q4m_grow` in `native/redmetal_qwen4.m`
+raises it. `RL_QWEN4_GROW=N` is the step in positions. Unset or 0, the whole context at open as before. The step measured
+below is 16384, which was the default while the checks and measurements ran.
+
+- **Size.** The capacity is what a pass needs rounded up to a multiple of the step, at most the context. Each buffer keeps
+  the formula it had, with the capacity in place of the context, and its spare rows (32 on K and V, 33 on the pooled
+  blocks), which kernels read.
+- **Order.** First the K/V steps of the MTP block still in flight are waited for. Then, one buffer at a time: the longer
+  buffer is made, the whole old one is copied into it by a blit on the GPU, it takes the old one's place, the old one is
+  released. The whole buffer is copied because the MTP block writes at and after the trunk's position.
+- **The MTP block.** Its rows are copied only once the block has run or a state with its rows was loaded. Before that they
+  hold nothing, and copying zeros would make them resident: up to 0.58 GiB at 131072 in a server without `--mtp`.
+- **Where.** At open (one step), before a pass that ends past the capacity, before a stored state is read, and in
+  `rl_qwen4_metal_reserve`, which makes room ahead of time. No kernel, offset or state file changed.
+- **A failure** returns `attention cache allocation failed (N positions)` and leaves the session as it was, at its old
+  capacity and position. Buffers already replaced stay longer, and the next grow skips them. What the server does with it is
+  unchanged: the request ends with an error, and a stored state whose load fails is deleted.
+
+`RL_QWEN4_GROW_LOG=1` prints one line per grow. For tests, `RL_QWEN4_GROW_MAX=N` refuses a grow past N positions and
+`RL_QWEN4_GROW_FAIL=K` makes the K-th buffer of a grow fail. `rl_qwen4_metal_stats` has `state_positions`, `state_grows`,
+`state_bytes` and `state_copied`.
+
+## Checks
+
+Without a model:
+
+| Command | Last line, or what it shows |
+|---|---|
+| `scripts/build_qwen4_metal.sh` | `Built .../redlite-qwen4-metal-test`, three runs, the third with `RL_QWEN4_GROW=8` |
+| `scripts/dev/local_ci.sh` | `LOCAL CI: PASS`; `Metal state growth test ... OK` and `Metal state growth failure test: OK` 12 times each |
+
+`grow_check` makes the same calls with the whole context from the start and with a step of 8 in a context of 45: chunks, MTP
+fills, steps, verify passes that straddle a grow, a rewind past two grows, a state saved and loaded after a restart, the last
+position. All 54 rows of logits and the saved state are the same bits. `grow_fail_check` makes a grow fail before it starts
+and at its first, third and sixth buffer. The third run of the suite prints the same lines as the first, worst differences
+included.
+
+Two mistakes put in on purpose, to see that the test finds them:
+
+| Mistake | The test says |
+|---|---|
+| Copy only the rows below the trunk's position | `logits row 3 of 54 differs from the session with the whole context` (the MTP block's first draft) |
+| Do not wait for the MTP block's steps | `MTP K/V steps in flight around the reserve: 2, 2 at step 0 (want 2, 2), 2, 2 at step 8 (want 2, 0)` |
+
+On the real model (ISTA IQ3_S, M4 Max 48 GiB, 2026-12-25), with small steps, because these conversations never pass 16384
+positions. With `RL_QWEN4_GROW` set, the two scripts fail when nothing grew:
+
+| Command | Last line |
+|---|---|
+| `RL_QWEN4_GROW=1024 scripts/dev/qwen4_metal_check.sh MODEL --long` | `qwen4.state_grow: OK (3 grows at RL_QWEN4_GROW=1024)`, exit 0, every line `OK` (8 grows, see below) |
+| `RL_QWEN4_GROW=128 qwen4_server_check.py MODEL --ple TABLE --mtp --mtp-depth 2` | `PASS  state grow`, `QWEN4 SERVER CHECK: YES (--mtp --mtp-depth 2)` |
+| `RL_QWEN4_GROW=1024 qwen4_server_check.py MODEL --ple TABLE --state --mtp` | `PASS  the state grew 12 times at RL_QWEN4_GROW=1024`, `QWEN4 STATE CHECK: YES (--mtp --mtp-depth 1)` |
+
+The first run's logs hold 8 grows, two in each of the four runs over 2545 ids, as computed. The script counted 3: the line of
+a grow goes to the same file as the buffered standard output and can start in the middle of another line. The count no longer
+asks for it at the start of a line; with that change the script ran again without `--long` and with a step of 16
+(`qwen4.state_grow: OK (19 grows at RL_QWEN4_GROW=16)`, exit 0, every line `OK`).
+
+The stored states are the same too. Three servers with `--state-dir` wrote the state of the 21,579-token prompt at 21,504
+tokens, 1,186,549,936 bytes each: two with `RL_QWEN4_GROW=0`, one with 16384. `cmp` finds no difference between
+the first two (the control) nor between the first and the third.
+
+## Memory
+
+The runner of "How memory is measured", ISTA IQ3_S, context 131072, `--cache-mib 18432`, chunks of 2048, M4 Max 48 GiB,
+2026-12-25. "Maximum" is the kernel's lifetime maximum (`max_footprint_gib`), "after" the footprint after the second turn.
+
+A prompt of 21,579 tokens with `--mtp`, three runs of each, alternated:
+
+| | Whole context (`RL_QWEN4_GROW=0`) | Step 16384 | Limit |
+|---|---:|---:|---:|
+| Idle | 17.757 GiB | 17.757 GiB | |
+| Maximum, median (lowest to highest) | 26.015 GiB (26.015 to 26.016) | **21.246 GiB** (21.245 to 21.247) | 21.5 |
+| After | 26.013 GiB | 21.244 GiB | |
+
+The answer and the 300-token second turn are the same text in all six runs.
+
+A prompt of 128,421 tokens, one run each, the three passphrases found and the same texts in all three:
+
+| | Maximum | After | Limit on the maximum |
+|---|---:|---:|---:|
+| `--mtp`, step 16384 | **26.468 GiB** | 26.207 GiB | 26.4: **missed by 0.07** |
+| without `--mtp`, whole context | 25.316 GiB | 25.314 GiB | |
+| without `--mtp`, step 16384 | **25.639 GiB** | 25.312 GiB | 25.416 (0.1 above the line before): **missed by 0.22** |
+
+**Why the limits of a full context were missed.** After the grow the footprint is the same as with the whole context, and
+the MTP block's rows were not made resident in the server without `--mtp` (its first grow copied 741 MiB, with `--mtp`
+816). What passes the limits is the moment of the last grow, from 114688 to 131072 positions. A K or V buffer of 114688
+positions is 224 MiB, and it is still there while its successor of 256 MiB is filled. When the last V buffer is copied,
+only about 10 MiB of that layer have not grown yet, so a grow one buffer at a time has to pass its own end size by about
+0.21 GiB (computed). Measured: 0.33 without `--mtp`, 0.26 with it. The rest fits the late release of the probe above: the K
+buffer replaced just before can still be counted. The plan put this transient at 256 MiB, but its limit of 0.1 GiB leaves
+no room for it. By the plan's rule the default is therefore 0. Turning the step on by default means accepting about 0.3 GiB
+more at the peak of a full context, for 4.77 GiB less at 21,579 tokens.
+
+## The pause of a grow
+
+A grow stops the request it happens in for as long as it copies. The lines of `RL_QWEN4_GROW_LOG=1`:
+
+| Run | Grows | Copied | Time |
+|---|---:|---:|---:|
+| 21,579 tokens, `--mtp`, three runs | 1 | 816 MiB | 98.9, 140.2, 212.3 ms |
+| 128,421 tokens, `--mtp`, one run | 7 | 22,806 MiB | 2.27 s in all, from 95 to 803 ms each |
+| 128,421 tokens, without `--mtp`, one run | 7 | 20,727 MiB | 1.45 s in all, from 57 to 485 ms each |
+
+**These times come from a slow machine, and the speed of prefill and decode was not judged.** From 12:28 to the end of the
+work the Mac decoded without drafts at 24 to 39 tok/s, where 70 to 75 is its normal state. In that state the same
+configuration read the 21,579-token prompt at 131 to 320 tok/s, so its runs cannot show a difference of 2 %. The prefill in
+the three pairs was 252, 131 and 320 tok/s with the whole context, 216, 243 and 318 with the step; decode in the second turn
+29.4, 23.5 and 32.4 against 17.7, 31.8 and 30.8. The six runs have to be repeated on a machine in its normal state before the
+step becomes a default.
 ## Entries for shared files
 
 CHANGELOG (Unreleased):
@@ -154,17 +272,31 @@ CHANGELOG (Unreleased):
 - dev88: Qwen4 Metal: the indexer's block scores are sized from the positions in use; an MTP input buffer replaced by a
   longer one is released; the attention partials of a context above 131072 take no more than at 131072; the copy to the CPU
   reference waits for the MTP block's steps in flight.
+- dev88: `redlite-qwen4-server` and `redlite-qwen4` can take memory for the context in use (`RL_QWEN4_GROW=16384`, opt-in;
+  unset, the whole context at the first prompt as before): at a 131072 context a 21,579-token prompt peaks at 21.25 GiB
+  instead of 26.02 (M4 Max 48 GiB), outputs bit-identical. A full context peaks about 0.3 GiB higher while the state grows
+  for the last time (`docs/REDLITE_DEV88_MEMORY.md`).
 
 CLAUDE.md (Commands):
 
 ```
 python3 scripts/dev/qwen4_ctx_mem.py ...   # dev88: footprint of redlite-qwen4-server over one needle prompt and a second turn, with a guard (docs/REDLITE_DEV88_MEMORY.md)
+RL_QWEN4_GROW=0|N ...   # dev88 opt-in: the Qwen4 Metal state for the whole context at open (default) / grown in steps of N positions (16384 measured, bit-identical); RL_QWEN4_GROW_LOG=1 prints each grow, RL_QWEN4_GROW_MAX=N and RL_QWEN4_GROW_FAIL=K make one fail (tests); with a small N qwen4_metal_check.sh --long (1024) and qwen4_server_check.py (128, --state 1024) fail unless the state grew
 ```
 
-ROADMAP: none.
+ROADMAP: whether `RL_QWEN4_GROW=16384` becomes the default is open: the numbers are in "Memory".
+
+FINDINGS and README: FINDINGS names no footprint of the native server. The README's line "Context 131072: the server peaks at
+26.2 GiB (22.8 at" and ROADMAP's "26.2 GiB at its peak with MTP" stay true while the default is 0.
 
 WHAT_DID_NOT_WORK:
 
 - dev88: a footprint difference taken from before a process's first command buffer holds 161 MiB that Metal keeps after
   every buffer is released (M4 Max, macOS 27.3.1, 2026-12-25; the same at 256, 1024 and 2048 MiB). The plan's "given back"
   test, at most 5 % of three 1024 MiB buffers (154 MiB), reads it as not given back.
+- dev88: a Qwen4 state that grows one buffer at a time (`RL_QWEN4_GROW=16384`) is not the default: with 128,421 tokens at
+  context 131072 its footprint peaked at 26.47 GiB against a limit of 26.4, and without `--mtp` 0.32 GiB above the whole
+  context at open against a limit of 0.1. The old K or V buffer (224 MiB) and the new one exist together during the last grow,
+  and Metal gives a released buffer back late (M4 Max, 2026-12-25).
+- dev88: a count of log lines anchored at the start of the line missed 5 of 8: standard output, buffered, and standard error
+  went to one file, so a line of the second started in the middle of one of the first.
