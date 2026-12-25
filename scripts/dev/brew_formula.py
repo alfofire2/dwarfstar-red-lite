@@ -9,11 +9,14 @@ brew trust --tap alfofire2/redlite (Homebrew 7 refuses formulae from untrusted t
 The formula installs the native binaries (Qwen3-Next and, from 0.10.0, Qwen4's redlite-qwen4 and
 redlite-qwen4-server), the stdlib-only `redlite` CLI and the redlite-worker skill from the tarball, plus `hf` for
 `redlite download`. Formula/redlite.rb is written only at a release: until then it stays the last release's.
+After the formula is committed, run the bottle workflow (`bottle.yml`) with dry_run=false: every release needs
+its own bottle.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import sys
 from pathlib import Path
 
@@ -27,10 +30,10 @@ TEMPLATE = '''class Redlite < Formula
   version "{version}"
   sha256 "{sha}"
   license "MIT"
-
+{bottle}
   depends_on arch: :arm64
   depends_on "hf"
-  depends_on :macos
+  depends_on macos: :sonoma
   depends_on "python@3.13"
 
   def install
@@ -78,6 +81,12 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def bottle_block(old: str, url: str, sha: str) -> str:
+    """The bottle block of the formula being replaced, only while it is still for the same tarball."""
+    m = re.search(r"^  bottle do\n.*?^  end\n", old, re.M | re.S)
+    return "\n" + m.group(0) if m and f'url "{url}"' in old and f'sha256 "{sha}"' in old else ""
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("version")
@@ -89,7 +98,13 @@ def main() -> int:
     base = a.url_base or f"https://github.com/{REPO}/releases/download/v{a.version}"
     # the version is explicit: from "redlite-X-macos-arm64.tar.gz" Homebrew guesses "64" (seen on the M4 Pro, dev57c)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(a.out).write_text(TEMPLATE.format(repo=REPO, url=f"{base}/{tarball.name}", version=a.version, sha=sha256(tarball)))
+    out = Path(a.out)
+    old = out.read_text() if out.exists() else ""
+    url, digest = f"{base}/{tarball.name}", sha256(tarball)
+    bottle = bottle_block(old, url, digest)
+    if "  bottle do\n" in old and not bottle:
+        print("bottle block not kept (another tarball): run the bottle workflow")
+    out.write_text(TEMPLATE.format(repo=REPO, url=url, version=a.version, sha=digest, bottle=bottle))
     print(f"wrote {a.out}")
     return 0
 

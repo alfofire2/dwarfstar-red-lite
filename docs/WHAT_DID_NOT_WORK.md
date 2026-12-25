@@ -226,6 +226,10 @@ them.
 
 ## Correctness traps (found, fixed or guarded)
 
+- **llama-server with a key file that holds no usable line serves without a key** (dev88, found in review). At the
+  Qwen4 pin `--api-key-file` skips empty lines and `#` lines, and with no key left the middleware asks for none.
+  `redlite serve` checked only that the file exists; it now checks its content (`docs/REDLITE_DEV88_SERVICE.md`).
+
 - **`redlite-engine tokenize --text` output is not just ids** (dev81). It prints at most 16,384 ids on its first
   line, then one line per token with its id and its text. Taking every number in that output built a 34K-token text
   whose second half repeated the first. A KV-cache comparison on it gave perplexity 1.06 and meaningless agreement.
@@ -528,6 +532,14 @@ them.
 - **llama.cpp's renderer goes through nlohmann JSON (dev86).** Rendering Qwen4 tool-call arguments with the Qwen3
   server's number printer gave different ids from llama.cpp for `1E5` (llama.cpp: `100000.0`), `1e20` (`1e+20`),
   `0.000012` (`1.2e-05`) and `-0` (`0`). The Qwen4 path prints numbers as nlohmann does; the Qwen3 path is unchanged.
+- **Renaming Xcode.app does not hide it from Homebrew (dev88 F3, trap).** The bottle workflow's pour test removes the
+  Command Line Tools and renamed `/Applications/Xcode*.app`; `brew config` then said `CLT: N/A` but
+  `Xcode: 26.3 => /Applications/Xcode_26.3.off/Contents/Developer` on the three hosted images (run 51725093597,
+  2026-12-25): Homebrew asks Spotlight for the bundle id. Moving the bundles into a `.noindex` folder, turning indexing
+  off and waiting until `mdfind` finds nothing gives `Xcode: N/A` (run 51736174707: the three pours pass).
+- **A `tests` package in the user site-packages hides the repository's `tests/` (dev88 F1, trap).** On the development
+  Mac `python3 -m unittest tests.NAME` cannot import any test module; `PYTHONNOUSERSITE=1` does, and `make test` uses
+  discover and is not affected.
 
 ## Not reached, blocked or not attempted
 

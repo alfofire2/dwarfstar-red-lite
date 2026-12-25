@@ -31,6 +31,41 @@ Pages, one help string and the site builder, after release 0.11.0; nothing in th
   Anthropic endpoint was tried with one Claude Code task and not with an Anthropic SDK client, which the release
   notes left out.
 
+**Release tools and CI (dev88 track F).** Tested without a model; on GitHub the new `ci.yml` passed on `main` and a dry
+run of `bottle.yml` built a bottle of 0.11.0 and poured it on three macOS images without developer tools; no bottle was
+published and no release was made with the script (`docs/REDLITE_DEV88_RELEASE.md`).
+
+- **`scripts/release.sh check|build|publish`:** a release is refused from a branch other than `main`, a dirty or stale
+  checkout, disagreeing versions, a missing changelog heading, a misplaced tag, an existing dist file or without a
+  hosted CI pass.
+- **Hosted CI:** pushes run only on `main` (pull requests as before), `main` runs are not cancelled, the three tests
+  that were skipped run, the macOS job packages the release on `main`.
+- **A `bottle` workflow** (manual) builds and pour-tests a Homebrew bottle; `brew_formula.py` keeps a bottle block for
+  the same tarball; the formula asks for macOS 14 or later.
+- **Start-time checks:** below Python 3.10 the launcher stops with one line; `redlite doctor` warns on macOS older than
+  14 and reports `macos` in `--json`.
+
+**Login service and remote use (dev88 track B).** Tested without launchd and without a model; nothing was installed,
+and the hand tests are the owner's (`docs/REDLITE_DEV88_SERVICE.md`).
+
+- **`redlite service install | uninstall | status | restart | logs`:** `redlite serve --qwen4` as a login service
+  (launchd). `redlite delegate` waits for a loaded service instead of starting a second server.
+- **`redlite setup-pi --base-url URL`** for a server behind an HTTPS address, with the Tailscale Serve recipe
+  (`docs/REDLITE_DEV86_SUBAGENT.md`).
+- **Key files are checked before a server starts**, the same way for every engine: one line of 1 to 512 visible ASCII
+  characters. With a key file that holds no usable line llama-server served without a key. `service install` refuses
+  `--api-key`, and `service install` and `status` check that `/props` without a key answers 401.
+- **No subcommand takes `--api-key`:** it is refused before argparse can print the key in an error line.
+
+**Public text (dev88 track G).** Text and tests only; nothing was measured (`docs/REDLITE_DEV88_PUBLIC.md`).
+
+- **README and site corrected:** false and stale statements (which models run, what CI checks, the regression count,
+  the checked files, the launcher quick start and others) now match the records in the repository.
+- **Like for like:** headline speeds name their file, machine, release or date and llama.cpp commit; M4 Pro speeds are
+  marked as dated observations of a machine that is no longer available.
+- **`tests/test_public_text.py`** fails when an old sentence comes back, a documented `redlite` command no longer parses
+  or an M4 Pro speed it knows about loses its mark.
+
 ## 0.11.0 — 2026-12-24
 
 **The native Qwen4 server: a 131,072-token context, session state on disk, an Anthropic endpoint, faster prompts and
