@@ -99,6 +99,10 @@ Isolation of the planner:
 - `REDLITE_MODELS` names a directory that does not exist, so a `redlite delegate` that finds no server fails and does
   not start one with another build.
 - The token's value becomes `[redacted]` in the transcript, the record and every file of the task's state directory.
+  The redaction works line by line, so the lines that carry a text in pieces are not kept: `content_block_delta` in the
+  transcript, `message_update` and `tool_execution_update` in the worker's `pi` logs. The whole text is in a later
+  event and is redacted there; usage comes from `message_start` and `message_delta`. A run killed in the middle of a
+  message therefore leaves no partial text of it.
 
 The evaluation raises Claude Code's Bash limit from 10 minutes to the task limit and turns background tasks off. A
 user's Claude Code has neither setting.

@@ -211,6 +211,35 @@ class ClaudeDriverTests(unittest.TestCase):
         self.assertNotIn("fake-token-123", written + self.output.getvalue())
         self.assertIn("[redacted]", (self.keep / "a.r0.claude.jsonl").read_text())
 
+    def test_a_token_split_across_stream_deltas_is_in_no_file(self):
+        os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = "fake-token-123"
+        halves = ("fake-tok", "en-123")
+        deltas = [{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,
+                                                     "delta": {"type": kind, key: half}}}
+                  for kind, key in (("text_delta", "text"), ("input_json_delta", "partial_json")) for half in halves]
+        whole = {"do_echo": {"type": "assistant", "message": {"id": "m1", "content": [
+            {"type": "text", "text": "$CLAUDE_CODE_OAUTH_TOKEN"}]}}}
+        # the worker's pi stream has the same pieces (message_update), in the planner's state directory
+        pi = "\n".join(json.dumps(x) for x in [
+            *({"type": "message_update", "assistantMessageEvent": {"delta": half}} for half in halves),
+            {"type": "tool_execution_update", "partialResult": halves[0]},
+            {"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}],
+                                                "usage": {"output": 11}}}])
+        for n, driver in enumerate(("claude", "alone")):
+            self.stream(n, INIT, START, *deltas, DELTA, whole,
+                        {"do_write": "$REDLITE_STATE_DIR/delegate-logs/r.jsonl", "text": pi}, {"do_sleep": 60})
+            _, records = self.run_eval("--driver", driver, "--tasks", "a", "--timeout", "3")
+            r = records[0]
+            self.assertEqual((r["planner_input_tokens"], r["planner_output_tokens"]), (7, 40), driver)
+            if driver == "claude":
+                self.assertEqual(r["worker_output_tokens"], 11)
+            files = [p for p in self.keep.rglob("*") if p.is_file()]
+            written = self.out.read_text() + "".join(p.read_text() for p in files)
+            for secret in ("fake-token-123", *halves):
+                self.assertNotIn(secret, written, (driver, secret))
+            self.assertIn("[redacted]", (self.keep / "a.r0.claude.jsonl").read_text())
+            self.out.unlink()
+
     def test_planner_usage_and_worker_runs_are_recorded(self):
         said = {"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}],
                                                    "usage": {"output": 11}}}

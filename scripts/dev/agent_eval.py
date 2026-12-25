@@ -455,6 +455,35 @@ def redact(text: str) -> str:
     return text.replace(token, "[redacted]") if token else text
 
 
+def is_stream_piece(event) -> bool:
+    """dev88: a line that repeats part of a text. `redact` works line by line, so a secret cut across two pieces passes
+    it; the whole text comes again in a later event. The planner's stream has `content_block_delta`, the worker's pi
+    stream `message_update` and `tool_execution_update`."""
+    if not isinstance(event, dict):
+        return False
+    if event.get("type") == "stream_event":
+        return (event.get("event") or {}).get("type") == "content_block_delta"
+    return event.get("type") in ("message_update", "tool_execution_update")
+
+
+def clean_state_file(path: Path) -> None:
+    text = path.read_text(encoding="utf-8", errors="surrogateescape")
+    clean = text
+    if path.suffix == ".jsonl":
+        kept = []
+        for line in text.split("\n"):   # not splitlines(): pi writes U+2028 as it is inside a line
+            try:
+                piece = is_stream_piece(json.loads(line))
+            except ValueError:
+                piece = False
+            if not piece:
+                kept.append(line)
+        clean = "\n".join(kept)
+    clean = redact(clean)
+    if clean != text:
+        path.write_text(clean, encoding="utf-8", errors="surrogateescape")
+
+
 def planner_env(args, state_dir: Path, alone: bool = False) -> dict:
     """dev88: only the named variables, so nothing of the session that runs the harness (effort, base URL, an API key
     that changes who is billed) reaches the planner. REDLITE_MODELS names no directory: when nothing answers on the
@@ -533,7 +562,8 @@ def kill_tree(proc: subprocess.Popen) -> None:
 def drive_claude(prompts: list, work: Path, args, name: str, alone: bool = False) -> tuple:
     """dev86: Claude Code headless as the planner (the redlite-worker skill as its instructions): it plans and reviews,
     the local model writes through `redlite delegate`. dev88: in an environment of its own, its stream kept line by
-    line as KEEP/NAME.claude.jsonl, the worker's state under KEEP/state/NAME/. `alone`: no skill and no worker."""
+    line (without the partial
+    deltas, see is_stream_piece) as KEEP/NAME.claude.jsonl, the worker's state under KEEP/state/NAME/. `alone`: no skill and no worker."""
     keep = Path(args.keep).resolve()   # the planner runs in another directory
     state = keep / "state" / name
     shutil.rmtree(state, ignore_errors=True)
@@ -567,12 +597,13 @@ def drive_claude(prompts: list, work: Path, args, name: str, alone: bool = False
             with open(transcript, "w", encoding="utf-8") as log:
                 for line in proc.stdout:
                     line = redact(line)
-                    log.write(line)
-                    log.flush()
                     try:
                         ev = json.loads(line)
                     except ValueError:
-                        continue
+                        ev = None
+                    if not is_stream_piece(ev):
+                        log.write(line)
+                        log.flush()
                     if not isinstance(ev, dict):
                         continue
                     stop = abort_reason(ev)
@@ -613,9 +644,7 @@ def drive_claude(prompts: list, work: Path, args, name: str, alone: bool = False
             proc.stdout.close()
             for path in state.rglob("*"):
                 if path.is_file() and not path.is_symlink():
-                    text = path.read_text(encoding="utf-8", errors="surrogateescape")
-                    if redact(text) != text:
-                        path.write_text(redact(text), encoding="utf-8", errors="surrogateescape")
+                    clean_state_file(path)
         stderr.seek(0)
         err = redact(stderr.read())
 
