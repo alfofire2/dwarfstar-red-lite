@@ -64,12 +64,16 @@ def cmd_doctor(args) -> int:
     hw = detect(ROOT)
     status = engine_status()
     mem = snapshot() if hw.is_apple_silicon else None
+    mac = (platform.mac_ver()[0] or None) if platform.system() == "Darwin" else None
+    macos_supported = int(mac.split(".")[0]) >= 14 if mac else None   # the minimum of the released binaries
     out = {
         "version": __version__,
         "apple_silicon": hw.is_apple_silicon,
         "system": hw.system,
         "machine": hw.machine,
         "chip": hw.chip,
+        "macos": mac,
+        "macos_supported": macos_supported,
         "ram_gib": round(hw.ram_gib, 2),
         "logical_cpus": hw.logical_cpus,
         "performance_cpus": hw.perf_cpus,
@@ -93,6 +97,9 @@ def cmd_doctor(args) -> int:
         print(f"Chip          : {hw.chip}")
         if platform.system() == "Darwin":   # for bug reports (the macOS 27.0.1 GPU-driver panics, docs/WHAT_DID_NOT_WORK.md)
             print(f"macOS         : {platform.mac_ver()[0]} ({_sysctl('hw.model') or 'unknown model'})")
+        if macos_supported is False:
+            print(f"WARNING       : macOS {mac} is older than 14: the released binaries and the Homebrew formula need "
+                  "macOS 14 or later")
         print(f"RAM           : {hw.ram_gib:.2f} GiB")
         print(f"Perf CPUs     : {hw.perf_cpus}")
         print(f"Free SSD      : {hw.free_disk_gib:.1f} GiB")

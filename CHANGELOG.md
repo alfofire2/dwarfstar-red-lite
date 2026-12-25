@@ -31,6 +31,19 @@ Pages, one help string and the site builder, after release 0.11.0; nothing in th
   Anthropic endpoint was tried with one Claude Code task and not with an Anthropic SDK client, which the release
   notes left out.
 
+**Release tools and CI (dev88 track F).** Tested without a model; the new `ci.yml` and `bottle.yml` have not run on
+GitHub and no release was made with the script (`docs/REDLITE_DEV88_RELEASE.md`).
+
+- **`scripts/release.sh check|build|publish`:** a release is refused from a branch other than `main`, a dirty or stale
+  checkout, disagreeing versions, a missing changelog heading, a misplaced tag, an existing dist file or without a
+  hosted CI pass.
+- **Hosted CI:** pushes run only on `main` (pull requests as before), `main` runs are not cancelled, the three tests
+  that were skipped run, the macOS job packages the release on `main`.
+- **A `bottle` workflow** (manual) builds and pour-tests a Homebrew bottle; `brew_formula.py` keeps a bottle block for
+  the same tarball; the formula asks for macOS 14 or later.
+- **Start-time checks:** below Python 3.10 the launcher stops with one line; `redlite doctor` warns on macOS older than
+  14 and reports `macos` in `--json`.
+
 ## 0.11.0 — 2026-12-24
 
 **The native Qwen4 server: a 131,072-token context, session state on disk, an Anthropic endpoint, faster prompts and
