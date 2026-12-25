@@ -215,8 +215,8 @@ reaches both window edges, as it does on `main`.
 
 - The native run of 23 December had two drafts with `--mtp-pmin 0.9` (same line). The released default also gates the
   first draft at 0.7 (`redlite/runner.py:301`), so the bullet gives the date and no release.
-- "M1, M2 and M3 have never run it" stands beside the launcher's "48.41 GB Qwen3-Next run on a 16 GB M1" further down
-  the README (the first item under G1's *Needs the owner*).
+- The launcher's "48.41 GB Qwen3-Next run on a 16 GB M1" is gone (second reader): if the run's author can be named, the
+  sentence can come back with the name.
 
 ### Seen and left as it is
 
@@ -250,7 +250,6 @@ Homebrew lines were not run (Homebrew path: not run). These runs check commands:
 
 | Text | Record that settles it |
 |---|---|
-| README:81, Homebrew from release 0.5.5 | `CHANGELOG.md`, "0.5.5", the Homebrew bullet |
 | README:88, Homebrew asks to trust a third-party tap | `docs/REDLITE_DEV88_PLAN_F_RELEASE.md:1011` |
 | README:90, 105, 106, sizes 19.3, 16.6 and 11.5 GB | the dry runs below; `redlite/model_catalog.py:39,162-183` |
 | README:94-95, MTP needs every expert resident | `README.md:151-156`, `docs/FINDINGS.md:93-96` |
@@ -313,9 +312,6 @@ own in place of the README's placeholders. No 24 GiB Mac was available.
 
 ### Needs the owner or a measurement
 
-- The line under block B is the plan page's, word for word. Its 26.2 GiB is the server's **peak** process footprint,
-  after a first prompt: before it the server held 17.75 GiB, and neither figure counts the mapped dense weights (about
-  3 GiB, estimated; `docs/REDLITE_DEV87_CONTEXT.md:25-38`). "Peaks at" would be more exact than "stays loaded".
 - The Homebrew path of both blocks has not been run on this Mac.
 - Block A says "24 GiB or more"; release 0.11.0 has not run on a 24 GiB Mac.
 
@@ -415,6 +411,25 @@ lands at the top of the README; the pull request should list them: `#what-runs`,
 - The site's link "see the README" for the release tarball (`guide.html#install`) still works: the README's "Install"
   has the tarball paragraph and the link to `INSTALL.md`.
 - The line numbers of the README in the sections above are those of their own commits.
+
+## Second reader's findings (G3 to G6)
+
+A second reader read the three branches of G3 to G6 against their sources; what it found on the first screen and the
+quick starts is here. Line numbers are those of the commit that adds this table.
+
+| Finding | Public file and line | What it says now | Source that settles it |
+|---|---|---|---|
+| BLOCKER 2 | README:59 | M4 tested; no record of a run on M1, M2 or M3 | no record in the repository names one |
+| BLOCKER 2 | README:878 | the oversized Q4 path has no field record here | searched `git log -S"48.41"`, `third_party/`, `NOTICE.md`, `docs/`: the sentence arrived with v0.2.0 (`84052c4`) and no document says whose run it was |
+| MAJOR 3 | README:43, site:54 | what each Qwen4 figure measured, and the ten-task decode speeds | `docs/REDLITE_DEV87_ENGINES.md:27-28,44-60`, `docs/REDLITE_DEV87_GATE.md:197-206`, `benchmarks/charts.json:1261-1264` |
+| MAJOR 4 | README:86 | what of the quick starts was run | section G4, "Not run" |
+| MAJOR 5 | README:116 | 26.2 GiB is the peak footprint; mapped weights not in it | `docs/REDLITE_DEV87_CONTEXT.md:28-37` |
+| MAJOR 6 | site:927,929 | 32 and 64 GB: should work, not measured | the table on the same page; no record names such a Mac |
+| MINOR 10 | README:83 | prebuilt binaries, Command Line Tools, release 0.11.0 | the formula paragraph below it; `delegate --native` is from 0.11.0 (`CHANGELOG.md`, 0.11.0) |
+| MINOR 11 | README:53, site:516 | the report is one M5 with Coder CF2 | `README.md`, "Below 24 GiB"; GitHub issue #80 |
+| MINOR 12 | site:925 | the command loads what the report ran | the same; `redlite download coder` and `redlite chat --coder --cache-mib 2048` parse (`redlite/cli.py`) |
+| MINOR 13 | site:510 | two Macs, or a user's report | the 16 GB entry, issue #80 |
+| MINOR 14 | README:94 | who needs `brew trust` | `docs/REDLITE_DEV88_PLAN_F_RELEASE.md:1011` |
 
 ## Entries for shared files
 

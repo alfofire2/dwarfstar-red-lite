@@ -199,7 +199,7 @@ Red Lite has completed real field validation on an **Apple M4 Pro with 24 GiB un
 
 Interactive Metal inference succeeded at 2K with observed generation throughput of roughly **30.7–40.7 tok/s**†. A later controlled sweep completed **2K, 4K and 8K with zero observed swap growth**, measuring approximately **38.0, 36.4 and 36.9 generation tok/s** respectively.
 
-The Python control plane and memory-policy tests are also validated. The oversized Q4 path is based on a separately validated 48.41 GB Qwen3-Next run on a 16 GB M1. Field numbers are observations, not guarantees: macOS memory pressure depends on other processes, context size, build revision and GGUF layout.
+The Python control plane and memory-policy tests are also validated. The oversized Q4 path has no field record in this repository. Field numbers are observations, not guarantees: macOS memory pressure depends on other processes, context size, build revision and GGUF layout.
 
 See:
 

@@ -34,6 +34,9 @@ STALE = (
     "97 tok/s with MTP (0.5.0", "file 87 to 90", "3-bit file, while MLX", "limit, against 36–38.",
     "measured the same day (90.9 vs 69.3 tok/s, release 0.9.2, 8 October 2026; in 0.5.0: 86.2",
     "context: 8 of 10 tasks twice; llama.cpp 7 and 8",
+    "M1, M2 and M3 have never run it", "separately validated 48.41", "writing code, one run per", "no compiler, no source",
+    "newer Homebrew asks to trust", "stays loaded (26.2", "Should run well", "Runs great (not measured)",
+    "two Macs it was measured",
 )
 NOTE = "† Measured on an M4 Pro 24 GiB before 2026-12-20."
 PAGE_NOTE = "Every M4 Pro 24 GiB number on this page was measured before 2026-12-20."    # a guide with no daggers
@@ -183,7 +186,7 @@ class PublicTextTests(unittest.TestCase):
 
 
 # the rows of the hardware table: Mac (GiB), Qwen3-Next 80B / Coder, Qwen4 35B, measured on
-HARDWARE = (("16", "runs from the SSD, not validated", "not tried", "one user report (release 0.9.4)"),
+HARDWARE = (("16", "runs from the SSD, not validated", "not tried", "one user report (M5, Coder CF2, release 0.9.4)"),
             ("24", "yes", "not measured", "M4 Pro 24 GiB, until 2026-12-20"),
             ("32–36", "should work, not measured", "not measured", "none"),
             ("48", "yes, every expert resident", "yes", "M4 Max 48 GiB"),

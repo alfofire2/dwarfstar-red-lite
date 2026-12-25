@@ -39,22 +39,24 @@ and Metal, in the spirit of antirez's [DwarfStar](https://dwarfstar.sh/). It doe
   (`redlite gpu-limit`).†
 - **A local coding worker on a 48 GiB Mac.** Qwen4-35B-A3B on Red Lite's own Metal server, with reasoning and tool
   calls: `redlite delegate --native` hands it one coding task, and a Claude Code skill lets a planner plan and review
-  while the local model writes. With ISTA-DASLab's IQ3_S on an M4 Max (23 December 2026), writing code, one run per
-  setting: 74.6 tok/s without MTP drafts and 98 with two; llama.cpp 3a4d304, which drafts with a separate Q8_0 MTP
-  head, the same day and file: 76.2 and 111. llama.cpp stays the default engine of `redlite serve --qwen4`.
+  while the local model writes. With ISTA-DASLab's IQ3_S on an M4 Max (23 December 2026, the
+  code of the day before release 0.11.0), one 600-token greedy code request per setting: 74.6 tok/s without MTP drafts
+  and 98 with two; llama.cpp 3a4d304, with a separate Q8_0 MTP head, the same day and file: 76.2 and 111. Over ten
+  delegated tasks: 82.3 tok/s (one run), llama.cpp 96 and 100 (two runs). llama.cpp stays the default engine of
+  `redlite serve --qwen4`.
 
 † Measured on an M4 Pro 24 GiB before 2026-12-20. That machine is no longer available, so these are dated
 observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.
 
 | Your Mac | Qwen3-Next 80B / Coder | Qwen4 35B worker | Measured on |
 | --- | --- | --- | --- |
-| 16 GiB | runs from the SSD, not validated | not tried | one user report (release 0.9.4) |
+| 16 GiB | runs from the SSD, not validated | not tried | one user report (M5, Coder CF2, release 0.9.4) |
 | 24 GiB | yes | not measured | M4 Pro 24 GiB, until 2026-12-20 |
 | 32–36 GiB | should work, not measured | not measured | none |
 | 48 GiB | yes, every expert resident | yes | M4 Max 48 GiB |
 | 64 GiB or more | should work, not measured | not measured | none |
 
-The project has only tested M4 chips. M1, M2 and M3 have never run it.
+The project has only tested M4 chips; it has no record of a run on M1, M2 or M3.
 
 Also:
 - **Better 2-bit files:** Red Lite's own quantizations have the size of Bartowski's IQ2_XXS (19.3 GB). F2 has a
@@ -78,14 +80,18 @@ Also:
 
 ## Install
 
-Both quick starts use Homebrew (from release 0.5.5; no compiler, no source checkout).
+Both quick starts use Homebrew (prebuilt binaries, no source checkout; Homebrew still asks for current Command Line
+Tools). The second needs release 0.11.0.
+
+Checked on 2026-12-25 on an M4 Max 48 GiB with the 0.11.0 release tarball. The Homebrew and npm lines were not run,
+the downloads ran with `--dry-run`, and the chat used Bartowski's IQ2_XXS, not F2.
 
 **Qwen3-Next 80B, one chat** (24 GiB or more):
 
 <!-- quickstart:a -->
 ```bash
 brew tap alfofire2/redlite https://github.com/alfofire2/dwarfstar-red-lite
-brew trust --tap alfofire2/redlite        # newer Homebrew asks to trust a third-party tap once
+brew trust --tap alfofire2/redlite        # Homebrew 7 or later; skip it if your brew has no `trust`
 brew install redlite
 redlite download 24gb                     # Red Lite F2 (19.3 GB)
 redlite chat
@@ -107,7 +113,8 @@ redlite download qwen4-table              # 11.5 GB, the n-gram table that build
 redlite delegate --native --build ista-iq3s --cwd PATH/TO/PROJECT "the task, and how to verify it"
 ```
 
-The server `delegate` starts stays loaded (26.2 GiB at the 131,072-token context, M4 Max) until you stop it: `kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)`.
+The server `delegate` starts stays loaded (its footprint peaks at 26.2 GiB at the 131,072-token context, plus
+about 3 GiB of mapped weights, estimated; M4 Max) until you stop it: `kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)`.
 
 If `brew install` says the Command Line Tools are too old, see [Installing Red Lite](docs/INSTALL.md).
 
