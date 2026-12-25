@@ -139,7 +139,7 @@ typedef struct {
                                  * is turned away with a 503 (default 1000) */
     /* dev88: the time a reader gives a client */
     uint32_t header_ms;         /* the header block, from the accept (default 10000) */
-    uint32_t body_grace_ms;     /* a body may be silent for at most this, and must average 16 KiB/s after it (default 10000) */
+    uint32_t body_grace_ms;     /* a body must keep arriving at 16 KiB/s and may fall behind by this much (default 10000) */
     uint32_t drain_nokey_ms;    /* the body of a refused request without a valid key, in all (default 1000) */
     uint32_t drain_ms;          /* the body of any other refused request: the longest silence, and a sixth of the longest
                                  * total (default 5000) */

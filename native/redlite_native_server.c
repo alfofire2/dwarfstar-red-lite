@@ -35,7 +35,7 @@
 #define RL_SERVER_LOG_LINES 20u            /* dev88: refusal lines per RL_SERVER_LOG_WINDOW_MS */
 #define RL_SERVER_LOG_WINDOW_MS 10000.0
 #define RL_SERVER_READER_STACK (8u << 20)  /* dev88: a reader parses bodies, as the main thread did */
-#define RL_SERVER_BODY_BYTES_PER_S 16384.0 /* dev88: what a body earns time at, after its grace */
+#define RL_SERVER_BODY_BYTES_PER_S 16384.0 /* dev88: the rate a body must keep arriving at */
 #define RL_SERVER_COUNTS 2u               /* dev88: token counts that run at the same time */
 #define RL_SERVER_COUNT_BYTES_PER_TOKEN 8u /* dev88: rendered bytes per token of context above which a count is a 413 */
 #define RL_SERVER_COUNT_MIN_BYTES (1u << 20) /* dev88: and never below this */
@@ -1665,7 +1665,7 @@ static int drain_body(int fd, char *buf, size_t have, long long content_length, 
 
 /* Returns 0 on success, otherwise the HTTP status to answer with (-1: connection unusable). With api_key set, a request
  * without the right key (GET /health excepted) is answered 401 before its body is read into memory or parsed. The header
- * block has one deadline, a body the time its bytes have earned (rl_server_config). A GET's body is not read. */
+ * block has one deadline, a body must keep arriving (rl_server_config). A GET's body is not read. */
 static int read_request(int fd, http_request *req, const rl_server_config *cfg, volatile sig_atomic_t *stop,
                         char *msg, size_t msg_cap) {
     const char *api_key = cfg->api_key;
@@ -1770,16 +1770,17 @@ static int read_request(int fd, http_request *req, const rl_server_config *cfg, 
     memcpy(body, buf + header_len, have);
     free(buf);
     if (expect && have < body_len) send_all(fd, "HTTP/1.1 100 Continue\r\n\r\n", 25u);
-    /* time is earned by the bytes that arrived, not by the length the client declares, and cannot be saved up: the body
-     * averages 16 KiB/s after its grace and is never silent for longer than the grace */
-    const double body_start = mono_ms() + (double)cfg->body_grace_ms;
+    double deadline = mono_ms() + (double)cfg->body_grace_ms;
     while (have < body_len) {
-        const double earned = body_start + (double)have * 1000.0 / RL_SERVER_BODY_BYTES_PER_S;
-        const double silent = mono_ms() + (double)cfg->body_grace_ms;
-        const ssize_t r = recv_by(fd, body + have, body_len - have, earned < silent ? earned : silent, stop);
+        const ssize_t r = recv_by(fd, body + have, body_len - have, deadline, stop);
         if (r < 0 && errno == ETIMEDOUT) { free(body); set_error(msg, msg_cap, "request timed out"); return 408; }
         if (r <= 0) { free(body); return -1; }
         have += (size_t)r;
+        /* dev88: each byte buys 1 / 16384 s, and a body is never more than body_grace_ms ahead: it must keep arriving at
+         * 16 KiB/s and may fall behind by that much, whatever it sent before */
+        deadline += (double)r * 1000.0 / RL_SERVER_BODY_BYTES_PER_S;
+        const double most = mono_ms() + (double)cfg->body_grace_ms;
+        if (deadline > most) deadline = most;
     }
     body[body_len] = '\0';
     req->body = body;

@@ -706,6 +706,10 @@ class ClientTests(unittest.TestCase):
         t0 = time.monotonic()
         self.assertTrue(self.answer(sock).startswith(b"HTTP/1.1 408 "))
         self.assertTrue(0.8 < time.monotonic() - t0 < 3.5, time.monotonic() - t0)
+        sock = self.connect(srv, self.head(1 << 20) + b"x" * (64 << 10))   # the same, then a byte now and then
+        answer, took = self.trickle(sock, b"x" * 100)
+        self.assertTrue(answer.startswith(b"HTTP/1.1 408 "), answer)
+        self.assertTrue(0.8 < took < 3.5, took)
         self.quick_health(srv)
 
     # ---- requests are read off the accepting thread
