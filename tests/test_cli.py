@@ -185,13 +185,15 @@ class SetupPiTests(unittest.TestCase):
             env = {**os.environ, "PI_CODING_AGENT_DIR": d}
             def setup(*argv):
                 return subprocess.run([sys.executable, "-m", "redlite.cli", "setup-pi", *argv], env=env, capture_output=True, text=True)
-            for bad in ("https://m.example", "m.example/v1", "ftp://m.example/v1", "https:///v1"):
+            for bad in ("https://m.example", "m.example/v1", "ftp://m.example/v1", "https:///v1", "https://[::1/v1",
+                        "https://m.example/?x=/v1", "https://m.example/#/v1", "https://m.example:abc/v1",
+                        "https://m.example:99999/v1", "https://exa mple/v1"):
                 out = setup("--qwen4", "--base-url", bad)
                 self.assertEqual(out.returncode, 2, bad)
                 self.assertIn("ending in /v1", out.stderr)
             self.assertFalse((Path(d) / "models.json").exists())
             for flags, name in ((["--qwen4"], "redlite-qwen4"), ([], "redlite")):
-                out = setup(*flags, "--port", "9", "--base-url", "https://m.example/v1/")
+                out = setup(*flags, "--host", "other", "--port", "9", "--base-url", "https://m.example/v1/")
                 self.assertEqual(out.returncode, 0, out.stderr)
                 cfg = json.loads((Path(d) / "models.json").read_text())["providers"][name]
                 self.assertEqual(cfg["baseUrl"], "https://m.example/v1")

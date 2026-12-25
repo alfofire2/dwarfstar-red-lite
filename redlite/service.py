@@ -196,9 +196,10 @@ def _fail(msg: str, code: int) -> int:
 
 def install(cmd: list[str], keep_awake: bool = False, dry_run: bool = False) -> int:
     cmd = [os.path.abspath(cmd[0]), *cmd[1:]]   # not resolve(): a Homebrew link survives an upgrade, its target not
+    for flag, value in zip(cmd, cmd[1:]):
+        if flag == "--port" and not (value.isdigit() and 1 <= int(value) <= 65535):
+            return _fail(f"--port {value}: name a port from 1 to 65535 (0 would take another at every start)", 2)
     host, port = address(cmd)
-    if port == 0:
-        return _fail("--port 0 takes another port at every start: name one", 2)
     protected = [Path.home() / d for d in PROTECTED] + [Path("/Volumes")]
     for path in cmd:
         if path.startswith("/") and any(Path(path).is_relative_to(d) for d in protected):
@@ -254,7 +255,8 @@ def restart(dry_run: bool = False) -> int:
     if not plist_path().is_file():
         return _fail("no service installed: redlite service install", 3)
     if dry_run:
-        print(f"$ launchctl kickstart -k {target()}")
+        print(f"$ launchctl kickstart -k {target()}\n# when the job is not loaded, instead:\n"
+              f"$ launchctl enable {target()}\n$ launchctl bootstrap gui/{os.getuid()} {plist_path()}")
         return 0
     _rotate()
     if loaded():

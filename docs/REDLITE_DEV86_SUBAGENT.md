@@ -234,7 +234,8 @@ is recorded here.
 Mac, offers it over HTTPS to the devices of your own tailnet (HTTPS certificates must be enabled for the tailnet).
 
 ```bash
-redlite serve --qwen4 ista-iq3s --native --port 8080 --api-key-file ~/.config/redlite/api_key   # or redlite service install
+redlite serve --qwen4 ista-iq3s --native --port 8080 --api-key-file ~/.config/redlite/api_key
+# or, to have it at every login: redlite service install -- --qwen4 ista-iq3s --native --port 8080 --api-key-file ~/.config/redlite/api_key
 tailscale serve --bg 8080      # App Store build: /Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg 8080
 tailscale serve status         # prints the address, https://MACHINE.TAILNET.ts.net
 ```
@@ -245,6 +246,7 @@ On the other machine, with a copy of the key file:
 redlite setup-pi --qwen4 --base-url https://MACHINE.TAILNET.ts.net/v1 --api-key-file FILE --context 131072
 ```
 
+Give `--context` the server's value: the native server's default is 131072 from 40 GiB of RAM and 65536 below.
 An Anthropic client takes the same address without `/v1`. **Keep the key.** Everything that comes through Serve reaches
 the server from 127.0.0.1, so its rule that a server beyond loopback needs a key cannot notice; without a key every
 device the tailnet lets in could use it. Never use `tailscale funnel` for this port: it publishes it on the internet.

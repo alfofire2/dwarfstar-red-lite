@@ -227,6 +227,7 @@ class ServiceTests(unittest.TestCase):
         srv = self.fake_server(404, health=b'{"status":"ok","loaded":false}')
         self.assertEqual(REAL_HEALTH("127.0.0.1", srv.server_port), '{"status":"ok","loaded":false}')
         self.assertIsNone(REAL_HEALTH("127.0.0.1", self.port))
+        self.assertIsNone(REAL_HEALTH("127.0.0.1", self.fake_server(404, health=b"loading").server_port))
 
     def test_engine_arguments_hold_a_checked_key_file(self):
         (self.d / "empty").write_text("")
@@ -290,6 +291,76 @@ class ServiceTests(unittest.TestCase):
         with mock.patch.object(service, "props_status", side_effect=AssertionError("asked")):
             self.assertEqual(self.run_cli("install", "--no-api-key", "--", *self.serve[:-2])[0], 0)
             self.assertEqual(self.run_cli("status")[0], 0)
+
+    def test_logs(self):
+        rc, _, err = self.run_cli("logs")
+        self.assertEqual(rc, 1)
+        self.assertIn("no log yet", err)
+        self.logfile.parent.mkdir(parents=True)
+        self.logfile.write_text("one\ntwo\n")
+        run = mock.Mock(return_value=mock.Mock(returncode=7))
+        with mock.patch.object(service.subprocess, "run", run):
+            self.assertEqual(self.run_cli("logs", "-n", "1", "-f")[0], 7)
+        run.assert_called_once_with(["tail", "-n", "1", "-F", str(self.logfile)])
+        self.assertEqual(self.run_cli("logs")[0], 0)
+
+    def test_launchctl_failures_and_a_job_that_is_not_loaded(self):
+        self.assertEqual(self.run_cli("install", "--", *self.serve)[0], 0)
+        (self.d / "loaded").unlink()
+        rc, _, err = self.run_cli("status")
+        self.assertEqual(rc, 0, err)
+        self.calls()
+        rc, out, _ = self.run_cli("restart", "--dry-run")
+        self.assertEqual((rc, self.calls()), (0, []))
+        for line in (f"kickstart -k {self.target}", self.enable, self.bootstrap):
+            self.assertIn(f"$ launchctl {line}\n", out)
+        self.assertEqual(self.run_cli("restart")[0], 0)
+        self.assertEqual(self.calls(), [f"print {self.target}", self.enable, self.bootstrap])
+        with mock.patch.object(service, "launchctl", return_value=5):
+            for argv in (("install", "--", *self.serve), ("restart",)):
+                rc, _, err = self.run_cli(*argv)
+                self.assertEqual((rc, self.plist.exists()), (1, True), argv)
+                self.assertIn("bootstrap failed (exit 5)", err)
+        with mock.patch.object(service, "loaded", return_value=True), mock.patch.object(service, "health", return_value=None):
+            rc, out, _ = self.run_cli("status")
+        self.assertEqual(rc, 1)
+        self.assertIn("redlite service restart", out)
+
+    def test_a_loaded_service_is_kept_when_the_new_port_is_busy(self):
+        self.assertEqual(self.run_cli("install", "--", *self.serve)[0], 0)
+        self.calls()
+        with socket.socket() as other:
+            other.bind(("127.0.0.1", 0))
+            other.listen()
+            rc, _, _ = self.run_cli("install", "--", *self.serve, "--port", str(other.getsockname()[1]))
+        self.assertEqual((rc, self.calls()), (2, [f"print {self.target}"]))
+        with mock.patch.object(service, "port_busy", return_value="taken after the bootout"):
+            rc, _, err = self.run_cli("install", "--", *self.serve)
+        self.assertEqual(rc, 2)
+        self.assertIn("taken after the bootout", err)
+        self.assertNotIn(self.bootstrap, self.calls())
+
+    def test_install_rotates_the_log_and_uninstall_waits(self):
+        self.logfile.parent.mkdir(parents=True)
+        self.logfile.touch()
+        os.truncate(self.logfile, service.LOG_LIMIT + 1)
+        self.assertEqual(self.run_cli("install", "--", *self.serve)[0], 0)
+        self.assertTrue(self.logfile.with_name("server.log.1").exists())
+        with mock.patch.object(service, "loaded", side_effect=[True, True, False]) as loaded:
+            self.assertEqual(self.run_cli("uninstall")[0], 0)
+        self.assertEqual(loaded.call_count, 3)
+
+    def test_a_port_outside_the_range_is_refused(self):
+        for port in ("0", "-1", "65536", "70000"):
+            rc, _, err = self.run_cli("install", "--", *self.serve, "--port", port)
+            self.assertEqual((rc, self.plist.exists(), self.calls()), (2, False, []), port)
+            self.assertIn("1 to 65535", err)
+        rc, _, err = self.run_cli("install", "--dry-run", "--", *self.serve, "--engine-args", "--port", "x")
+        self.assertEqual(rc, 2)
+        self.assertIn("1 to 65535", err)
+
+    def test_a_host_delegate_does_not_ask_is_noted(self):
+        self.assertIn("redlite delegate on this Mac", self.dry_plist("--", *self.serve, "--host", "192.168.1.2")[1])
 
 
 if __name__ == "__main__":

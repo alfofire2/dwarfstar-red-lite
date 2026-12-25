@@ -405,6 +405,10 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
     if not (server_ok(port) or (start_server and ensure_server(
             port, context, build=build, idle_unload=idle_unload, native=native, state_dir=state_dir,
             api_key_file=api_key_file))):
+        from . import service
+        if start_server and service.serves(port):   # waited for, none started: a second one would load the model twice
+            return {"ok": False, "error": f"no Qwen4 server on port {port}: the login service did not answer: see "
+                                          f"`redlite service status` and `redlite service logs` ({service.log_path()})"}
         started = f" (the one started here did not answer: see {server_log(port)})" if start_server else ""
         return {"ok": False, "error": f"no Qwen4 server on port {port}{started}: start one with "
                                       f"`redlite serve --qwen4 --port {port}` (without Qwen4's llama.cpp, as in an "

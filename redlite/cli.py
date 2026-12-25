@@ -297,10 +297,12 @@ def cmd_setup_pi(args) -> int:
     if args.base_url is not None:   # never completed: a wrong guess would show only as a 404 inside pi
         base = args.base_url.rstrip("/")
         try:
-            host = urlsplit(base).hostname
-        except ValueError:   # an unclosed [ of an IPv6 address
-            host = None
-        if not (base.startswith(("http://", "https://")) and host and base.endswith("/v1")):
+            url = urlsplit(base)
+            url.port   # raises on a port that is not one
+            good = bool(url.hostname) and url.path.endswith("/v1") and not url.query and not url.fragment
+        except ValueError:   # also an unclosed [ of an IPv6 address
+            good = False
+        if not (good and base.startswith(("http://", "https://")) and base.endswith("/v1") and not any(map(str.isspace, base))):
             _die("--base-url must be the server's http(s) address ending in /v1, for example "
                  "https://MACHINE.TAILNET.ts.net/v1")
     agent_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent").expanduser()
@@ -875,7 +877,8 @@ When nothing answers /health on the port, it starts
 (llama.cpp; with --native: redlite serve --qwen4 [BUILD] ... --native
 [--state-dir DIR]) detached, logs to ~/.cache/redlite/qwen4-server-P.log
 and leaves it running after the task. A server started with --api-key-file
-needs the same --api-key-file here.
+needs the same --api-key-file here. A login service (redlite service) loaded
+for the port is waited for instead, and no second server is started.
 
 exit codes:
   0    DELEGATE DONE: the run ended normally (review the diff: the model's summary is a claim)
