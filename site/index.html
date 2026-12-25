@@ -43,7 +43,7 @@
     {"@type": "Question", "name": "How is DwarfStar Red Lite different from DwarfStar?",
      "acceptedAnswer": {"@type": "Answer", "text": "DwarfStar (antirez/ds4) by Salvatore Sanfilippo is the original project. Red Lite applies its idea to Qwen3-Next and Qwen4 and to smaller Macs: a few Qwen models, hardware-specific code, dense weights treated apart from the routed experts. It shares no code with DwarfStar and is not affiliated with it."}},
     {"@type": "Question", "name": "How does it compare with llama.cpp?",
-     "acceptedAnswer": {"@type": "Answer", "text": "On Bartowski's IQ2_XXS, Red Lite 0.5.0 decoded 86.2 tokens per second on an M4 Max 48 GiB against 72.5 for llama.cpp at commit 7798007a2 (3 October and 30 September 2026). On an M4 Pro 24 GiB, a Mac no longer available, it gave 46.0 with every expert resident and 32.5 at the default GPU limit, against 36 to 38 for the same llama.cpp. llama.cpp's own expert cache, added since, is not used in these numbers. MLX was measured on Qwen3-Coder-Next; in the latest run (M4 Max 48 GiB, 8 October 2026) Red Lite CF2 decoded 99.3 tok/s and mlx-lm 0.32.0 with its 3-bit file 87 to 90, while MLX read the prompt faster. Ollama and LM Studio were not measured."}},
+     "acceptedAnswer": {"@type": "Answer", "text": "On Bartowski's IQ2_XXS, Red Lite 0.5.0 decoded 86.2 tokens per second on an M4 Max 48 GiB against 72.5 for llama.cpp at commit 7798007a2 (3 October and 30 September 2026). On an M4 Pro 24 GiB, a Mac no longer available, release 0.5.0 gave 46.0 on 3 October 2026 with every expert resident and 32.5 at the default GPU limit, against 36 to 38 for the same llama.cpp. llama.cpp's own expert cache, added since, is not used in these numbers. MLX was measured on Qwen3-Coder-Next; in the latest run (M4 Max 48 GiB, 8 October 2026) Red Lite CF2 decoded 99.3 tok/s and mlx-lm 0.32.0 with its 3-bit file 87 to 90, while MLX read the prompt faster. Ollama and LM Studio were not measured."}},
     {"@type": "Question", "name": "Does it work with coding agents?",
      "acceptedAnswer": {"@type": "Answer", "text": "Yes. The server speaks the OpenAI chat API with tool calling, and redlite setup-pi configures the pi coding agent. From release 0.11.0 Red Lite's own servers (--native) also answer the Anthropic Messages API, without images or token counting. On harder tasks on a real repository, Red Lite CF2 (Qwen3-Coder-Next at 2 bits) passed 12 of 12 on a 24 GB M4 Pro, against 7 for the usual 2-bit file."}},
     {"@type": "Question", "name": "How long a context can it use?",
@@ -348,7 +348,7 @@
         <a class="btn primary" href="#run">Get started <span class="arr">→</span></a>
         <a class="btn ghost" href="https://github.com/alfofire2/dwarfstar-red-lite">View on GitHub</a>
       </div>
-      <p class="supported">SUPPORTED: <b>QWEN3-NEXT 80B</b> + <b>QWEN3-CODER-NEXT</b> · MIT LICENSE ·
+      <p class="supported">SUPPORTED: <b>QWEN3-NEXT 80B</b> + <b>QWEN3-CODER-NEXT</b> + <b>QWEN4-35B-A3B</b> · MIT LICENSE ·
         C / OBJECTIVE-C / METAL · <b>80B ON 24GB</b> · <b>262K CONTEXT</b></p>
     </div>
     <div class="term" aria-label="A Red Lite chat session on an M4 Pro 24 GiB MacBook Pro">
@@ -430,7 +430,7 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
       <h2 id="arch">How Red Lite fits together.</h2>
       <p class="intro">Hugging Face GGUFs in, one Metal engine in the middle, a chat, an API and your agent out.</p>
       <div class="arch-box">
-        <svg class="arch" viewBox="0 0 880 330" role="img" aria-label="Architecture: Qwen3-Next and Qwen3-Coder GGUF files load into the Red Lite engine, which keeps dense weights resident and caches experts from the SSD, and serves redlite chat, redlite serve with the OpenAI API, and coding agents.">
+        <svg class="arch" viewBox="0 0 880 330" role="img" aria-label="Architecture: Qwen3-Next and Qwen3-Coder GGUF files load into the Red Lite engine, which keeps dense weights resident and caches experts from the SSD, and serves redlite chat, redlite serve --native with the OpenAI API, and coding agents.">
           <text class="tl fade" x="40" y="34" style="--d:.1s">MODEL</text>
           <rect class="box draw" pathLength="1" x="40" y="48" width="220" height="164" rx="10" style="--d:.1s"/>
           <text class="t1 fade" x="60" y="84" style="--d:.5s">Qwen3-Next 80B</text>
@@ -463,7 +463,7 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
           <text class="t1 fade" x="656" y="78" style="--d:1.2s">redlite chat</text>
           <text class="t2 fade" x="656" y="96" style="--d:1.25s">terminal, /steer, history</text>
           <rect class="box draw" pathLength="1" x="640" y="144" width="200" height="52" rx="8" style="--d:.8s"/>
-          <text class="t1 fade" x="656" y="168" style="--d:1.3s">redlite serve</text>
+          <text class="t1 fade" x="656" y="168" style="--d:1.3s;font-size:13px">redlite serve --native</text>
           <text class="t2 fade" x="656" y="186" style="--d:1.35s">OpenAI API + tool calling</text>
           <rect class="box draw" pathLength="1" x="640" y="234" width="200" height="52" rx="8" style="--d:.9s"/>
           <text class="t1 fade" x="656" y="258" style="--d:1.4s">coding agents</text>
@@ -574,7 +574,7 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
             <strong>12 of 12</strong> on a 24 GB M4 Pro, against 7 for the usual 2-bit file. <code>redlite download
             coder</code> fetches it. <code>setup-pi</code> gives the agent a 64K window: on harder tasks CF2 passed 16 of 18
             with 64K against 10 of 18 with 32K. The server also drafts tokens from the conversation and checks them
-            exactly: agent sessions decode 15–25 % faster, with the same answers.</p>
+            exactly: agent sessions on an M4 Max decode 15–25 % faster, with the same answers.</p>
         </div>
         <figure><img src="img/coder_agents.svg" alt="Harder coding-agent tasks passed by three Qwen3-Coder-Next files: Bartowski IQ2_XXS 58 percent on the M4 Pro and 83 on the M4 Max, Red Lite CE3 92 and 100, Red Lite CF2 100 and 100" loading="lazy">
           <figcaption>Harder agent tasks on a copy of the Red Lite repository, both Macs.</figcaption></figure>
@@ -649,7 +649,7 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
       <details><summary>How does it compare with llama.cpp, Ollama, LM Studio or MLX?</summary>
         <p>Against llama.cpp 7798007a2 (pinned, 2 September 2026) on Bartowski's IQ2_XXS: 86.2 vs 72.5 tok/s on an
           M4 Max 48 GiB (release 0.5.0, 3 October 2026), and 46.0 (every expert resident) or 32.5 (default limit) vs
-          36–38 on an M4 Pro 24 GiB.† llama.cpp's own expert cache, added since, is not used in these numbers. MLX was measured on Qwen3-Coder-Next; in the latest run (M4 Max 48 GiB, 8 October 2026) Red Lite CF2
+          36–38 on an M4 Pro 24 GiB (release 0.5.0, 3 October 2026).† llama.cpp's own expert cache, added since, is not used in these numbers. MLX was measured on Qwen3-Coder-Next; in the latest run (M4 Max 48 GiB, 8 October 2026) Red Lite CF2
           decoded 99.3 tok/s and mlx-lm 0.32.0 with its 3-bit file 87 to 90, while MLX read the prompt faster. Ollama and
           LM Studio were not measured.</p></details>
       <details><summary>Which Mac do I need?</summary>

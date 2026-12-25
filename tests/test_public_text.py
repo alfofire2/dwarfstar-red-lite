@@ -26,6 +26,9 @@ STALE = (
     "30 GB of memory", "51 such checks", "rose to 46–53", "llama.cpp itself runs out of GPU memory",
     "now starts at 2048 context", "until native Metal expert streaming is", "Each change is checked",
     "reaches 36–38 on the same Mac", "45 to 46 against", "45–46 vs", "45–46 tok/s", "~360<",
+    "12 of 12 tasks of the hard", "suite: 12 of 12", "12 of 12 tasks with no loop", "CG2 passed 12 of 12",
+    "differ in near-ties", "all passed on IQ2_XXS for release", "(prompt lookup): agent sessions", "exactly: agent sessions decode",
+    "M4 Pro 24 GiB, 46.0", "launcher gives 36–38.", "M4 Pro 24 GiB.†",
 )
 NOTE = "† Measured on an M4 Pro 24 GiB before 2026-12-20."
 MEM24 = re.compile(r"M4 Pro|M4 PRO")    # every 24 GiB speed in these pages was measured on it
@@ -33,14 +36,14 @@ SPEED = re.compile(r"tok/s|T/S|tokens per second")
 DATED = re.compile(r"†|no longer available")
 HEADLINES = (("README.md", "An 80B model on a 24 GiB MacBook Pro"), ("README.md", "llama.cpp,** at pinned"),
              ("README.md", "48 GiB, every expert resident"), ("site/index.html", "Red Lite 0.5.0 decoded"),
-             ("site/index.html", "Against llama.cpp 7798007a2"), ("site/index.html", "Prefill at 1,100"),
+             ("site/index.html", "on Bartowski's IQ2_XXS: 86.2"), ("site/index.html", "Prefill at 1,100"),
              ("site/index.html", "about 105 tok"), ("site/index.html", "llama.cpp's 76.2"),
              ("README.md", "Both engines on the same day"))
 # 24 GiB speeds that MEM24 and SPEED cannot see (the block does not name the machine, or gives a percentage or a time):
 # found by these words, in whichever public page holds them. A new sentence of this kind needs its words here.
 DATED_PLACES = ("controlled sweep completed all three depths", "Interactive Metal inference succeeded",
                 "Raised GPU limit:", "raise the GPU limit for", "on a 24 GiB Mac with the", "with MTP on a 24 GiB Mac",
-                "no task over 270 s")
+                "no task over 270 s", "tokens read in 22 minutes", "at 6–29 s per task")
 _spec = importlib.util.spec_from_file_location("build_site", ROOT / "scripts" / "dev" / "build_site.py")
 build_site = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(build_site)      # markdown-it is imported inside its main() only
@@ -104,6 +107,15 @@ class PublicTextTests(unittest.TestCase):
             for page, block in found:
                 self.assertIn("†", block, marker)
                 self.assertIn(NOTE, flat(page), marker)
+
+    def test_memory_page_keeps_the_24gib_note(self):
+        self.assertIn(NOTE, read("docs/MEMORY.md"))      # no block there holds an M4 Pro speed, so nothing else pins it
+
+    def test_site_first_screen_and_diagram_name_what_runs(self):
+        site = read("site/index.html")
+        self.assertIn("QWEN4-35B-A3B", site.split('class="supported"', 1)[1].split("</p>", 1)[0])
+        diagram = site.split('<svg class="arch"', 1)[1].split("</svg>", 1)[0]
+        self.assertEqual(diagram.count("redlite serve"), diagram.count("redlite serve --native"))
 
     def test_llama_cpp_headlines_name_the_commit_and_date(self):
         for page, marker in HEADLINES:

@@ -6,8 +6,8 @@ is true today.
 ## Scope boundary
 
 Text only, in `README.md`, `site/index.html`, `docs/FINDINGS.md` and `docs/MEMORY.md`, plus their tests. Every changed
-sentence was checked against a file in the repository. Nothing was measured and nothing ran on the GPU. A second
-reader has not yet checked the items against their sources (the plan asks for one before the merge).
+sentence was checked against a file in the repository. Nothing was measured and nothing ran on the GPU. Independent
+reviews checked the items against their sources; their minor findings are under *Reviewers' findings*.
 
 `tests/test_public_text.py` fails when an old sentence comes back, when a documented `redlite` command no longer
 parses, when the launcher quick start names another file than the one it downloads, when a source quick start loses its
@@ -15,8 +15,10 @@ clone line or when the runtime table stops limiting Qwen4 to the M4 Max. It also
 M4 Pro and holds a tok/s figure or a benchmark table row lacks its mark and note (in Markdown each top-level list item
 and each table row is taken on its own; nested sub-items share their parent's mark), or when a headline comparison
 loses its llama.cpp commit or its date. A 24 GiB speed whose block does not name the M4 Pro, or that is given as a
-percentage or a time, is not found this way: the known ones are listed by their words in `DATED_PLACES`, and a new one
-goes unnoticed until its words are added there.
+percentage or a time, is not found this way: those found so far are listed by their words in `DATED_PLACES`, and any
+other goes unnoticed until its words are added there. On the site only `tr`, `p`, `li` and `details` elements, the
+JSON-LD text lines and the fit-check lines are read: a speed in a `div`, a `figcaption` or an image's `alt` is not
+seen. `docs/MEMORY.md` holds no block with an M4 Pro speed, so its note is checked by a test of its own.
 `tests/test_site.py` now also checks `#fragment` links between built pages; it found no broken one.
 
 ## G1
@@ -75,8 +77,6 @@ Nothing here was changed. Line numbers are those of `ee851cb`.
 
 ### Seen and left as it is
 
-- Item 14's "for G2 and CG2 a few checks differ in near-ties": one of G2's three failures was a test for particular
-  words in an answer, not a near-tie (`docs/REDLITE_DEV64_48GB.md:92-99`).
 - Item 23's sentence on streamed expert types is about the Qwen3-Next file that page plans for. It does not describe
   the Qwen4 runtime, which has its own builds.
 - "No images, no token counting" (README and site) still holds on this branch: track A is not in `main`.
@@ -86,7 +86,7 @@ Nothing here was changed. Line numbers are those of `ee851cb`.
 Every headline speed now says on what file, machine and release or date it was measured and, where llama.cpp is
 compared, at which commit. A dagger marks the M4 Pro speeds; its note says the machine is gone and that release
 0.10.0 or later was never run on 24 GiB (`CHANGELOG.md:319` dates 0.10.0 to 2026-12-21, `README.md:188` the loss of
-the machine to 2026-12-20). No number was measured. Line numbers below are those of this branch after the change.
+the machine to 2026-12-20). No number was measured. Line numbers below are those of commit `2bb9bf9`.
 
 | Changed place | What it says now | Record that settles it |
 |---|---|---|
@@ -125,12 +125,34 @@ line, except 127,390 and 22 (`docs/REDLITE_DEV65_LONG_CONTEXT_AGENTS.md:35`) and
 - `docs/REDLITE_DEV86_QWEN4_PLAN.md:720` calls the 105.2 tok/s run UD-Q4_K_XL; that run was llama.cpp on ISTA IQ3_S
   (the same page, lines 371-383, and `CHANGELOG.md:609-610`). UD-Q4_K_XL has its own figures, 97.8 in one run and
   105.9 in another on code (`docs/REDLITE_DEV86_SUBAGENT.md:268,278`), so the site's "about 105" is the higher one.
-- site:573-579: "agent sessions decode 15-25 % faster" is an M4 Max figure (`docs/FINDINGS.md:368-369`) in a
-  paragraph whose only named machine is the M4 Pro.
 - The launcher's preset table in the README has no dagger of its own: the sentence above it carries the mark.
 - `docs/img/decode_m4pro.svg` is generated and carries no date inside the picture; the alt text and the note do.
 - The plan's sentence "llama.cpp has since gained its own MoE expert cache" is about llama.cpp at the Qwen4 pin. No
   comparison with a current llama.cpp was run (plan section 6).
+
+## Reviewers' findings
+
+Line numbers are those of the commit that adds this section and the entries in `CHANGELOG.md`.
+
+| # | Where | What it says now | Record that settles it |
+|---|---|---|---|
+| 1 | README:164, 183, 255; FINDINGS:427 | all six tasks of the hard agent suite in both of two runs (CF2: 5 and 4 of 6), not "12 of 12 tasks" | `docs/REDLITE_DEV65_LONG_CONTEXT_AGENTS.md:108`, `docs/REDLITE_DEV85_CODING_M4MAX.md:97-100`, `docs/REDLITE_DEV86_QWEN4_PLAN.md:43-44,975` |
+| 2 | site:351 | the "SUPPORTED" line names Qwen4-35B-A3B | `README.md:182-187` |
+| 3 | site:433, 466 | the diagram and its aria-label say `redlite serve --native` | `redlite/cli.py:811-833` |
+| 4 | README:538 | the 60 of 60 run was on the M4 Max 48 GiB | `CHANGELOG.md:67-69` |
+| 5 | README:561 | near-ties, and for G2 also one wording test | `docs/REDLITE_DEV64_48GB.md:92-99`, `docs/REDLITE_DEV85_CODING_M4MAX.md:67-74` |
+| 6 | README:377, 455; site:46, 652 | the M4 Pro pair has release 0.5.0 and 3 October 2026; the launcher's 36-38 has llama.cpp 7798007a2 and 2 September 2026 | `benchmarks/m4pro-24gb-dev51-full-residency.json:4-5,17-18`, `m4pro-24gb-sweep-2026-09-02.json:2`, `third_party/README.md:7-9` |
+| 7, 8, 9 | `tests/test_public_text.py`, this page | the FAQ marker no longer holds the hash it checks; README's "22 minutes" and "6-29 s per task" are pinned, and so is the note in `docs/MEMORY.md`; the scope boundary says what is not read | the test file |
+| settled | README:52; site:577 | "15-25 % faster" is named as an M4 Max figure | `docs/FINDINGS.md:366-368` |
+
+Left as it is, not settled here:
+
+- README, Qwen4 paragraph: "no measurement shows it stronger on harder work" does not mention the Aider polyglot
+  comparison (31.5 % against CG2's 59.8 %, thinking off), which its own record calls not a fair measure
+  (`docs/REDLITE_DEV86_QWEN4_PLAN.md:51-53`). Whether to mention it is the owner's choice.
+- site:433-441: the diagram's model box and aria-label name the Qwen3 files only (the first screen is G3's).
+- CF2's "12 of 12 harder tasks" (README, site) is another suite, four tasks with three runs each
+  (`docs/REDLITE_DEV63_CODER_QUANT_SAMPLING.md:32`), and was not changed.
 
 ## Entries for shared files
 
