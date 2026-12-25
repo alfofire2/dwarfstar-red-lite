@@ -44,6 +44,18 @@ GitHub and no release was made with the script (`docs/REDLITE_DEV88_RELEASE.md`)
 - **Start-time checks:** below Python 3.10 the launcher stops with one line; `redlite doctor` warns on macOS older than
   14 and reports `macos` in `--json`.
 
+**Login service and remote use (dev88 track B).** Tested without launchd and without a model; nothing was installed,
+and the hand tests are the owner's (`docs/REDLITE_DEV88_SERVICE.md`).
+
+- **`redlite service install | uninstall | status | restart | logs`:** `redlite serve --qwen4` as a login service
+  (launchd). `redlite delegate` waits for a loaded service instead of starting a second server.
+- **`redlite setup-pi --base-url URL`** for a server behind an HTTPS address, with the Tailscale Serve recipe
+  (`docs/REDLITE_DEV86_SUBAGENT.md`).
+- **Key files are checked before a server starts**, the same way for every engine: one line of 1 to 512 visible ASCII
+  characters. With a key file that holds no usable line llama-server served without a key. `service install` refuses
+  `--api-key`, and `service install` and `status` check that `/props` without a key answers 401.
+- **No subcommand takes `--api-key`:** it is refused before argparse can print the key in an error line.
+
 ## 0.11.0 — 2026-12-24
 
 **The native Qwen4 server: a 131,072-token context, session state on disk, an Anthropic endpoint, faster prompts and
