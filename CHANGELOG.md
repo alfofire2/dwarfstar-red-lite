@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+**Tokenizer (dev88).**
+
+- **One very long word no longer holds a server for minutes.** The BPE merge loop rescanned the whole word for every
+  merge. Words of 64 symbols or more are now merged with a heap, the same merges in O(n log n): on the Apple M4 Max /
+  48 GiB (2026-12-25, one run each, other jobs running) a 200,000-letter word took 0.22 s against 664 s. The ids are
+  the same as the scan's and as llama.cpp's on what was checked. `RL_TOK_HEAP_MIN=N` moves the threshold
+  (`docs/REDLITE_DEV88_TOKENIZER.md`, check `scripts/dev/tokenizer_bpe_check.py`).
+
 Pages, one help string and the site builder, after release 0.11.0; nothing in the runtimes changed.
 
 - **The project site describes release 0.11.0.** The landing page's Qwen4 section and its two Qwen4 answers (the visible
