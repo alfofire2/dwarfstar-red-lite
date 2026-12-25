@@ -78,11 +78,10 @@ Mapped:
   `end_turn`; `usage` has `input_tokens`, `cache_creation_input_tokens` (always 0), `cache_read_input_tokens` (the
   reused part of the prompt) and `output_tokens`.
 - Stream: `message_start` (it carries the prompt's count when it is known, 0 otherwise), `content_block_start` /
-  `content_block_delta`
-  (`thinking_delta`, `text_delta`) / `content_block_stop` as the model writes, then the tool calls, then `message_delta`
-  (stop reason, and the usage with the final counts) and `message_stop`. Tool calls are sent whole after generation
-  ends (one start, one `input_json_delta` with the complete JSON, one stop each), as the OpenAI route decides them at
-  the end too. A failure after the stream began is an `event: error`.
+  `content_block_delta` (`thinking_delta`, `text_delta`) / `content_block_stop` as the model writes, then the tool
+  calls, then `message_delta` (stop reason, and the usage with the final counts) and `message_stop`. Tool calls are sent
+  whole after generation ends (one start, one `input_json_delta` with the complete JSON, one stop each), as the OpenAI
+  route decides them at the end too. A failure after the stream began is an `event: error`.
 - `GET /v1/models` and `GET /v1/models/{id}`: the entries carry Anthropic's fields (`type`, `display_name`,
   `created_at`) with `context_length`; with an `anthropic-version` header their errors have Anthropic's shape.
 - Auth: with a key file, `x-api-key: KEY` is accepted on every route as well as `Authorization: Bearer KEY`.

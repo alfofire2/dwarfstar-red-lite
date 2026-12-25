@@ -223,13 +223,45 @@ reads). The Qwen4 server's part is **implemented, not tested**: it compiles, one
 `scripts/dev/qwen4_server_check.py MODEL --ple TABLE --disconnect [--mtp]` is the check on a model, which has not been
 run.
 
+## A8. SDK suite and Claude Code
+
+`tests/test_native_server_sdk.py` drives the official SDKs against the server core with the fake backend: 15 tests,
+8 with the Anthropic SDK and 7 with the OpenAI SDK. They cover create and stream, a tool round trip with an image in the
+tool result or in the next message, a slow tool call with pings, token counting, thinking and replayed reasoning, stop
+sequences, request fields, errors (overflow, wrong key) and the model list. `scripts/dev/sdk_venv.sh` makes the
+environment they need in `.deps/venv-sdk` (outside git) and downloads the two packages with their dependencies from
+PyPI. On 2026-12-25, on the Apple M4 Max, it printed `python 3.12.3, openai 3.76.1, anthropic 2.25.0` and the suite
+ran 15 tests, `OK`, none skipped. It passed as written in the plan: no test and no server code was changed for it.
+Without the SDKs (`make test`, `make sanitize`, hosted CI) it is skipped.
+
+```bash
+bash scripts/dev/sdk_venv.sh
+PYTHONPATH=. .deps/venv-sdk/bin/python -m unittest discover -s tests -p 'test_native_server_sdk.py' -v
+```
+
+Cases left out, because the server does not do them: forced tool choice, `response_format`, the Responses API, request
+ids.
+
+The Claude Code recipe in [REDLITE_DEV87_SERVER.md](REDLITE_DEV87_SERVER.md), section 4, now sets the context window
+(`CLAUDE_CODE_MAX_CONTEXT_TOKENS`), the output limit, and switches off tool search and the requests Claude Code makes on
+the side. The names and values come from the plan's table, checked against Claude Code's documentation on 2026-12-24.
+They were not run here: no Claude Code session was started with them.
+
 ## Scope boundary
 
-Implemented: A1, A2, A3, A4, A5, A6, A7. Tested without a model, on the Apple M4 Max: the protocol tests above, all
+Implemented: A1, A2, A3, A4, A5, A6, A7, A8. A1 to A7 are implemented and tested without a model on the core both
+servers share. The real servers' own lines (messages, the `max_tokens` rule, the count callbacks, the backend fields,
+the interrupted prefill) compile and are checked on a model only by the integrator's steps of the plan page. The
+Qwen3-Next server says nothing while it reads a prompt and does not notice there that its client left. Images are not
+read. Claude Code's limit of about 600 s remains. Whether Claude Code compacts on the overflow message is open until the
+integrator's run. Nothing was measured on 24 GiB.
+
+Tested without a model, on the Apple M4 Max: the protocol tests above, all
 `tests/test_native_server*.py`, `make test`, the build of the two real servers, and on 2026-12-25 one
 `scripts/dev/local_ci.sh` at the A5 code commit (`LOCAL CI: PASS`; its sanitizer step runs the server tests against an
 ASan and UBSan build of the fake server, so all of A1 to A5 went through it). A6 had the same run at its code commit
-`7de01e5` on 2026-12-25 (`LOCAL CI: PASS`), and A7 at `e6d8ee0` on 2026-12-25 (`LOCAL CI: PASS`). Not run: a real
+`7de01e5` on 2026-12-25 (`LOCAL CI: PASS`), A7 at `e6d8ee0` on 2026-12-25 (`LOCAL CI: PASS`), and A8 at `3842b64` on
+2026-12-25 (`LOCAL CI: PASS`). Not run: a real
 model, a real client, and so the Qwen4 server's part of A7 on a model.
 Nothing was measured.
 
@@ -255,6 +287,7 @@ Nothing was measured.
 - A client that disconnects is noticed within 250 ms of generation on every path, and one that stops reading is dropped
   after 30 s. The Qwen4 server stops reading a prompt when its client leaves, and the same request again goes on from
   there.
+- `tests/test_native_server_sdk.py` runs the official OpenAI and Anthropic SDKs against the server core.
 
 ### CLAUDE.md
 
@@ -263,6 +296,8 @@ In the Commands block:
 ```bash
 curl -s localhost:8080/health   # dev88: status, version, model, context, loaded, queued, running
 python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --disconnect [--mtp]   # dev88: a client leaves while its prompt is read, the retry reuses it
+bash scripts/dev/sdk_venv.sh   # dev88: .deps/venv-sdk with the pinned openai and anthropic SDKs (downloads them from PyPI)
+PYTHONPATH=. .deps/venv-sdk/bin/python -m unittest discover -s tests -p 'test_native_server_sdk.py' -v   # dev88: both SDKs against the server core (fake backend)
 ```
 
 ### docs/WHAT_DID_NOT_WORK.md
@@ -274,4 +309,8 @@ python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --disconnect [--mtp]
 
 ### docs/README.md
 
-(nothing yet)
+One row in "Start here":
+
+| Document | What it covers |
+|---|---|
+| [REDLITE_DEV88_CLIENTS.md](REDLITE_DEV88_CLIENTS.md) | The native servers and agent clients (dev88): pings during tool calls, placeholders for images, the overflow error, usage, model information, token counting, disconnects, the official SDKs against the server core, the Claude Code recipe |
