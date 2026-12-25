@@ -224,7 +224,10 @@ answer counts as gone, as it already did when its request left the queue. This i
 that was being generated: TCP does not tell a half-close from a client that exited, and the plan chose to detect the
 disconnect this way. A client that stops reading is dropped after
 30 s on one write (`write_timeout_s` in `rl_server_config`, `SO_SNDTIMEO`). The real servers have no option for it; the
-fake has `--write-timeout S`.
+fake has `--write-timeout S`. On Linux, where only the fake server of the tests runs, a blocked send that had sent a
+part of its bytes returns that part when the timeout runs out, and the rest waits a whole timeout again: twice the
+time (6.6 s with `--write-timeout 3` on GitHub's Linux runner, ASan build, 2026-12-25; macOS waits before it sends
+any byte of a small event, so once).
 
 The Qwen4 server used to read a prompt to its end for a client that had left, and the same request sent again reused
 nothing (the state held the whole prompt, and reuse needs a longer one). It now stops at the next chunk boundary (2048

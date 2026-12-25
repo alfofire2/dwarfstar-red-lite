@@ -551,6 +551,14 @@ them.
 - A shell block meant to be pasted must have no inline comments: interactive zsh, the macOS default, does not treat `#`
   as a comment, and the Claude Code recipe's first block set no variable there (an apostrophe in a comment left a quote
   open; `zsh -f -i`, 2026-12-25).
+- **A client that stops reading costs two write timeouts on Linux, one on macOS (dev88, trap).** The server drops such
+  a client when a `send` with `SO_SNDTIMEO` gives up. Linux returns the part of the bytes that went out when the
+  timeout runs out, so `send_all` sends the rest and waits a whole timeout again; macOS waits before it sends any byte
+  of a small event and fails once. `test_a_client_that_stops_reading_is_dropped` (`--write-timeout 3`) allowed 5.5 s
+  and took 6.6 s on GitHub's Linux runner with the ASan build (2026-12-25, the branch's first run there: every earlier
+  run was on the M4 Max). The test now allows two timeouts; the servers run on macOS only, so the code is unchanged.
+  A send that sees the stop flag and counts its own idle time would end both this and the Ctrl-C wait of
+  `docs/ROADMAP.md`.
 - **A test's `http.server.HTTPServer` binds slowly on GitHub's macOS runner (dev88, trap).** `HTTPServer.server_bind()`
   calls `socket.getfqdn()` on the address it binds, a reverse lookup of 127.0.0.1 that takes 9 ms on the development
   Mac (M4 Max). On GitHub's macOS runner the fake engine of `tests/test_xhard_run.py` was not answering within that

@@ -585,7 +585,9 @@ class ClientTests(unittest.TestCase):
     def test_a_client_that_stops_reading_is_dropped(self):
         srv = self.server("--write-timeout", "3")
         self.open(srv, CHAT, "__emit__:" + "x" * 150000, rcvbuf=4096, stream=True)   # about 11 MB of events, never read
-        self.assert_answers_soon(srv, 5.5)   # one timeout, not one per write
+        # one timeout, or two where a blocked send first returns the part that went out (Linux: 6.6 s measured on
+        # GitHub's runner with a sanitizer build); never one per write
+        self.assert_answers_soon(srv, 12.0)
         self.assertIn("client disconnected after", self.log(srv))
 
     def test_the_qwen4_server_source_asks_in_the_prefill_loop(self):
