@@ -450,6 +450,11 @@ class ClientTests(unittest.TestCase):
         self.assert_answers_soon(srv, 5.5)   # one timeout, not one per write
         self.assertIn("client disconnected after", self.log(srv))
 
+    def test_the_qwen4_prefill_asks_whether_the_client_is_there(self):
+        text = (NATIVE / "redlite_native_qwen4_server_cli.c").read_text()
+        self.assertIn('if (i && !c->emit(c->sink, "", 0)) return 2;', text)
+        self.assertNotIn("(void)c->emit(", text)
+
 
 if __name__ == "__main__":
     unittest.main()

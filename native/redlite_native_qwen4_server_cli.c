@@ -86,6 +86,7 @@ typedef struct {
     uint32_t *history;           /* ids the state holds, in order */
     uint32_t history_len;
     uint32_t mark_len;           /* the mark is the state after history[0 .. mark_len) (the last prompt) */
+    int partial;   /* dev88: the state is a cold prompt read in part (its client left): the retry cuts the same chunks */
     rl_statecache states;        /* dev87 --state-dir: checkpoints on disk when the in-memory state does not apply */
     uint64_t model_tag;
     rl_server_emit_fn emit;      /* the running request's: called with no bytes after each prefill chunk (rl_server_config.ping_ms) */
@@ -106,11 +107,12 @@ static void draft_rows(const q4srv *c, uint32_t u, int has_extra, uint32_t extra
     rl_qwen4_metal_mtp_rows(c->m, rows);
 }
 
-/* ids through the trunk in chunks of batch (the MTP block over them too, from h_prev); logits: the last token's */
+/* ids through the trunk in chunks of batch (the MTP block over them too, from h_prev); logits: the last token's. Returns 1
+ * (done), 0 (error set) or 2 (dev88: stopped between two chunks, the state holds every id up to rl_qwen4_metal_position) */
 static int prefill(q4srv *c, const uint32_t *ids, uint32_t n, char *error, size_t cap) {
     for (uint32_t i = 0; i < n;) {
         const uint32_t k = n - i < c->batch ? n - i : c->batch, pos = rl_qwen4_metal_position(c->m);
-        if (i) (void)c->emit(c->sink, "", 0);   /* a client that went away does not stop the prefill: its retry reuses the state */
+        if (i && !c->emit(c->sink, "", 0)) return 2;   /* dev88: the client left (or Ctrl-C): the state holds the chunks before this one */
         float *lg = i + k == n ? c->logits : NULL;
         if (!c->mtp) {
             if (!rl_qwen4_metal_prefill(c->m, ids + i, k, lg, NULL, error, cap)) return 0;
@@ -205,7 +207,8 @@ static int prefill_stored(q4srv *c, const uint32_t *ids, uint32_t needed, uint32
         if (ids[i] == c->special[0] && c->user_id >= 0 && ids[i + 1u] == (uint32_t)c->user_id) { cps[0] = i / chunk * chunk; break; }
     for (int k = 0; k < 2; ++k) {
         if (cps[k] <= at || cps[k] < chunk || reused % chunk) continue;
-        if (!prefill(c, ids + at, cps[k] - at, error, cap)) return 0;
+        const int r = prefill(c, ids + at, cps[k] - at, error, cap);
+        if (r != 1) return r;
         at = cps[k];
         if (c->states.dir) q4_state_store(c, ids, at);
     }
@@ -276,7 +279,9 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
     }
     error[0] = '\0';
     uint32_t from_disk = 0;
-    const int cold = !reused, stored = c->states.dir && cold;   /* dev87: the disk store takes over where the in-memory state does not apply */
+    const int partial = c->partial, stored = c->states.dir && !reused;   /* dev87: the disk store takes over where the in-memory state does not apply */
+    const int cold = !reused || partial;   /* dev88: a prompt read in part goes on as the cold run would */
+    c->partial = 0;
     if (!reused) {
         rl_qwen4_metal_reset(c->m);
         if (c->mtp) memset(c->h_prev, 0, c->W * sizeof(float));
@@ -286,12 +291,15 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
     c->history_len = 0;   /* invalid until this request's ids are in the state */
     result->cached_tokens = reused;   /* before the prefill: the headers a ping sends already carry it */
     const double t_prefill = now_ms();
-    int ok = cold ? prefill_stored(c, ids, (uint32_t)needed, reused, error, cap) : prefill(c, ids + reused, (uint32_t)needed - reused, error, cap);
+    const int pre = cold ? prefill_stored(c, ids, (uint32_t)needed, reused, error, cap) : prefill(c, ids + reused, (uint32_t)needed - reused, error, cap);
+    int ok = pre != 0;
+    const uint32_t at = pre == 2 ? rl_qwen4_metal_position(c->m) : (uint32_t)needed;   /* the ids the state holds now */
     const double prefill_ms = now_ms() - t_prefill;
     if (ok) {
-        memcpy(c->history, ids, (size_t)needed * sizeof(uint32_t));
-        c->history_len = (uint32_t)needed;
-        if (c->reuse && rl_qwen4_metal_mark(c->m, error, cap)) {
+        memcpy(c->history, ids, (size_t)at * sizeof(uint32_t));
+        c->history_len = at;
+        c->partial = pre == 2 && cold;
+        if (pre == 1 && c->reuse && rl_qwen4_metal_mark(c->m, error, cap)) {
             c->mark_len = (uint32_t)needed;
             if (c->mtp) memcpy(c->mark_h, c->h_prev, c->W * sizeof(float));
         }
@@ -301,7 +309,7 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
 
     uint32_t generated = 0, passes = 0, three = 0, kept = 0, kept2 = 0, singles = 0, gated_n = 0, drafts = 0, full = 0;
     double first_ms = -1.0;
-    int fin = 0;
+    int fin = pre == 2;
     const double t_gen = now_ms();
 #define EMIT(tok) do { \
         if (rl_tokenizer_is_eog(c->tk, (tok))) { fin = 1; break; } \
@@ -314,7 +322,7 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
         if (generated >= max_tokens) { result->finish_length = 1; fin = 1; break; } \
     } while (0)
     uint32_t u = 0;   /* the pending token: emitted, not in the state yet */
-    if (ok) { u = rl_sampler_sample(&sampler, c->logits); EMIT(u); }
+    if (ok && !fin) { u = rl_sampler_sample(&sampler, c->logits); EMIT(u); }
     while (ok && !fin) {
         if (!c->mtp) {
             if (!(ok = step(c, u, error, cap))) break;
@@ -385,7 +393,7 @@ static int q4_generate(void *user, const rl_chat_request *req, rl_server_emit_fn
     result->completion_tokens = generated;
     if (!ok) { c->history_len = 0; c->mark_len = 0; }   /* unknown state: the next request resets */
     if (ok) {
-        const uint32_t fed = (uint32_t)needed - reused;
+        const uint32_t fed = at - reused;
         fprintf(stderr, "[redlite-qwen4-server] prefill %u tok (%u cached%s) %.0f ms (%.1f tok/s), ttft %.0f ms, decode %u tok %.0f ms (%.1f tok/s)\n",
                 fed, reused, rewound ? ", back to the previous prompt's mark" : from_disk ? ", restored from disk" : "", prefill_ms, prefill_ms > 0 ? fed * 1000.0 / prefill_ms : 0.0,
                 first_ms >= 0.0 ? first_ms - t_request : 0.0, generated, gen_ms, generated > 1u ? (generated - 1u) * 1000.0 / gen_ms : 0.0);
