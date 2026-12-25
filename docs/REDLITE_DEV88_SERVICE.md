@@ -1,7 +1,8 @@
 # dev88: an always-on local endpoint
 
 Status: B3 (the login service) and B4 (`setup-pi --base-url`) are implemented and tested without a model and without
-launchd. B1 and B2 are not done yet; until B1, `service install` does not take `--native`. No hand test has been run: nothing was installed on a Mac.
+launchd. B1 (idle unload in `redlite-qwen4-server`, and its port taken before the model loads) is implemented and checked
+on a real model on the M4 Max 48 GiB. B2 is not done yet, and `service install` still refuses `--native`. No hand test has been run: nothing was installed on a Mac.
 
 The plan is [REDLITE_DEV88_PLAN_B_SERVICE.md](REDLITE_DEV88_PLAN_B_SERVICE.md).
 
@@ -65,7 +66,8 @@ Things later packages should know:
   belongs in `_qwen4_cmd`, and then the service has it too.
 - `launchctl` and `tail` are run by their bare names. The tests put a fake `launchctl` first on PATH; an absolute path
   in the code would reach the real launchd of the machine that runs them.
-- B1 has to move the native server's bind before the model load, and then `service install` can accept `--native`.
+- B1 has moved the native server's bind before the model load, so `service install` can accept `--native`. Nobody has
+  lifted the refusal yet: it is in `redlite/cli.py` and `redlite/service.py`, which B1 does not touch.
 - A forgotten `--` gives argparse's `unrecognized arguments: --qwen4` (exit 2), not the service's own message.
 - `uninstall` and a reinstall wait 40 s for `bootout`; a job still loaded then keeps its plist and the command fails.
 
@@ -153,7 +155,68 @@ with Tailscale Serve, the server still on 127.0.0.1, is in
 
 ## B1. Idle unload in `redlite-qwen4-server`
 
-Not done yet.
+`redlite-qwen4-server MODEL ... --idle-unload S` closes the model after S seconds without a request and opens it again
+for the next one. The default, 0, never does. `redlite-server` (Qwen3) refuses the option with exit 2.
+
+**While the model is out.** The process, its port and the tokenizer stay. `GET /health` answers at once with
+`"status":"ok"` and `"loaded":false`; `/v1/models`, `/props` and token counting answer too, and none of them loads the
+model. A chat request loads it first and waits; a streaming client gets the usual pings meanwhile. If the load fails, that request gets
+HTTP 500 `the model could not be loaded: WHY` and the next one tries again. A model file or table whose size or date
+changed since the start is refused that way: restart the server. An interrupt during a load waits for the load to end.
+
+**What is written to disk.** With `--state-dir`, at each unload: the state of the whole conversation, and the state at
+the end of the last prompt, 50.7 KiB per token each with `--mtp`; a file that exists is not written again. When the two
+together are above `--state-max-mib` (default 8192, reached from about 82,000 tokens), only the second is written. The
+next turn restores the longest match and reads only what is new. Without `--state-dir` nothing is written, and the next
+turn reads its whole prompt again.
+
+**The port first.** The server binds its port before it opens the model, and starts to accept after it. A busy port ends it
+at once with `cannot listen on HOST:PORT` and exit 1, before it reads the model file.
+
+**Log.** `model unloaded after S s without a request (N since start)` counts the unloads; `model loaded again in N ms`.
+
+**Measured** with one run of the check, a field observation and not a benchmark: Apple M4 Max 48 GiB, macOS 27.3.1
+(26C91), 2026-12-25 21:43, `Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf` with the n-gram table of UD-Q4_K_XL,
+18432 MiB of experts, context 131072:
+
+```bash
+python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --mtp --mtp-depth 2 --mtp-pmin1 0.7 --unload
+```
+
+| | |
+| --- | --- |
+| Footprint, model loaded | 24.61 GiB |
+| Footprint, unloaded, cycles 1, 2, 3 | 0.22, 0.22, 0.22 GiB |
+| Reload (server log), four of them | 2794, 2613, 2620, 2603 ms |
+| Time to first token of the turn after a reload, 88 tokens, 63 of them restored from disk | 3532, 3707, 3379 ms |
+
+The file cache was warm: a reload after macOS has dropped the file from memory has to read it from the SSD and is not measured.
+The times come from a day on which this Mac's GPU was held back (about 40 instead of 74 tokens/s in a separate probe,
+last read at 21:34), so they are not a speed claim. The answers after every reload were the same as a server's that never unloaded.
+
+**What the first run found.** On its first run (2026-12-25, 21:30, same command) the check failed: 6.70, 19.56 and
+26.05 GiB stayed after the three unloads. Two causes, both older than this option and harmless while a model was opened
+once per process:
+
+- The CPU reference's K/V, never touched beside the Metal backend, came from `calloc`. macOS keeps a freed block of
+  that size and counts it as the process's memory, and the next `calloc` clears it: from the second open on, all of it
+  was resident (6.4 GiB at 131072 positions). It now comes from `mmap` and goes back with `munmap`.
+- `buffer.contents` on a thread without an autorelease pool, which the server's worker is, keeps the buffer until the
+  thread ends. Saving or loading a state left the whole Metal state behind. All such reads go through `q4m_host` now.
+
+`redlite-qwen4-metal-test` has a check for both without a model: four open, save and close cycles at 65536 positions on
+a thread without a pool, compared with what the first one leaves. With either fix taken out it fails at the second
+cycle, with 226 and 305 MiB more.
+
+**Not measured.** Many cycles. The two runs of the check loaded the model twelve times in all (2026-12-25, macOS
+27.3.1), without a GPU error. A server with `--idle-unload 900` in normal use makes several cycles a day, for weeks. The
+first GPU panic of this Mac came on macOS 27.0.1 after dozens of loads and unloads of 17 to 29 GiB, a state recorded as
+"not proven to matter" ("Kernel panics in the GPU driver" in [WHAT_DID_NOT_WORK.md](WHAT_DID_NOT_WORK.md)). A load that
+fits only by pushing other programs into swap is not noticed. Nothing for 24 GiB.
+
+Tested without a model: `tests/test_native_server_idle.py` (the echo backend: unload, reload, pings, failed loads,
+`/health`, the port), and a session saved, closed, opened and loaded three times in `redlite-qwen4-metal-test` with
+bit-identical logits.
 
 ## B2. The launcher
 
@@ -161,7 +224,8 @@ Not done yet.
 
 ## Scope boundary
 
-- Implemented: `redlite service` (B3), `delegate` waiting for it, and `setup-pi --base-url` with its recipe (B4).
+- Implemented: `redlite service` (B3), `delegate` waiting for it, `setup-pi --base-url` with its recipe (B4), and
+  `redlite-qwen4-server --idle-unload` (B1), which no launcher passes on yet (B2).
 - An independent review found the fourteen points above before any run against the real launchd; that run is still the
   owner's. What `launchctl print` writes was read for another job of this Mac (macOS 27.3), never for this service.
 - Tested without a model and without launchd: the plist, the order of the `launchctl` calls, the port check and the
@@ -172,4 +236,24 @@ Not done yet.
 
 ## Entries for shared files
 
-Moved into CHANGELOG.md, CLAUDE.md, README.md and docs/WHAT_DID_NOT_WORK.md (nothing for the roadmap).
+B3 and B4: moved into CHANGELOG.md, CLAUDE.md, README.md and docs/WHAT_DID_NOT_WORK.md (nothing for the roadmap).
+
+B1, not moved yet:
+
+- CHANGELOG.md:
+  - `redlite-qwen4-server --idle-unload S`: the model leaves memory after S seconds without a request and comes back for
+    the next one; with `--state-dir` the conversation is kept.
+  - `redlite-qwen4-server` takes its port before it loads the model: a busy port fails at once.
+  - A Qwen4 model closed and opened again in one process no longer leaves its attention state in memory (6.4 GiB at
+    131072 positions).
+- CLAUDE.md, *Commands*:
+  - `redlite-qwen4-server MODEL ... --idle-unload S   # dev88: the model leaves memory after S seconds without a request and is loaded again for the next (docs/REDLITE_DEV88_SERVICE.md)`
+  - `python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --unload [--mtp ...]   # dev88: three idle unload cycles, footprint, same answers`
+- docs/WHAT_DID_NOT_WORK.md, *Correctness traps*:
+  - **Closing a Qwen4 model did not give its memory back (dev88).** The first real-model run of `--idle-unload` (M4 Max
+    48 GiB, 2026-12-25, ISTA IQ3_S, context 131072) left 6.70, 19.56 and 26.05 GiB after three unloads. (1) macOS malloc
+    keeps freed large blocks, and a later `calloc` clears them, so an untouched `calloc` is free only the first time in a
+    process: use `mmap` for large lazy zero pages. (2) `buffer.contents` in ARC code on a thread without an autorelease
+    pool retains the buffer until the thread ends: use `q4m_host`. A test that opens a model once sees neither; an
+    earlier check that had used large blocks hid (1), so the footprint check of `redlite-qwen4-metal-test` runs first.
+- docs/ROADMAP.md: nothing.
