@@ -677,6 +677,62 @@ out:
     return rc;
 }
 
+/* dev88: what redlite-qwen4-server --idle-unload does: the state saved, the Metal backend and then the model closed, both
+ * opened again in the same process, the state loaded, three times over. The logits of every chunk after a reload must be
+ * those of a session that was never closed, bit for bit. */
+static int cycle_check(const char *path, const rl_qwen4_fixture *fx) {
+    enum { FIRST = 13, NEXT = 5, CYCLES = 3 };
+    static float ref[CYCLES][VOCAB], lg[VOCAB];
+    char err[512] = "";
+    rl_qwen4 *m = NULL;
+    char *blob = NULL;
+    size_t blob_len = 0;
+    int rc = 1;
+    uint32_t toks[FIRST + CYCLES * NEXT];
+    for (uint32_t i = 0; i < FIRST + CYCLES * NEXT; ++i) toks[i] = test_token(i);
+    CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
+#define YFAIL(...) do { fprintf(stderr, "qwen4 metal test failed: reopen: " __VA_ARGS__); fprintf(stderr, "\n"); goto out; } while (0)
+#define OPEN() do { if (!rl_qwen4_open(path, NULL, STEPS, 4, &m, err, sizeof(err)) || !rl_qwen4_metal_open(m, 64u, err, sizeof(err))) YFAIL("open: %s", err); \
+        } while (0)
+#define CLOSE() do { rl_qwen4_metal_close(m); rl_qwen4_close(m); m = NULL; } while (0)
+    OPEN();
+    if (!rl_qwen4_metal_prefill(m, toks, FIRST, lg, NULL, err, sizeof(err))) YFAIL("reference: %s", err);
+    for (uint32_t k = 0; k < CYCLES; ++k)
+        if (!rl_qwen4_metal_prefill(m, toks + FIRST + k * NEXT, NEXT, ref[k], NULL, err, sizeof(err))) YFAIL("reference: %s", err);
+    CLOSE();
+    OPEN();
+    if (!rl_qwen4_metal_prefill(m, toks, FIRST, lg, NULL, err, sizeof(err))) YFAIL("prefill: %s", err);
+    for (uint32_t k = 0; k < CYCLES; ++k) {
+        const uint32_t at = FIRST + k * NEXT;
+        free(blob);
+        blob = NULL;
+        FILE *f = open_memstream(&blob, &blob_len);
+        if (!f) YFAIL("no memory stream");
+        int ok = rl_qwen4_metal_state_save(m, 0, f, err, sizeof(err));
+        fclose(f);
+        if (!ok) YFAIL("cycle %u, save: %s", k, err);
+        CLOSE();
+        OPEN();
+        f = fmemopen(blob, blob_len, "rb");
+        ok = f && rl_qwen4_metal_state_load(m, 0, f, blob_len, err, sizeof(err));
+        if (f) fclose(f);
+        if (!ok) YFAIL("cycle %u, load: %s", k, err);
+        if (rl_qwen4_metal_position(m) != at) YFAIL("cycle %u: position %u after the load, not %u", k, rl_qwen4_metal_position(m), at);
+        if (!rl_qwen4_metal_prefill(m, toks + at, NEXT, lg, NULL, err, sizeof(err))) YFAIL("cycle %u, prefill: %s", k, err);
+        if (memcmp(lg, ref[k], sizeof(lg)) != 0) YFAIL("cycle %u: the logits differ from the session that was never closed", k);
+    }
+#undef CLOSE
+#undef OPEN
+#undef YFAIL
+    printf("redlite-qwen4 Metal reopen test: OK (3 cycles of save, close, open and load, logits bit-identical)\n");
+    rc = 0;
+out:
+    free(blob);
+    rl_qwen4_metal_close(m);
+    rl_qwen4_close(m);
+    return rc;
+}
+
 /*
  * dev88: the state that grows (RL_QWEN4_GROW). The same calls on a session whose state has the whole context from the
  * start and on one that starts with 8 positions and grows by 8: chunks, MTP fills, steps, verify passes that straddle a
@@ -1440,7 +1496,7 @@ static int suite(void) {
                     grow_check(path, &with_verify) || grow_check(path, &grow4) || grow_fail_check(path, &with_verify) || grow_fail_check(path, &grow4);
     rl_qwen4_fixture r4_64 = with_verify, r4_128 = with_verify;   /* state rows of 64 (the other checks') and of 128 (the real files') */
     r4_128.d_state = 128u;
-    const int rc3 = rc2 || r4_check(path, &r4_64) || r4_check(path, &r4_128) || idx_check(path, &fixture) || idx_check(path, &head256) ||
+    const int rc3 = rc2 || r4_check(path, &r4_64) || r4_check(path, &r4_128) || idx_check(path, &fixture) || idx_check(path, &head256) || cycle_check(path, &fixture) ||
                     spec_check(path, &verify_fused) || precision_check(path, &with_verify);
     const char *lp = getenv("RL_QWEN4_LONG_TEST");   /* another position for the long check, e.g. 262100 (about 1.1 GiB of K/V per backend) */
     const int rc4 = rc3 || sizes_check(path, &fixture) || long_check(path, &fixture, lp && atoi(lp) >= 2100 ? (uint32_t)atoi(lp) : 65500u);
