@@ -235,7 +235,8 @@ Mac, offers it over HTTPS to the devices of your own tailnet (HTTPS certificates
 
 ```bash
 redlite serve --qwen4 ista-iq3s --native --port 8080 --api-key-file ~/.config/redlite/api_key
-# or, to have it at every login: redlite service install -- --qwen4 ista-iq3s --native --port 8080 --api-key-file ~/.config/redlite/api_key
+# or, to have it at every login, on llama.cpp (--native is not installed as a service until dev88 B1):
+# redlite service install -- --qwen4 ista-iq3s --port 8080 --api-key-file ~/.config/redlite/api_key
 tailscale serve --bg 8080      # App Store build: /Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg 8080
 tailscale serve status         # prints the address, https://MACHINE.TAILNET.ts.net
 ```
