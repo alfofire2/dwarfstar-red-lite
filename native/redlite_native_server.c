@@ -34,6 +34,8 @@
 #define RL_SERVER_LOG_PATH 80u             /* dev88: bytes of the request path in a refusal line */
 #define RL_SERVER_LOG_LINES 20u            /* dev88: refusal lines per RL_SERVER_LOG_WINDOW_MS */
 #define RL_SERVER_LOG_WINDOW_MS 10000.0
+#define RL_SERVER_READER_STACK (8u << 20)  /* dev88: a reader parses bodies, as the main thread did */
+#define RL_SERVER_BODY_BYTES_PER_S 16384.0 /* dev88: what a body earns time at, after its grace */
 #define RL_SERVER_COUNTS 2u               /* dev88: token counts that run at the same time */
 #define RL_SERVER_COUNT_BYTES_PER_TOKEN 8u /* dev88: rendered bytes per token of context above which a count is a 413 */
 #define RL_SERVER_COUNT_MIN_BYTES (1u << 20) /* dev88: and never below this */
@@ -1660,7 +1662,7 @@ static int drain_body(int fd, char *buf, size_t have, long long content_length, 
 
 /* Returns 0 on success, otherwise the HTTP status to answer with (-1: connection unusable). With api_key set, a request
  * without the right key (GET /health excepted) is answered 401 before its body is read into memory or parsed. The header
- * block and the body each have one deadline (rl_server_config). */
+ * block has one deadline (rl_server_config), a body the time its bytes have earned. A GET's body is not read. */
 static int read_request(int fd, http_request *req, const rl_server_config *cfg, volatile sig_atomic_t *stop,
                         char *msg, size_t msg_cap) {
     const char *api_key = cfg->api_key;
@@ -1744,6 +1746,7 @@ static int read_request(int fd, http_request *req, const rl_server_config *cfg, 
         set_error(msg, msg_cap, auth_headers || xkey_headers ? "invalid API key" : "missing API key: send Authorization: Bearer KEY or x-api-key: KEY");
         return 401;
     }
+    if (strcmp(req->method, "GET") == 0) { free(buf); return 0; }   /* dev88: no GET route reads a body, so none is waited for */
     if (bad_length) { free(buf); set_error(msg, msg_cap, "invalid Content-Length"); return 400; }
     if (chunked) { free(buf); set_error(msg, msg_cap, "chunked request bodies are not supported"); return 501; }
     if (content_length < 0) content_length = 0;
@@ -1762,10 +1765,10 @@ static int read_request(int fd, http_request *req, const rl_server_config *cfg, 
     memcpy(body, buf + header_len, have);
     free(buf);
     if (expect && have < body_len) send_all(fd, "HTTP/1.1 100 Continue\r\n\r\n", 25u);
-    /* the grace, then at least 64 KiB per second */
-    const double body_deadline = mono_ms() + (double)cfg->body_grace_ms + (double)body_len * 1000.0 / 65536.0;
+    /* time is earned by the bytes that arrived, not by the length the client declares */
+    const double body_start = mono_ms() + (double)cfg->body_grace_ms;
     while (have < body_len) {
-        const ssize_t r = recv_by(fd, body + have, body_len - have, body_deadline, stop);
+        const ssize_t r = recv_by(fd, body + have, body_len - have, body_start + (double)have * 1000.0 / RL_SERVER_BODY_BYTES_PER_S, stop);
         if (r < 0 && errno == ETIMEDOUT) { free(body); set_error(msg, msg_cap, "request timed out"); return 408; }
         if (r <= 0) { free(body); return -1; }
         have += (size_t)r;
@@ -2492,6 +2495,8 @@ typedef struct {
     uint32_t ping_ms;
     pthread_t counter[RL_SERVER_COUNTS];     /* dev88: the threads of count_tokens */
     int counter_state[RL_SERVER_COUNTS];     /* under mu: 0 never started, 1 counting, 2 counted and to be joined */
+    pthread_cond_t idle;                     /* dev88: signalled when the last reader leaves */
+    uint32_t readers;                        /* under mu: connections being read */
 } chat_queue;
 
 static void close_client(int fd) {
@@ -2502,8 +2507,7 @@ static void close_client(int fd) {
 /* A queued streaming request hears the headers and pings too. Called by the accepting thread. A job in the list belongs
  * to no worker, and a worker takes it only under mu: one writer per socket. The writes do not block (a client whose
  * buffer is full is dropped), so mu is never held on a slow client and the accepting thread never stalls.
- * ponytail: a request read slowly on the accepting thread delays these pings (up to its deadlines, rl_server_config); a
- * thread of their own if that ever nears a client's silence limit. */
+ * Requests are read on other threads (start_reader), so nothing a client does delays these pings. */
 static void ping_queued(chat_queue *q) {
     pthread_mutex_lock(&q->mu);
     for (chat_job *job = q->head; job; job = job->next) {
@@ -2551,7 +2555,7 @@ static void *chat_worker(void *user) {
 
 /* dev88: the answer to a request that starts no generation, with one line in the log (the path has no query string) */
 /* dev88: at most RL_SERVER_LOG_LINES refusal lines in RL_SERVER_LOG_WINDOW_MS; the next one written says how many were
- * dropped. Called from the accepting thread and the count threads. */
+ * dropped. Called from the accepting thread, the readers and the count threads. */
 static void log_refusal(const char *line) {
     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
     static double since = -RL_SERVER_LOG_WINDOW_MS;
@@ -2662,7 +2666,7 @@ static void *count_worker(void *user) {
     return NULL;
 }
 
-/* Called by the accepting thread; takes fd and req->body. */
+/* Called by a reader thread; takes fd and req->body. Two readers cannot claim one slot: the claim is under mu. */
 static void start_count(int fd, const http_request *req, const rl_server_backend *backend, chat_queue *q) {
     unsigned slot = 0;
     pthread_mutex_lock(&q->mu);
@@ -2677,7 +2681,10 @@ static void start_count(int fd, const http_request *req, const rl_server_backend
         count_job *c = (count_job *)malloc(sizeof(*c));
         if (c) {
             *c = (count_job){fd, *req, backend, q, slot};
-            if (pthread_create(&q->counter[slot], NULL, count_worker, c) == 0) return;
+            pthread_mutex_lock(&q->mu);   /* the next reader to claim the slot reads the thread id under mu */
+            const int rc = pthread_create(&q->counter[slot], NULL, count_worker, c);
+            pthread_mutex_unlock(&q->mu);
+            if (rc == 0) return;
             free(c);
         }
         pthread_mutex_lock(&q->mu);
@@ -2800,6 +2807,64 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
     close_client(fd);
 }
 
+/* dev88: requests are read, parsed and answered or queued on a thread per connection, so that the accepting thread never
+ * waits on a client. At most cfg->readers at once. A reader is detached: it gives its place back as its last act, and
+ * rl_server_run waits for all places before it takes anything apart. */
+typedef struct {
+    int fd;
+    const rl_server_config *cfg;
+    const rl_server_backend *backend;
+    chat_queue *q;
+    unsigned long request_no;
+} reader_job;
+
+static void reader_leaves(chat_queue *q) {
+    pthread_mutex_lock(&q->mu);
+    if (--q->readers == 0) pthread_cond_signal(&q->idle);
+    pthread_mutex_unlock(&q->mu);
+}
+
+static void *reader_main(void *user) {
+    const reader_job r = *(reader_job *)user;
+    free(user);
+    handle_connection(r.fd, r.cfg, r.backend, r.q, r.request_no);
+    reader_leaves(r.q);
+    return NULL;
+}
+
+/* A connection no reader can take is not read: a fixed 503, sent without waiting. */
+static void turn_away(int fd) {
+#define BUSY "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"server busy: too many requests are being read\"}}"
+    char out[512], in[4096];
+    const int n = snprintf(out, sizeof(out), "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n"
+                           "Content-Length: %zu\r\nRetry-After: 1\r\nConnection: close\r\n\r\n%s", sizeof(BUSY) - 1u, BUSY);
+#undef BUSY
+    log_refusal("- - 503: too many requests are being read");
+    (void)send(fd, out, (size_t)n, MSG_DONTWAIT | MSG_NOSIGNAL);
+    for (int i = 0; i < 16 && recv(fd, in, sizeof(in), MSG_DONTWAIT) > 0; ++i) {}   /* unread bytes would reset the answer */
+    close_client(fd);
+}
+
+/* Called by the accepting thread. */
+static void start_reader(int fd, const rl_server_config *cfg, const rl_server_backend *backend, chat_queue *q,
+                         const pthread_attr_t *attr, unsigned long request_no) {
+    pthread_mutex_lock(&q->mu);
+    const int room = q->readers < (cfg->readers ? cfg->readers : RL_SERVER_READERS);
+    if (room) q->readers++;
+    pthread_mutex_unlock(&q->mu);
+    if (room) {
+        reader_job *r = (reader_job *)malloc(sizeof(*r));
+        pthread_t thread;
+        if (r) {
+            *r = (reader_job){fd, cfg, backend, q, request_no};
+            if (pthread_create(&thread, attr, reader_main, r) == 0) return;
+            free(r);
+        }
+        reader_leaves(q);
+    }
+    turn_away(fd);
+}
+
 int rl_server_read_api_key(const char *path, char *key, size_t key_cap, char *error, size_t error_cap) {
     if (!key || key_cap <= RL_SERVER_MAX_API_KEY) { set_error(error, error_cap, "API key buffer too small"); return 0; }
     key[0] = '\0';
@@ -2844,11 +2909,12 @@ void rl_server_config_default(rl_server_config *cfg) {
     cfg->nothinking_top_k = -1;
     cfg->nothinking_presence_penalty = NAN;
     cfg->header_ms = 10000;
-    cfg->body_grace_ms = 30000;
+    cfg->body_grace_ms = 10000;
     cfg->drain_nokey_ms = 1000;
     cfg->drain_ms = 5000;
     cfg->write_timeout_s = 30;
     cfg->queue_max = 16;
+    cfg->readers = RL_SERVER_READERS;
 }
 
 int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
@@ -2892,7 +2958,11 @@ int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
     q.workers = cfg->workers ? (cfg->workers < 8u ? cfg->workers : 8u) : 1u;
     pthread_t worker[8];
     uint32_t started = 0;
-    int init_ok = pthread_mutex_init(&q.mu, NULL) == 0 && pthread_cond_init(&q.cv, NULL) == 0;
+    pthread_attr_t reader_attr;
+    int init_ok = pthread_mutex_init(&q.mu, NULL) == 0 && pthread_cond_init(&q.cv, NULL) == 0 &&
+                  pthread_cond_init(&q.idle, NULL) == 0 && pthread_attr_init(&reader_attr) == 0 &&
+                  pthread_attr_setstacksize(&reader_attr, RL_SERVER_READER_STACK) == 0 &&
+                  pthread_attr_setdetachstate(&reader_attr, PTHREAD_CREATE_DETACHED) == 0;
     while (init_ok && started < q.workers && pthread_create(&worker[started], NULL, chat_worker, &q) == 0) started++;
     if (started < q.workers) {
         set_error(error, error_cap, "cannot start the request worker threads");
@@ -2922,11 +2992,13 @@ int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
 #endif
         const struct timeval tv = {cfg->write_timeout_s > 0 ? cfg->write_timeout_s : 30, 0};
         setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        handle_connection(cfd, cfg, backend, &q, ++request_no);
+        start_reader(cfd, cfg, backend, &q, &reader_attr, ++request_no);
     }
     close(lfd);
-    /* the running generation sees *stop through its sink; queued requests are answered 503 */
+    /* dev88: the readers first: each sees *stop within its 250 ms slice, and they use q, cfg and the count slots */
     pthread_mutex_lock(&q.mu);
+    while (q.readers) pthread_cond_wait(&q.idle, &q.mu);
+    /* the running generation sees *stop through its sink; queued requests are answered 503 */
     q.closing = 1;
     pthread_cond_broadcast(&q.cv);
     pthread_mutex_unlock(&q.mu);
@@ -2937,6 +3009,8 @@ int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
         pthread_mutex_unlock(&q.mu);
         if (counted) pthread_join(q.counter[i], NULL);
     }
+    pthread_attr_destroy(&reader_attr);
+    pthread_cond_destroy(&q.idle);
     pthread_cond_destroy(&q.cv);
     pthread_mutex_destroy(&q.mu);
     return rc;

@@ -5,6 +5,7 @@ tests/test_native_server_sdk.py.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,9 @@ import select
 import signal
 import socket
 import struct
+import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -644,17 +647,10 @@ class ClientTests(unittest.TestCase):
 
     def test_a_slow_header_block_has_one_deadline(self):
         srv = self.impatient()
-        health = self.connect(srv)
-        sock = self.connect(srv)
-        health.close()
-        t0 = time.monotonic()
-        sock.sendall(b"P")
-        waiting = self.connect(srv, b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n")
+        sock = self.connect(srv, b"P")
         answer, took = self.trickle(sock, b"OST /v1/chat/completions HTTP/1.1\r\n")
         self.assertTrue(answer.startswith(b"HTTP/1.1 408 "), answer)
         self.assertTrue(0.8 < took < 2.5, took)
-        self.assertTrue(self.answer(waiting).startswith(b"HTTP/1.1 200 "))
-        self.assertLess(time.monotonic() - t0, 3.0)
 
     def test_a_body_that_stalls_has_a_deadline(self):
         srv = self.impatient()
@@ -663,13 +659,116 @@ class ClientTests(unittest.TestCase):
         self.assertTrue(0.8 < took < 2.5, took)
         self.assertEqual(srv.request("GET", "/health")[0].status, 200)
 
-    def test_a_long_body_has_time_by_its_length(self):
-        srv = self.impatient()   # 1 s of grace plus 1 s for each 64 KiB
-        body = json.dumps(self.body("x" * (128 << 10))).encode()
-        sock = self.connect(srv, self.head(len(body)) + body[:100])
-        time.sleep(2.0)
-        sock.sendall(body[100:])
+    def test_a_body_is_given_time_for_the_bytes_that_arrived(self):
+        srv = self.impatient()   # 1 s of grace plus 1 s for each 16 KiB received
+        body = json.dumps(self.body("x" * (64 << 10))).encode()
+        sock = self.connect(srv, self.head(len(body)))
+        t0 = time.monotonic()
+        for i in range(0, len(body), 2048):   # 40 KiB/s, above the minimum
+            sock.sendall(body[i:i + 2048])
+            time.sleep(0.05)
+        self.assertGreater(time.monotonic() - t0, 1.5)   # longer than the grace
         self.assertTrue(sock.recv(4096).startswith(b"HTTP/1.1 200 "))
+        sock = self.connect(srv, self.head(32 << 20))   # a large length declared buys nothing
+        t0 = time.monotonic()
+        while not select.select([sock], [], [], 0.1)[0] and time.monotonic() - t0 < 5:
+            sock.sendall(b"{")
+        self.assertTrue(self.answer(sock).startswith(b"HTTP/1.1 408 "))
+        self.assertTrue(0.8 < time.monotonic() - t0 < 2.0, time.monotonic() - t0)
+
+    # ---- requests are read off the accepting thread
+
+    def quick_health(self, srv, seconds=0.3):
+        t0 = time.monotonic()
+        self.assertEqual(srv.request("GET", "/health")[0].status, 200)
+        self.assertLess(time.monotonic() - t0, seconds)
+
+    def test_a_stalled_client_delays_nobody(self):
+        srv = self.server()   # the default deadlines: 10 s
+        self.connect(srv, b"POST /v1/chat")
+        self.connect(srv, self.head(1000) + b"{")
+        time.sleep(0.2)
+        self.quick_health(srv)
+        t0 = time.monotonic()
+        self.assertEqual(self.post(srv, CHAT, "hi")[0].status, 200)
+        self.assertLess(time.monotonic() - t0, 2.0)
+
+    def test_no_free_reader_is_a_503_at_once(self):
+        srv = self.impatient("--readers", "2")
+        self.connect(srv, b"POST /v1/chat")
+        self.connect(srv, self.head(1000) + b"{")
+        time.sleep(0.2)
+        t0 = time.monotonic()
+        answer = self.answer(self.connect(srv))   # not read: nothing has to be sent
+        self.assertLess(time.monotonic() - t0, 0.3)
+        head, _, body = answer.partition(b"\r\n\r\n")
+        self.assertTrue(head.startswith(b"HTTP/1.1 503 ") and b"\r\nRetry-After: 1" in head, answer)
+        self.assertEqual(json.loads(body)["error"]["type"], "overloaded_error")
+        time.sleep(1.5)   # past both deadlines
+        self.quick_health(srv)
+
+    def test_a_get_is_answered_without_its_body(self):
+        srv = self.server("--api-key-file", self.keyed())
+        for path, status, extra in (("/health", b"200", ()), ("/v1/health", b"200", ()), ("/health", b"200", ("Transfer-Encoding: chunked",)),
+                                    ("/v1/models", b"200", ("x-api-key: sk-test-key",)),
+                                    ("/v1/models/redlite-fake-echo", b"200", ("x-api-key: sk-test-key",))):
+            data = "\r\n".join([f"GET {path} HTTP/1.1", f"Content-Length: {32 << 20}", *extra]).encode() + b"\r\n\r\n"
+            t0 = time.monotonic()
+            answer = self.answer(self.connect(srv, data))
+            self.assertTrue(answer.startswith(b"HTTP/1.1 " + status), (path, answer))
+            self.assertLess(time.monotonic() - t0, 0.5, path)
+
+    def test_sigint_with_many_clients_ends_the_process(self):
+        with mock.patch.dict(os.environ, {"REDLITE_FAKE_COUNT_MS": "300"}):
+            srv = self.server("--token-delay-ms", "5", "--prefill-ms", "100")
+        stop, held = threading.Event(), []
+
+        def client(kind):
+            while not stop.is_set():
+                try:
+                    if kind == 0:
+                        self.post(srv, self.COUNT, "count me")
+                    elif kind == 1:
+                        self.post(srv, CHAT, "x" * 100, stream=True)
+                    elif kind == 2:
+                        srv.request("GET", "/health")
+                        srv.request("GET", "/nowhere")
+                    elif kind == 3:   # a stall that stays open
+                        sock = socket.create_connection(("127.0.0.1", srv.port), timeout=5)
+                        held.append(sock)
+                        sock.sendall(self.head(1000) + b"{")
+                        time.sleep(1.0)
+                    else:             # a reset in the middle of a request
+                        sock = socket.create_connection(("127.0.0.1", srv.port), timeout=5)
+                        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                        sock.sendall(self.head(1000) + b"{" if len(held) % 2 else b"GET /health HTTP/1.1\r\n\r\n")
+                        sock.close()
+                        time.sleep(0.02)
+                except (OSError, http.client.HTTPException):
+                    time.sleep(0.02)
+
+        errors = []   # drained while the clients run: a full pipe would block the server
+        drain = threading.Thread(target=lambda: errors.append(srv.proc.stderr.read()))
+        drain.start()
+        threads = [threading.Thread(target=client, args=(i % 5,)) for i in range(16)]
+        for t in threads:
+            t.start()
+        try:
+            time.sleep(3.0)
+            srv.proc.send_signal(signal.SIGINT)
+            srv.proc.wait(timeout=2)
+            drain.join(timeout=5)
+        finally:
+            stop.set()
+            for t in threads:
+                t.join(timeout=20)
+            for sock in held:
+                sock.close()
+        out = errors[0]
+        if "Sanitizer" in out or "runtime error" in out:   # a sanitizer build: show its reports
+            sys.stderr.write(out)
+        self.assertEqual(srv.proc.returncode, 0, out[-3000:])
+        self.assertIn("shut down cleanly", out)
 
     def test_the_body_of_a_refused_request_is_waited_for_less_without_a_key(self):
         srv = self.impatient("--api-key-file", self.keyed())

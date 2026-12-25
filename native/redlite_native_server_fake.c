@@ -171,7 +171,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (strcmp(argv[i], "--help") == 0) {
-            printf("Usage: redlite-server-fake [--host H] [--port P] [--token-delay-ms N] [--prefill-ms N] [--ping-ms N] [--write-timeout S] [--queue N] [--workers N] [--tool-format json|xml|qwen4] [--no-count-tokens] [--qwen4-preset] [--api-key-file FILE] [--selftest]\n");
+            printf("Usage: redlite-server-fake [--host H] [--port P] [--token-delay-ms N] [--prefill-ms N] [--ping-ms N] [--write-timeout S] [--queue N] [--workers N] [--readers N] [--tool-format json|xml|qwen4] [--no-count-tokens] [--qwen4-preset] [--api-key-file FILE] [--selftest]\n");
             return 0;
         }
         if (strcmp(argv[i], "--no-count-tokens") == 0) { no_count = 1; continue; }   /* dev88: a backend without a tokenizer */
@@ -187,6 +187,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--ping-ms") == 0) cfg.ping_ms = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--write-timeout") == 0) cfg.write_timeout_s = (int)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--queue") == 0) cfg.queue_max = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--readers") == 0) cfg.readers = (uint32_t)strtoul(argv[++i], NULL, 10);   /* dev88 */
         else if (strcmp(argv[i], "--workers") == 0) cfg.workers = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--api-key-file") == 0) {
             char error[512] = {0};

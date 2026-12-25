@@ -15,8 +15,8 @@
  * dev59: OpenAI tool calling. `tools`, assistant `tool_calls` and `tool` messages are rendered exactly as the
  * model's own chat template does (RL_TOOLS_JSON: Qwen3-Next Instruct, RL_TOOLS_XML: Qwen3-Coder), and the calls the
  * model writes come back as `tool_calls` with finish_reason "tool_calls".
- * The engine is single-sequence: chat requests are parsed by the accepting thread and run
- * one at a time, in arrival order, by one worker thread (dev29 FIFO queue; /health and
+ * The engine is single-sequence: chat requests are read and parsed by reader threads and run
+ * one at a time, in the order they were read, by one worker thread (dev29 FIFO queue; /health and
  * /v1/models are answered while a generation runs). Every response closes the connection.
  * A backend may keep its state between requests when the new prompt extends the previous
  * one exactly (dev29, see rl_prefix_reuse); otherwise it resets.
@@ -132,9 +132,12 @@ typedef struct {
     float nothinking_top_p;
     int32_t nothinking_top_k;
     float nothinking_presence_penalty;
-    /* dev88: one deadline for each part of reading a request, on the accepting thread */
+    /* dev88: a request is read on a thread of its own, at most this many at once; one more is a 503 (default
+     * RL_SERVER_READERS; 0 means that too) */
+    uint32_t readers;
+    /* dev88: the time a reader gives a client */
     uint32_t header_ms;         /* the header block, from the accept (default 10000) */
-    uint32_t body_grace_ms;     /* a body: this plus one second for each 64 KiB of its length (default 30000) */
+    uint32_t body_grace_ms;     /* a body: this plus one second for each 16 KiB received so far (default 10000) */
     uint32_t drain_nokey_ms;    /* the body of a refused request without a valid key (default 1000) */
     uint32_t drain_ms;          /* the body of any other refused request (default 5000) */
     int write_timeout_s;        /* dev88: per-send timeout, a client that stops reading is dropped (default 30) */
@@ -145,6 +148,7 @@ typedef struct {
                                  * "Authorization: Bearer KEY" (compared in constant time) or gets 401 unread */
 } rl_server_config;
 
+#define RL_SERVER_READERS 8u
 #define RL_SERVER_MAX_API_KEY 512u
 
 void rl_server_config_default(rl_server_config *cfg);
