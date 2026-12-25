@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 
 from redlite import cli, runner, service
+from quick_http import QuickHTTPServer
 
 GIB = 1024 ** 3
 KEY = "fake-key-for-tests-0123456789"
@@ -228,7 +229,7 @@ class ServiceTests(unittest.TestCase):
 
             def log_message(self, *a):
                 pass
-        srv = http.server.HTTPServer(("127.0.0.1", port), Handler)
+        srv = QuickHTTPServer(("127.0.0.1", port), Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)

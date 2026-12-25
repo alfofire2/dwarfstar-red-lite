@@ -15,6 +15,7 @@ from unittest import mock
 
 from redlite import worker
 from redlite.cli import build_parser
+from quick_http import QuickHTTPServer
 
 
 def event(kind, **kw):
@@ -684,7 +685,7 @@ shutil.copy(os.path.join(os.environ["PI_CODING_AGENT_DIR"], "models.json"), "mod
 print(json.dumps({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error",
                                                        "errorMessage": "401: invalid API key"}}), flush=True)
 '''
-        srv = http.server.HTTPServer(("127.0.0.1", 0), Health)
+        srv = QuickHTTPServer(("127.0.0.1", 0), Health)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
             with tempfile.TemporaryDirectory() as d:
