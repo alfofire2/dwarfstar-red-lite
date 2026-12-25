@@ -220,6 +220,17 @@ The stored states are the same too. Three servers with `--state-dir` wrote the s
 tokens, 1,186,549,936 bytes each: two with `RL_QWEN4_GROW=0`, one with 16384. `cmp` finds no difference between
 the first two (the control) nor between the first and the third.
 
+**Again on the branch as merged** (the integrator, M4 Max 48 GiB, 2026-12-25; pass or fail only, no time is read from
+them). The server is the one built after the merge of `main` at 712f194; the Metal files are unchanged by that merge.
+
+| Run | Result |
+|---|---|
+| `RL_QWEN4_LONG_TEST=262100 redlite-qwen4-metal-test` | exit 0 |
+| `qwen4_metal_check.sh MODEL`, cache 18432 MiB, without `--long` | exit 0, every `qwen4.` line `OK` |
+| the same with `RL_QWEN4_GROW=16` | exit 0, `qwen4.state_grow: OK (19 grows at RL_QWEN4_GROW=16)` |
+| `RL_QWEN4_GROW=128 qwen4_server_check.py MODEL --ple TABLE --mtp` | `PASS  state grow`, `QWEN4 SERVER CHECK: YES (--mtp --mtp-depth 1)` |
+| `RL_QWEN4_GROW=1024 qwen4_server_check.py MODEL --ple TABLE --state --mtp` | `PASS  the state grew 12 times`, `QWEN4 STATE CHECK: YES (--mtp --mtp-depth 1)` |
+
 ## Memory
 
 The runner of "How memory is measured", ISTA IQ3_S, context 131072, `--cache-mib 18432`, chunks of 2048, M4 Max 48 GiB,
