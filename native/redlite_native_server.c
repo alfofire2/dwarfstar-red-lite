@@ -2632,7 +2632,7 @@ typedef struct {
 } count_job;
 
 /* The status of the answer: 200 with *tokens set, else error holds the message. The length of the rendered prompt is
- * bounded before it is tokenized: the tokenizer's time grows with the square of the longest word. */
+ * bounded before it is tokenized: memory and time grow with the prompt, and one far above the context is of no use. */
 static int count_prompt(const rl_server_backend *be, const rl_chat_request *chat, uint32_t *tokens, char *error, size_t cap) {
     if (be->tool_format != RL_TOOLS_QWEN4 || rl_server_qwen4_effort(chat, NULL, 0)) {   /* else the backend's 400 */
         char *prompt = rl_server_prompt(chat, be->tool_format);
