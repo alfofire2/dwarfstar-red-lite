@@ -167,12 +167,35 @@ that; their answers on a model were not observed.
 Tests, against the fake backend: the A5 block of `tests/test_native_server_clients.py`, and the two `/health`
 comparisons in `tests/test_native_server.py`, which now read `status` and check that no key or path is in the body.
 
+## A6. Counting tokens
+
+`POST /v1/messages/count_tokens` on both native servers answers `{"input_tokens":N}`. It was a 404, so a client had to
+estimate. `N` is the prompt of the same body sent to `/v1/messages`: its `input_tokens` plus its
+`cache_read_input_tokens`. It comes from the server's own template and tokenizer, on Qwen4 with the same data spans as
+generation (request text that looks like a control token gets the ids `generate` would give it).
+
+The body is parsed as `/v1/messages` parses it, with the same errors, except that the last message may be the
+assistant's. There is no context check: a prompt that is too long is counted. POST only (405 `use POST`). A backend
+without a tokenizer (`count_tokens` NULL in `rl_server_backend`) still answers 404.
+
+It runs on the accepting thread, so it answers while a generation runs on the worker, and it reads nothing but the
+request and the tokenizer: no model, no state, which is left as it was. The other side of that: a very long prompt
+delays other connections while it is tokenized (marked `ponytail:` in the code). The delay on a real tokenizer was not
+measured.
+
+Tests, against the fake backend (its "tokens" are the prompt's bytes): the A6 block of
+`tests/test_native_server_clients.py` (equal to the usage of the same body with the json and qwen4 formats, the state
+left alone, an answer during a generation, the request forms, 300 mutated bodies that get 200 or 400), and
+`test_count_tokens_and_get_is_refused` in `tests/test_native_server_anthropic.py`. The two real servers' functions are
+only read from the source (`test_both_servers_count`) and compiled: no count was compared on a model.
+
 ## Scope boundary
 
-Implemented: A1, A2, A3, A4, A5. Tested without a model, on the Apple M4 Max: the protocol tests above, all
+Implemented: A1, A2, A3, A4, A5, A6. Tested without a model, on the Apple M4 Max: the protocol tests above, all
 `tests/test_native_server*.py`, `make test`, the build of the two real servers, and on 2026-12-25 one
 `scripts/dev/local_ci.sh` at the A5 code commit (`LOCAL CI: PASS`; its sanitizer step runs the server tests against an
-ASan and UBSan build of the fake server, so all of A1 to A5 went through it). Not run: a real model, a real client.
+ASan and UBSan build of the fake server, so all of A1 to A5 went through it). A6 had the same run at its code commit
+`7de01e5` on 2026-12-25 (`LOCAL CI: PASS`). Not run: a real model, a real client.
 Nothing was measured.
 
 ## Entries for shared files
@@ -193,6 +216,7 @@ Nothing was measured.
 - `/v1/models` reports `context_length`, `max_completion_tokens` (the context) and `default_max_tokens`,
   `GET /v1/models/ID` exists, `/health` reports version, model, context, queue length and whether a request runs (still
   without a key).
+- `POST /v1/messages/count_tokens` on both native servers, with the server's own template and tokenizer.
 
 ### CLAUDE.md
 
