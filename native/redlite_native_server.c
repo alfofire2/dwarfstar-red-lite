@@ -36,7 +36,6 @@
 #define RL_SERVER_LOG_WINDOW_MS 10000.0
 #define RL_SERVER_READER_STACK (8u << 20)  /* dev88: a reader parses bodies, as the main thread did */
 #define RL_SERVER_BODY_BYTES_PER_S 16384.0 /* dev88: the rate a body must keep arriving at */
-#define RL_SERVER_COUNTS 2u               /* dev88: token counts that run at the same time */
 #define RL_SERVER_COUNT_BYTES_PER_TOKEN 8u /* dev88: rendered bytes per token of context above which a count is a 413 */
 #define RL_SERVER_COUNT_MIN_BYTES (1u << 20) /* dev88: and never below this */
 
@@ -2502,8 +2501,6 @@ typedef struct {
     volatile sig_atomic_t *stop;
     uint32_t workers;
     uint32_t ping_ms;
-    pthread_t counter[RL_SERVER_COUNTS];     /* dev88: the threads of count_tokens */
-    int counter_state[RL_SERVER_COUNTS];     /* under mu: 0 never started, 1 counting, 2 counted and to be joined */
     pthread_cond_t idle;                     /* dev88: signalled when the last reader leaves */
     uint32_t readers;                        /* under mu: connections being read */
 } chat_queue;
@@ -2567,7 +2564,7 @@ static void *chat_worker(void *user) {
 
 /* dev88: the answer to a request that starts no generation, with one line in the log (the path has no query string) */
 /* dev88: at most RL_SERVER_LOG_LINES refusal lines in RL_SERVER_LOG_WINDOW_MS; the next one written says how many were
- * dropped. Called from the accepting thread, the readers and the count threads. */
+ * dropped. Called from the accepting thread and the readers. */
 static void log_refusal(const char *line) {
     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
     static double since = -RL_SERVER_LOG_WINDOW_MS;
@@ -2620,18 +2617,6 @@ static void put_model(sb *b, const rl_server_backend *be, const rl_server_config
               be->context, be->context, cfg->default_max_tokens);
 }
 
-/* dev88: POST /v1/messages/count_tokens runs on a thread of its own (RL_SERVER_COUNTS at a time), so it answers during a
- * generation and a slow one does not stop /health or new connections. What it touches beside a generation: its own request,
- * backend fields set before rl_server_run, and the renderer and tokenizer, which keep no shared buffer or cache (the
- * tokenizer is const after creation and allocates per call). */
-typedef struct {
-    int fd;
-    http_request req;
-    const rl_server_backend *backend;
-    chat_queue *q;
-    unsigned slot;
-} count_job;
-
 /* The status of the answer: 200 with *tokens set, else error holds the message. The length of the rendered prompt is
  * bounded before it is tokenized: memory and time grow with the prompt, and one far above the context is of no use. */
 static int count_prompt(const rl_server_backend *be, const rl_chat_request *chat, uint32_t *tokens, char *error, size_t cap) {
@@ -2652,60 +2637,26 @@ static int count_prompt(const rl_server_backend *be, const rl_chat_request *chat
     return status == 400 ? 400 : 500;
 }
 
-static void *count_worker(void *user) {
-    count_job *c = (count_job *)user;
+/* dev88: POST /v1/messages/count_tokens, on the reader thread that read the request, so it answers during a generation.
+ * At most cfg->readers at once. What it touches beside a generation and the other counts: its own request, backend fields
+ * set before rl_server_run, and the renderer and tokenizer, which keep no shared buffer or cache (the tokenizer is const
+ * after creation and allocates per call). */
+static void answer_count(int fd, const http_request *req, const rl_server_backend *backend) {
     rl_chat_request chat;
     char error[512] = {0};
     int status = 400;
     uint32_t tokens = 0;
-    if (messages_parse(c->req.body, c->req.body_len, &chat, 1, error, sizeof(error))) {
-        status = count_prompt(c->backend, &chat, &tokens, error, sizeof(error));
+    if (messages_parse(req->body, req->body_len, &chat, 1, error, sizeof(error))) {
+        status = count_prompt(backend, &chat, &tokens, error, sizeof(error));
         rl_chat_request_free(&chat);
     }
-    pthread_mutex_lock(&c->q->mu);   /* before the answer: the client's next count finds the place free */
-    c->q->counter_state[c->slot] = 2;
-    pthread_mutex_unlock(&c->q->mu);
     if (status == 200) {
         char out[48];
         const int n = snprintf(out, sizeof(out), "{\"input_tokens\":%u}", tokens);
-        send_response(c->fd, 200, "application/json", out, (size_t)n);
+        send_response(fd, 200, "application/json", out, (size_t)n);
     } else {
-        refuse(c->fd, &c->req, status, error, 1);
+        refuse(fd, req, status, error, 1);
     }
-    free(c->req.body);
-    close_client(c->fd);
-    free(c);
-    return NULL;
-}
-
-/* Called by a reader thread; takes fd and req->body. Two readers cannot claim one slot: the claim is under mu. */
-static void start_count(int fd, const http_request *req, const rl_server_backend *backend, chat_queue *q) {
-    unsigned slot = 0;
-    pthread_mutex_lock(&q->mu);
-    while (slot < RL_SERVER_COUNTS && q->counter_state[slot] == 1) slot++;
-    const int before = slot < RL_SERVER_COUNTS ? q->counter_state[slot] : 0;
-    if (slot < RL_SERVER_COUNTS) q->counter_state[slot] = 1;
-    pthread_mutex_unlock(&q->mu);
-    if (slot == RL_SERVER_COUNTS) {
-        refuse(fd, req, 503, "server busy: too many token counts are running", 1);
-    } else {
-        if (before == 2) pthread_join(q->counter[slot], NULL);
-        count_job *c = (count_job *)malloc(sizeof(*c));
-        if (c) {
-            *c = (count_job){fd, *req, backend, q, slot};
-            pthread_mutex_lock(&q->mu);   /* the next reader to claim the slot reads the thread id under mu */
-            const int rc = pthread_create(&q->counter[slot], NULL, count_worker, c);
-            pthread_mutex_unlock(&q->mu);
-            if (rc == 0) return;
-            free(c);
-        }
-        pthread_mutex_lock(&q->mu);
-        q->counter_state[slot] = 0;
-        pthread_mutex_unlock(&q->mu);
-        refuse(fd, req, 500, "cannot start the token count", 1);
-    }
-    free(req->body);
-    close_client(fd);
 }
 
 static void handle_connection(int fd, const rl_server_config *cfg, const rl_server_backend *backend,
@@ -2762,7 +2713,7 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
     } else if (strcmp(req.path, "/v1/messages/count_tokens") == 0) {
         if (!backend->count_tokens) refuse(fd, &req, 404, "count_tokens is not supported", 1);
         else if (strcmp(req.method, "POST") != 0) refuse(fd, &req, 405, "use POST", 1);
-        else { start_count(fd, &req, backend, q); return; }
+        else answer_count(fd, &req, backend);
     } else if (strcmp(req.path, "/v1/chat/completions") == 0 || strcmp(req.path, "/v1/messages") == 0) {
         if (strcmp(req.method, "POST") != 0) { refuse(fd, &req, 405, "use POST", anth); free(req.body); close_client(fd); return; }
         chat_job *job = (chat_job *)calloc(1u, sizeof(chat_job));
@@ -3032,7 +2983,7 @@ int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
         start_reader(cfd, cfg, backend, &q, &reader_attr, ++request_no);
     }
     close(lfd);
-    /* dev88: the readers first: each sees *stop within its 250 ms slice, and they use q, cfg and the count slots */
+    /* dev88: the readers first: each sees *stop within its 250 ms slice, and they use q and cfg; a count in progress is answered */
     pthread_mutex_lock(&q.mu);
     while (q.readers) pthread_cond_wait(&q.idle, &q.mu);
     /* the running generation sees *stop through its sink; queued requests are answered 503 */
@@ -3040,12 +2991,6 @@ int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
     pthread_cond_broadcast(&q.cv);
     pthread_mutex_unlock(&q.mu);
     for (uint32_t w = 0; w < started; ++w) pthread_join(worker[w], NULL);
-    for (unsigned i = 0; i < RL_SERVER_COUNTS; ++i) {   /* dev88: counts in progress are answered */
-        pthread_mutex_lock(&q.mu);
-        const int counted = q.counter_state[i];
-        pthread_mutex_unlock(&q.mu);
-        if (counted) pthread_join(q.counter[i], NULL);
-    }
     pthread_attr_destroy(&reader_attr);
     pthread_cond_destroy(&q.idle);
     pthread_cond_destroy(&q.cv);

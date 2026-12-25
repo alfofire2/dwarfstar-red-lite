@@ -60,8 +60,9 @@ passed; before them, the Qwen4 state check, the disconnect check with two MTP dr
 - **Model information:** `/v1/models` reports `context_length`, `max_completion_tokens` (the context) and
   `default_max_tokens`, `GET /v1/models/ID` exists, `/health` reports version, model, context, queue length and whether a
   request runs (still without a key).
-- **`POST /v1/messages/count_tokens`** on both native servers, with the server's own template and tokenizer, on a thread
-  of its own (two at a time; a rendered prompt over 8 bytes per token of the context, and over 1 MiB, is a 413).
+- **`POST /v1/messages/count_tokens`** on both native servers, with the server's own template and tokenizer, on the
+  reader thread of its request (so up to 8 at once; a rendered prompt over 8 bytes per token of the context, and over
+  1 MiB, is a 413).
 - **Clients that leave:** a client that disconnects is noticed within 250 ms of generation on every path, and one that
   stops reading is dropped after 30 s. Behaviour change: a client that shuts down only its sending side and waits for
   the answer now gets none, because TCP does not tell that from a client that exited. The Qwen4 server stops reading a prompt when its client leaves, and the same
