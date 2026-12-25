@@ -1,5 +1,6 @@
 """The public pages (README, site, the guides under docs/): no stale claim, no command that does not parse."""
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -45,7 +46,7 @@ def note_of(page):
 MEM24 = re.compile(r"M4 Pro|M4 PRO")    # every 24 GiB speed in these pages was measured on it
 SPEED = re.compile(r"tok/s|T/S|tokens per second")
 DATED = re.compile(r"†|no longer available")
-HEADLINES = (("README.md", "An 80B model on a 24 GiB MacBook Pro"), ("README.md", "llama.cpp,** at pinned"),
+HEADLINES = (("README.md", "A local coding worker on a 48 GiB Mac"), ("README.md", "llama.cpp,** at pinned"),
              ("README.md", "48 GiB, every expert resident"), ("site/index.html", "Red Lite 0.5.0 decoded"),
              ("site/index.html", "on Bartowski's IQ2_XXS: 86.2"), ("site/index.html", "Prefill at 1,100"),
              ("site/index.html", "about 105 tok"), ("site/index.html", "llama.cpp's 76.2"),
@@ -176,6 +177,32 @@ class PublicTextTests(unittest.TestCase):
                        for p in public_pages() if heading in read(p))
         alias = re.search(r"redlite download (\S+) --dir models", section).group(1)
         self.assertEqual(set(re.findall(r"models/([\w.-]+\.gguf)", section)), {resolve_variant(alias).filename})
+
+
+class FirstScreenTests(unittest.TestCase):
+    def test_readme_first_screen_names_both_products_and_every_mac(self):
+        head = read("README.md").split("\n## Install")[0]
+        for text in ("Qwen3-Next", "Qwen4-35B-A3B", "24 GiB Mac", "48 GiB Mac", "| Your Mac |",
+                     "| 16 GiB", "| 24 GiB", "| 32–36 GiB", "| 48 GiB", "| 64 GiB or more"):
+            self.assertIn(text, head)
+
+    def test_fit_check_says_what_qwen4_does_on_every_size(self):
+        entries = re.findall(r'^\s+"(?:16|24|32|48|64)": \{.*$', read("site/index.html"), re.M)
+        self.assertEqual(len(entries), 5)
+        for entry in entries:
+            self.assertIn("Qwen4", entry)
+
+    def test_metadata_and_social_card_follow_the_headline(self):
+        site = read("site/index.html")
+        for pattern in (r"<title>[^<]*", r'property="og:title" content="[^"]*',
+                        r'name="twitter:title" content="[^"]*', r'"description": "[^"]*'):
+            self.assertIn("Qwen4", re.search(pattern, site).group(0))
+        self.assertIn("on 48 GB", read("docs/img/social-preview.svg"))
+        png = (ROOT / "docs/img/social-preview.png").read_bytes()
+        self.assertEqual((int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")), (1280, 640))
+        # the card of release 0.11.0 has the same size: a card that was not rendered again must not pass
+        self.assertNotEqual(hashlib.sha256(png).hexdigest(),
+                            "c36c40370470d8d880ada53bea6de3b5492867386445d256a77b1bd2cdf0ba44")
 
 
 if __name__ == "__main__":

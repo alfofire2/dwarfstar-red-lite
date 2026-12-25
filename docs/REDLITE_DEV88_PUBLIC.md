@@ -5,9 +5,10 @@ is true today.
 
 ## Scope boundary
 
-Text only, in `README.md`, `site/index.html`, `docs/FINDINGS.md` and `docs/MEMORY.md`, plus their tests. Every changed
-sentence was checked against a file in the repository. Nothing was measured and nothing ran on the GPU. Independent
-reviews checked the items against their sources; their minor findings are under *Reviewers' findings*. A second reader
+Text, in `README.md`, `site/index.html`, `docs/FINDINGS.md` and `docs/MEMORY.md`, plus their tests, and from G3 one
+image, the social card (`docs/img/social-preview.svg` and `.png`). Every changed sentence was checked against a file in
+the repository. Nothing was measured and nothing ran on the GPU. The owner decides the merge of G3. For G1 and G2,
+independent reviews checked the items against their sources; their minor findings are under *Reviewers' findings*. A second reader
 then made an independent read of the whole diff against the sources (an Opus model, not the author of the text); what
 it found is under *Second reader's findings*.
 
@@ -175,6 +176,63 @@ Line numbers are those of the commit that adds this table.
 
 The dev45 run is not dated in the text: its record carries no date (git dates its commit, `628f172`, 2026-10-02).
 
+## G3
+
+The first screen of the README and of the site now shows two things as equals: the 80B model on a 24 GiB Mac and the
+Qwen4 coding worker on a 48 GiB Mac, with a table of what runs on which Mac. The social card was rendered again. No
+second reader has read this package. Line numbers below are those of the commit that adds this section.
+
+| Text | Record that settles it |
+|---|---|
+| 80B bullet: F2 on the M4 Pro, 4 October 2026, 34 tok/s | `benchmarks/m4pro-dev61-streaming.json:3,33-44` |
+| 80B bullet: 45, and 49-58 with MTP, the limit raised | `benchmarks/m4max-48gb-dev58-dense-precision.json:3,75-80`, `docs/REDLITE_DEV61_STREAMING_24GB.md:73` |
+| Qwen4 bullet: 74.6 and 98 against 76.2 and 111, code, ISTA IQ3_S, M4 Max, 23 December 2026, llama.cpp 3a4d304 | `docs/REDLITE_DEV87_ENGINES.md:55`, `benchmarks/charts.json:1264` |
+| Qwen4 bullet: `delegate --native`, the Claude Code skill, llama.cpp the default engine | `README.md:203,236,256,447` |
+| table, 16 GiB | `README.md:595-598` (issue #80) |
+| table, 24 and 48 GiB | `README.md:199-201,586-593` |
+| table, 32-36 and 64 GiB or more | the site's fit entries, unchanged in this: "not measured" |
+| "M1, M2 and M3 have never run it" | `README.md:405,588` |
+| fit entries 16, 24, 64 (Qwen4 not tried or not measured) | `README.md:199-201` |
+| fit entry 32 (4 GiB cache, 65,536 context with `--native`) | `redlite/cli.py:713,778` |
+| fit entry 48 (the three commands, which parse) | `README.md:213,256` |
+
+Three places differ from the plan page:
+
+- The site's "SUPPORTED" line says `QWEN4-35B-A3B`, not the plan's `QWEN4 35B`: the full name is a reviewer's
+  correction (row 2 of *Reviewers' findings*) that `test_site_first_screen_and_diagram_name_what_runs` pins.
+- The wrapper of the hardware table carries `style="margin-bottom:28px"` (the fit grid's gap): without it the table
+  touched the chip buttons. No CSS rule was added.
+- The two tall screenshots of the plan cannot show the table: the scroll section grows with the window height. Two
+  more were taken of a copy of the built page with that section hidden (`fit-index-1280.png`, `fit-index-500.png`).
+
+Checked at 1280 and 500 px wide in headless Chrome: the page is not wider than the window and the headline is not
+clipped. At 500 px the hardware table is 525 px in a 452 px box and scrolls sideways inside it, as the benchmarks
+table does; the hero text reaches both window edges, as it does on `main`.
+
+### Needs the owner or a measurement
+
+- The Qwen4 speeds on the first screen are one run per configuration (`benchmarks/charts.json:1264`), and the text
+  does not say so.
+- The native run of 23 December had two drafts with `--mtp-pmin 0.9` (same line). The released default also gates the
+  first draft at 0.7 (`redlite/runner.py:301`), so the bullet gives the date and no release.
+- "M1, M2 and M3 have never run it" stands beside the launcher's "48.41 GB Qwen3-Next run on a 16 GB M1" further down
+  the README (the first item under G1's *Needs the owner*).
+
+### Seen and left as it is
+
+- site: the architecture diagram and its `aria-label` still name the Qwen3 files only; G3's part of the page does not
+  include them.
+- The comparison with llama.cpp on the 80B model left the first screen, as the plan page says; it stays in the FAQ and
+  in *Two runtimes*.
+
 ## Entries for shared files
 
-Moved to `CHANGELOG.md`, under "Unreleased".
+G1 and G2: moved to `CHANGELOG.md`, under "Unreleased".
+
+G3, for `CHANGELOG.md`, under "Unreleased" (nothing for `CLAUDE.md`, `docs/ROADMAP.md` or `docs/WHAT_DID_NOT_WORK.md`):
+
+```
+- dev88: the first screen of the README and of the site shows both products, Qwen3-Next 80B on a 24 GiB Mac and the
+  Qwen4 coding worker on a 48 GiB Mac, with a table of what runs on which Mac; new social card. Text and one image,
+  nothing measured.
+```
