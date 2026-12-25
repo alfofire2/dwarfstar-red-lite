@@ -906,18 +906,19 @@ A stop leaves the files the model changed in place. Guide: docs/REDLITE_DEV86_SU
 
 def cmd_delegate(args) -> int:
     """dev86: one task for the local model (Qwen4 behind `redlite serve --qwen4`, driven by pi). See redlite/worker.py."""
-    from . import worker
+    from . import service, worker
     task = " ".join(args.task).strip()
     if args.task_file:
         task = (sys.stdin.read() if args.task_file == "-" else Path(args.task_file).expanduser().read_text()).strip()
     if not task:
         _die("give the task as arguments, or --task-file FILE (- reads stdin)")
+    served = service.serves(args.port)   # the login service is the server: options for one delegate starts do nothing
     progress = None if args.quiet else (lambda line: print(f"[redlite] {line}", file=sys.stderr, flush=True))
     kw = dict(port=args.port, context=args.context, thinking=None if args.thinking == "default" else args.thinking,
               timeout=args.timeout, session=args.session, start_server=not args.no_start,
               loop_guard=not args.no_loop_guard, context_files=not args.no_context_files, progress=progress,
               tool_timeout=args.tool_timeout, retries=args.retries, idle_unload=args.idle_unload,
-              build=str(qwen4_model_arg(args.build)) if args.build and not args.no_start else None)
+              build=str(qwen4_model_arg(args.build)) if args.build and not (args.no_start or served) else None)
     cwd = Path(args.cwd).expanduser()
     if args.native and args.idle_unload:
         _die("--idle-unload (or REDLITE_DELEGATE_IDLE_UNLOAD) is a llama-server option: it cannot be used with --native "
@@ -931,6 +932,13 @@ def cmd_delegate(args) -> int:
     if kw["context"] is None:
         kw["context"] = qwen4_native_context(detect(ROOT).ram_bytes) if args.native else 131072
     kw.update(native=args.native, api_key_file=_api_key_file(args))
+    if served:
+        given = [flag for flag, value in (("--build", args.build), ("--context", args.context), ("--native", args.native),
+                                          ("--state-dir", args.state_dir), ("--idle-unload", args.idle_unload)) if value]
+        kw["context"] = service.installed_context() or kw["context"]
+        if given:   # from the command line or its REDLITE_DELEGATE_ variable
+            print(f"[redlite] note: the login service serves port {args.port} and overrides {', '.join(given)} "
+                  f"(context {kw['context']}; redlite service install changes its server)", file=sys.stderr)
     report = worker.delegate_reviewed(task, cwd, rounds=args.review, **kw) if args.review else worker.delegate(task, cwd, **kw)
     print(json.dumps(report, indent=2) if args.json else worker.format_report(report))
     return 0 if report.get("ok") else int(report.get("exit") or 1)

@@ -373,6 +373,44 @@ class StartedServerTests(unittest.TestCase):
                 r, started, _ = self.delegate_with_fake_server()
                 self.assertTrue(r["ok"] and len(started) == 1)
 
+    def delegate_kw(self, argv, command):
+        from redlite import cli, service
+        seen = {}
+        with mock.patch.object(service, "installed_command", return_value=command), \
+                mock.patch.object(service, "loaded", return_value=True), \
+                mock.patch.object(worker, "delegate", side_effect=lambda task, cwd, **kw: seen.update(kw) or
+                                  {"ok": True, "error": "x"}), \
+                mock.patch.object(worker, "format_report", return_value=""), \
+                mock.patch("sys.stdout", new_callable=io.StringIO), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            cli.main(["delegate", "--quiet", "--port", "8099", *argv, "x"])
+        return seen, err.getvalue()
+
+    def test_a_running_service_overrides_the_options_of_a_server_delegate_would_start(self):
+        command = ["/x/llama-server", "-m", "/m.gguf", "--port", "8099", "-c", "65536"]
+        with tempfile.TemporaryDirectory() as d:
+            kw, err = self.delegate_kw(["--build", d, "--context", "131072", "--native", "--state-dir", d], command)
+        self.assertEqual(kw["context"], 65536)
+        self.assertEqual(err.count("\n"), 1, err)
+        for word in ("login service", "--build", "--context", "--native", "--state-dir", "65536"):
+            self.assertIn(word, err)
+        kw, err = self.delegate_kw([], [*command, "--ctx-size", "32768"])   # the engine takes the last one
+        self.assertEqual((kw["context"], err), (32768, ""))
+        kw, err = self.delegate_kw([], command[:-2])   # no context on its command line: delegate's own
+        self.assertEqual((kw["context"], err), (131072, ""))
+        kw, err = self.delegate_kw(["--context", "4096", "--port", "8100"], command)   # not the service's port
+        self.assertEqual((kw["context"], err), (4096, ""))
+
+    def test_a_service_that_cannot_be_started_is_not_waited_for(self):
+        from redlite import service
+        with mock.patch.object(service, "serves", return_value=True), \
+                mock.patch.object(service, "start", return_value=5), \
+                mock.patch.object(worker, "server_ok", return_value=False), \
+                mock.patch.object(worker.time, "sleep", side_effect=AssertionError("waited")), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertFalse(worker.ensure_server(8099, 1024))
+        self.assertIn("kickstart failed (exit 5)", err.getvalue())
+
     def test_cli_options_and_environment(self):
         args = build_parser().parse_args(["delegate", "x"])
         self.assertEqual((args.build, args.idle_unload), (None, None))

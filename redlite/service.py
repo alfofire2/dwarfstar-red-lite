@@ -80,6 +80,13 @@ def installed_address() -> tuple[str, int] | None:
     return None if cmd is None else address(cmd)
 
 
+def installed_context() -> int | None:
+    """The context on the installed command line (llama-server: -c, --ctx-size; the native server: --context)."""
+    cmd = installed_command() or []
+    values = [v for f, v in zip(cmd, cmd[1:]) if f in ("-c", "--ctx-size", "--context") and v.isdigit()]
+    return int(values[-1]) if values else None
+
+
 def serves(port: int) -> bool:
     """True when the installed service answers 127.0.0.1:port: launchd is asked last, and only then."""
     a = installed_address()
