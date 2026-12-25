@@ -520,7 +520,7 @@ tok/s decode and 307.3 / 212.6 tok/s prefill on the IQ2_XXS file under the same 
 | M4 Max 48 GiB | native 0.3.0 | 22 GiB (all resident) | 69.8–72.7 tok/s | 63.8–65.5 tok/s | 56.3–57.4 tok/s | 1100 tokens: 314.3 tok/s (4 GiB cache) |
 | M4 Max 48 GiB | native 0.3.0 | 4 GiB | 46.5–50.1 tok/s | 42.3–43.6 tok/s | 38.8–39.2 tok/s | 4096 tokens: ~266 tok/s, 8192 tokens: ~203 tok/s |
 | M4 Pro 24 GiB† | native dev18 (`280f788`) | 4 GiB | 27.8 tok/s | not measured | not measured | 16.3 tok/s (token by token; there was no batched prefill yet) |
-| M4 Pro 24 GiB† | launcher 0.2 (llama.cpp Metal, resident) | n/a | 36.4–38.0 tok/s | — | — | 236.7–258.8 tok/s (256-token prompts) |
+| M4 Pro 24 GiB† | launcher 0.2 (llama.cpp Metal, resident) | n/a | 36.4–38.0 tok/s | not measured | not measured | 236.7–258.8 tok/s (256-token prompts) |
 
 Records of the earlier rows: `benchmarks/m4max-48gb-native-dev19.json` (dev19–dev26),
 `benchmarks/m4pro-24gb-native-dev18.json`, `benchmarks/m4pro-24gb-sweep-2026-09-02.json`
