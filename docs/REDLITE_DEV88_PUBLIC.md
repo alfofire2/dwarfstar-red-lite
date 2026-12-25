@@ -195,7 +195,7 @@ second reader has read this package. Line numbers below are those of the commit 
 | "M1, M2 and M3 have never run it" | `README.md:405,588` |
 | fit entries 16, 24, 64 (Qwen4 not tried or not measured) | `README.md:199-201` |
 | fit entry 32 (4 GiB cache, 65,536 context with `--native`) | `redlite/cli.py:713,778` |
-| fit entry 48 (the three commands, which parse) | `README.md:213,256` |
+| fit entry 48 (the three commands; `delegate` with `--cwd` and a task, and it needs pi) | `README.md:213,256` |
 
 Three places differ from the plan page:
 
@@ -207,13 +207,12 @@ Three places differ from the plan page:
   more were taken of a copy of the built page with that section hidden (`fit-index-1280.png`, `fit-index-500.png`).
 
 Checked at 1280 and 500 px wide in headless Chrome: the page is not wider than the window and the headline is not
-clipped. At 500 px the hardware table is 525 px in a 452 px box and scrolls sideways inside it, as the benchmarks
-table does; the hero text reaches both window edges, as it does on `main`.
+clipped. At 500 px the hardware table was 525 px in a 452 px box and scrolled sideways; after the reviewer's
+finding its headers may wrap (an inline style, no CSS rule) and it measures 452 px in the 452 px box. The hero text
+reaches both window edges, as it does on `main`.
 
 ### Needs the owner or a measurement
 
-- The Qwen4 speeds on the first screen are one run per configuration (`benchmarks/charts.json:1264`), and the text
-  does not say so.
 - The native run of 23 December had two drafts with `--mtp-pmin 0.9` (same line). The released default also gates the
   first draft at 0.7 (`redlite/runner.py:301`), so the bullet gives the date and no release.
 - "M1, M2 and M3 have never run it" stands beside the launcher's "48.41 GB Qwen3-Next run on a 16 GB M1" further down
@@ -225,6 +224,23 @@ table does; the hero text reaches both window edges, as it does on `main`.
   include them.
 - The comparison with llama.cpp on the 80B model left the first screen, as the plan page says; it stays in the FAQ and
   in *Two runtimes*.
+
+### Reviewer's findings on G3 and G4
+
+Line numbers in this table are those of the commit that adds it.
+
+| Text | Record that settles it |
+|---|---|
+| README, Qwen4 bullet: one run per setting, llama.cpp drafts with a separate Q8_0 MTP head | `benchmarks/charts.json:1264`, `docs/REDLITE_DEV87_ENGINES.md:10-12` |
+| README header and intro; site title, meta, og, twitter and JSON-LD descriptions, eyebrow, h1, lede; social card: two products, native Metal for a few Qwen models, 80B with about 3B active and streamed from the SSD, Qwen4 as a coding worker with reasoning, tool calls and an OpenAI API | `CLAUDE.md:8`, `README.md:219-233`, `docs/FINDINGS.md:93-96`, `native/redmetal_qwen4.m:1-6` |
+| README, the added Qwen4 chart | `benchmarks/charts.json:1261-1264` |
+| table and fit entries, 32-36 and 64 GiB or more: not measured | `site/index.html:927,929`; no record names such a Mac (`README.md:429`) |
+| fit entry 32: the command downloads no MTP head, the text says MTP needs every expert resident | `README.md:153-155`, `docs/FINDINGS.md:93-96` |
+| fit entry 48: `delegate` with `--cwd`, a task and pi | `redlite/cli.py:1249-1251`, `README.md:264` |
+| README, tarball paragraph: keep the venv's `export` out of `~/.zshrc` | `redlite/cli.py:247-253` (only `download` calls `hf`) |
+
+`tests/test_public_text.py` now also pins the five rows of the hardware table in the README and on the site, "Qwen4"
+in the meta description and the h1, and the parts of the quick starts the reviewer could undo unnoticed.
 
 ## G4
 
@@ -238,8 +254,8 @@ second reader has read this package. Line numbers below are those of the commit 
 | README:81, Homebrew from release 0.5.5 | `CHANGELOG.md`, "0.5.5", the Homebrew bullet |
 | README:88, Homebrew asks to trust a third-party tap | `docs/REDLITE_DEV88_PLAN_F_RELEASE.md:1011` |
 | README:90, 105, 106, sizes 19.3, 16.6 and 11.5 GB | the dry runs below; `redlite/model_catalog.py:39,162-183` |
-| README:94-95, MTP needs every expert resident | `README.md:151-156`, `docs/FINDINGS.md:90-91` |
-| README:110, 26.2 GiB at a 131,072-token context, M4 Max | `docs/REDLITE_DEV87_CONTEXT.md:38` (26.15 GiB, the server's peak process footprint), `README.md:311` |
+| README:94-95, MTP needs every expert resident | `README.md:151-156`, `docs/FINDINGS.md:93-96` |
+| README:110, 26.2 GiB at a 131,072-token context, M4 Max | `docs/REDLITE_DEV87_CONTEXT.md:37` (26.15 GiB, the server's peak process footprint), `README.md:311` |
 | README:128-129, the tarball needs the Hugging Face CLI | `redlite/cli.py:247-253`, `Formula/redlite.rb:10` |
 | site:495, the MTP head is 2.4 GB and used only with every expert resident | `redlite/model_catalog.py:129`, `README.md:151-156` |
 | site:926, the 24 GB command no longer downloads the MTP head | the same |

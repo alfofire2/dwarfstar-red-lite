@@ -39,9 +39,9 @@ and Metal, in the spirit of antirez's [DwarfStar](https://dwarfstar.sh/). It doe
   (`redlite gpu-limit`).†
 - **A local coding worker on a 48 GiB Mac.** Qwen4-35B-A3B on Red Lite's own Metal server, with reasoning and tool
   calls: `redlite delegate --native` hands it one coding task, and a Claude Code skill lets a planner plan and review
-  while the local model writes. With ISTA-DASLab's IQ3_S on an M4 Max (23 December 2026), writing code: 74.6 tok/s
-  without MTP drafts and 98 with two; llama.cpp 3a4d304, the same day and file: 76.2 and 111. llama.cpp stays the
-  default engine of `redlite serve --qwen4`.
+  while the local model writes. With ISTA-DASLab's IQ3_S on an M4 Max (23 December 2026), writing code, one run per
+  setting: 74.6 tok/s without MTP drafts and 98 with two; llama.cpp 3a4d304, which drafts with a separate Q8_0 MTP
+  head, the same day and file: 76.2 and 111. llama.cpp stays the default engine of `redlite serve --qwen4`.
 
 † Measured on an M4 Pro 24 GiB before 2026-12-20. That machine is no longer available, so these are dated
 observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.
@@ -130,7 +130,9 @@ export PATH="$HOME/.redlite/venv/bin:$PATH"   # redlite download calls hf
 redlite doctor
 ```
 
-To keep the `export` and `alias` lines, put them in `~/.zshrc` with the folder's full path in place of `$PWD`. Models
+To keep the first `export` and the `alias`, put them in `~/.zshrc` with the folder's full path in place of `$PWD`; the
+venv's `export` is only for a shell that runs `redlite download`, and kept there it would put the venv's `python3` and
+`pip` ahead of your own. Models
 go to `~/.redlite/models` (`REDLITE_MODELS` changes it). `INSTALL.md` in the tarball says the same.
 
 **From source:**
