@@ -97,9 +97,9 @@ jobs:
           sudo rm -rf /Library/Developer/CommandLineTools
           for x in /Applications/Xcode*.app; do sudo mv "$x" "${x%.app}.off"; done
           sudo xcode-select --reset || true
-          brew config > config.log
-          grep -qx "CLT: N/A" config.log
-          grep -qx "Xcode: N/A" config.log
+          brew config 2>&1 | tee config.log || true
+          grep -qx "CLT: N/A" config.log || { echo "::error::brew still sees the Command Line Tools"; exit 1; }
+          grep -qx "Xcode: N/A" config.log || { echo "::error::brew still sees Xcode"; exit 1; }
           brew install alfofire2/redlite/redlite 2>&1 | tee install.log
           grep -q "Pouring redlite" install.log
           bin="$(brew --prefix)/bin"
