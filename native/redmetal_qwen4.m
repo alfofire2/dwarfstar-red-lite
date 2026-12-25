@@ -903,6 +903,7 @@ typedef struct {
                                                * expert down + sum + residual write (RL_QWEN4_FFN_FUSE=0: one per product) */
     int rows_wide;                            /* decode Q8_0 / F32 products: q4_rows_wide (RL_QWEN4_ROWS_WIDE=0: the engine's row kernels) */
     id<MTLBuffer> agate, attn_ml, attn_acc;
+    uint32_t attn_blocks;                     /* dev88: K/V blocks attn_ml / attn_acc have room for, per query head */
     id<MTLComputePipelineState> p_route;      /* the engine's rl_route (dev21): router top-k on the GPU from the residency table */
     id<MTLComputePipelineState> p_blk_select, p_kv_store;
     size_t kv_elem;                           /* bytes per K/V element: 4, or 2 with RL_QWEN4_KV_F16 */
@@ -1385,7 +1386,13 @@ size_t rl_qwen4_metal_mark_bytes(rl_qwen4 *m) {
 
 void rl_qwen4_metal_get_stats(const rl_qwen4 *m, rl_qwen4_metal_stats *out) {
     memset(out, 0, sizeof(*out));
-    if (m && m->metal) *out = ((__bridge Q4Metal *)m->metal)->stats;
+    if (!m || !m->metal) return;
+    const Q4Metal *g = (__bridge Q4Metal *)m->metal;
+    *out = g->stats;
+    out->kept_buffers = (uint32_t)g->keep.count;
+    out->mtp_kv_inflight = g->kv_n;
+    out->blk_score_bytes = g->blk_score.length;
+    out->attn_blocks = g->attn_blocks;
 }
 
 /* dev87: with every expert resident, read the n-gram table once in the background so its pages sit in the page cache
@@ -1543,6 +1550,7 @@ int rl_qwen4_metal_open(rl_qwen4 *m, uint32_t cache_mib, char *error, size_t cap
              * read K/V rows [position][kv head][head_dim] of RL_KV as this backend keeps them */
             const char *ae = getenv("RL_QWEN4_ATTN");
             const size_t nblocks = ((size_t)in->context + 31u) / 32u;
+            g->attn_blocks = (uint32_t)nblocks;
             g->attn_engine = (!ae || atoi(ae) != 0) && D <= 256u;
             const char *fe = getenv("RL_QWEN4_ATTN_FA");
             g->attn_fa = (!fe || atoi(fe) != 0) && D == 256u && in->n_head % in->n_head_kv == 0u &&
@@ -2799,8 +2807,10 @@ static int q4m_forward(rl_qwen4 *m, const uint32_t *tokens, uint32_t n, float *l
     if ((uint64_t)n * K > 512u * 64u) { snprintf(error, cap, "a chunk of %u tokens is more than the batched expert executor takes (%u)", n, 512u * 64u / K); return 0; }
     if (!q4m_scratch(g, in, n, error, cap)) return 0;
     if (mtp && g->mtp_in.length < (NSUInteger)n * W * 2u * sizeof(float)) {   /* eh_proj's input of every token */
-        g->mtp_in = q4m_buf(g, (size_t)n * W * 2u * sizeof(float));
-        if (!g->mtp_in) { snprintf(error, cap, "Qwen4 Metal allocation failed"); return 0; }
+        id<MTLBuffer> longer = q4m_buf(g, (size_t)n * W * 2u * sizeof(float)), old = g->mtp_in;
+        if (!longer) { snprintf(error, cap, "Qwen4 Metal allocation failed"); return 0; }   /* the old one stays */
+        g->mtp_in = longer;
+        if (old) [g->keep removeObjectIdenticalTo:old];
     }
     const int kv = mtp && mtp->kv;
     if (g->kv_n && (!mtp || n > 1u || (kv && g->kv_n == 2u)) && !q4m_kv_drain(g, error, cap)) return 0;

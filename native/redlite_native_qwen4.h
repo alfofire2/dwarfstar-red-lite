@@ -138,6 +138,10 @@ typedef struct {
     uint32_t gpu_select;                   /* 1: past the indexer's top-k the kept blocks are chosen on the GPU (stage 6) */
     uint32_t ex_spec;                      /* dev87: layers whose fused expert kernels are compiled for their weight types */
     uint32_t kv_f16;                       /* dev87: the K/V rows are stored in half (RL_QWEN4_KV_F16=1) */
+    uint32_t kept_buffers;                 /* dev88: Metal buffers the backend holds for the life of the session */
+    uint32_t mtp_kv_inflight;              /* dev88: K/V-only steps of the MTP block not waited for yet (0 to 2) */
+    uint64_t blk_score_bytes;              /* dev88: the indexer's block scores, 0 before the first pass past its top-k */
+    uint32_t attn_blocks;                  /* dev88: K/V blocks the attention partials have room for */
 } rl_qwen4_metal_stats;
 
 /* dev87: RL_QWEN4_KV_F16=1 in the environment stores the K/V rows of every attention layer and of the MTP block in half

@@ -335,9 +335,15 @@ static int mtp_check(const char *path, const rl_qwen4_fixture *fx, uint32_t cach
             if (!rl_qwen4_metal_step(m, toks[i], log_m, &tm, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: MTP fill, step %u: %s\n", i, err); goto out; }
             if (i + 1u < STEPS) memcpy(hs[i + 1u], res_m, sizeof(res_m));
         }
-        if (!rl_qwen4_metal_mtp_fill(m, &hs[0][0], toks, STEPS - 1u, 0u, err, sizeof(err)) ||
-            !rl_qwen4_metal_mtp_step(m, hs[STEPS - 1u], toks[STEPS - 1u], STEPS - 1u, mlog_m, NULL, NULL, err, sizeof(err))) {
-            fprintf(stderr, "qwen4 metal test failed: MTP fill: %s\n", err); goto out;
+        rl_qwen4_metal_stats k0, k1;   /* dev88: the longer input buffer of the fill takes the place of the old one */
+        rl_qwen4_metal_get_stats(m, &k0);
+        if (!rl_qwen4_metal_mtp_fill(m, &hs[0][0], toks, STEPS - 1u, 0u, err, sizeof(err))) { fprintf(stderr, "qwen4 metal test failed: MTP fill: %s\n", err); goto out; }
+        rl_qwen4_metal_get_stats(m, &k1);
+        if (k1.kept_buffers != k0.kept_buffers) {
+            fprintf(stderr, "qwen4 metal test failed: an MTP fill of %d tokens left %u buffers behind\n", STEPS - 1, k1.kept_buffers - k0.kept_buffers); goto out;
+        }
+        if (!rl_qwen4_metal_mtp_step(m, hs[STEPS - 1u], toks[STEPS - 1u], STEPS - 1u, mlog_m, NULL, NULL, err, sizeof(err))) {
+            fprintf(stderr, "qwen4 metal test failed: MTP step after the fill: %s\n", err); goto out;
         }
         memcpy(hs_last_h, hs[STEPS - 1u], sizeof(hs_last_h)); hs_last_tok = toks[STEPS - 1u];
         const double rf = rel_diff(mlog_m, mfirst[STEPS - 1u], VOCAB, NULL);
