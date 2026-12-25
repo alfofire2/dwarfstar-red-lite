@@ -178,6 +178,7 @@ typedef struct {
     int depth;
     char *error;
     size_t cap;
+    int refuse_nul;   /* dev88: \\u0000 is an error, not U+FFFD: the model's own tool-call JSON */
 } jp;
 
 static void jws(jp *j) {
@@ -267,6 +268,7 @@ static int jstring(jp *j, char **out) {
                 } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
                     cp = 0xFFFD;
                 }
+                if (cp == 0 && j->refuse_nul) { sb_free(&b); return jfail(j, "NUL in a tool call"); }   /* it goes out as text */
                 if (cp == 0) cp = 0xFFFD;   /* dev88: the prompt is a C string */
                 put_utf8(&b, cp);
                 break;
@@ -467,7 +469,7 @@ static struct rl_json *jvalue_new(jp *j) {
 /* Parses text as one JSON value (NULL when it is not exactly one). */
 static struct rl_json *jparse_text(const char *text, size_t len) {
     char err[8] = {0};
-    jp j = {text, text + len, 0, err, sizeof(err)};
+    jp j = {text, text + len, 0, err, sizeof(err), 0};
     struct rl_json *v = jvalue_new(&j);
     if (v) { jws(&j); if (j.p != j.end) { rl_json_free(v); v = NULL; } }
     return v;
@@ -944,7 +946,7 @@ static void chat_request_init(rl_chat_request *out) {
 int rl_chat_request_parse(const char *body, size_t len, rl_chat_request *out, char *error, size_t error_cap) {
     chat_request_init(out);
     if (error && error_cap) error[0] = '\0';
-    jp j = {body, body + len, 0, error, error_cap};
+    jp j = {body, body + len, 0, error, error_cap, 0};
     int ok = jobject(&j, request_member, out);
     if (ok) {
         jws(&j);
@@ -1079,7 +1081,7 @@ static int messages_parse(const char *body, size_t len, rl_chat_request *out, in
     chat_request_init(out);
     out->anthropic = 1;
     if (error && cap) error[0] = '\0';
-    jp j = {body, body + len, 0, error, cap};
+    jp j = {body, body + len, 0, error, cap, 0};
     struct rl_json *root = jvalue_new(&j);
     int ok = root != NULL;
     if (ok) { jws(&j); if (j.p != j.end) ok = jfail(&j, "trailing data after the JSON body"); }
@@ -1334,7 +1336,7 @@ const char *rl_server_qwen4_effort(const rl_chat_request *req, char *error, size
     }
     if (req->enable_thinking == 0) {
         if (effort && strcmp(effort, "off") != 0) {
-            set_error(error, cap, "Conflicting thinking settings: enable_thinking=false with reasoning_effort=%s.", effort);
+            set_error(error, cap, "Conflicting thinking settings: enable_thinking=false with reasoning_effort=%s.", req->reasoning_effort);
             return NULL;
         }
         return "off";
@@ -2140,7 +2142,7 @@ static char *repair_closers(const char *p, const char *end) {
 
 static int parse_json_call(const char *p, const char *end, out_call *c) {
     char err[8] = {0};
-    jp j = {p, end, 0, err, sizeof(err)};
+    jp j = {p, end, 0, err, sizeof(err), 1};
     call_slots slots = {&c->name, &c->arguments};
     if (!jobject(&j, out_call_member, &slots)) return 0;
     jws(&j);
@@ -2487,11 +2489,18 @@ static void *chat_worker(void *user) {
 /* dev88: the answer to a request that starts no generation, with one line in the log (the path has no query string) */
 static void refuse(int fd, const http_request *req, int status, const char *message, int anthropic) {
     sb b = {0};
-    json_escape(&b, req->method, strlen(req->method));
+    const char *method = req->method[0] ? req->method : "-", *path = req->path[0] ? req->path : "-";
+    json_escape(&b, method, strlen(method));
     sb_puts(&b, " ");
-    json_escape(&b, req->path, strlen(req->path));
+    json_escape(&b, path, strlen(path));
     sb_printf(&b, " %d: ", status);
     json_escape(&b, message, strlen(message));
+    /* DEL and the C1 controls (U+009B starts an escape sequence on some terminals) come through JSON escaping */
+    for (size_t i = 0; !b.oom && i < b.len; ++i) {
+        const unsigned char ch = (unsigned char)b.data[i], next = (unsigned char)b.data[i + 1u];
+        if (ch == 0x7f) b.data[i] = '?';
+        else if (ch == 0xc2 && next >= 0x80 && next <= 0x9f) b.data[i] = b.data[i + 1u] = '?';
+    }
     if (!b.oom) fprintf(stderr, "[redlite-server] refused %s\n", b.data);
     sb_free(&b);
     send_api_error(fd, status, message, anthropic);

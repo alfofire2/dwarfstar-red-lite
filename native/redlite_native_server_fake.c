@@ -153,6 +153,7 @@ int main(int argc, char **argv) {
     rl_server_config cfg;
     rl_server_config_default(&cfg);
     fake_ctx ctx = {0};
+    int no_count = 0;
     const char *count_ms = getenv("REDLITE_FAKE_COUNT_MS");
     if (count_ms) ctx.count_ms = (unsigned)strtoul(count_ms, NULL, 10);
     pthread_mutex_init(&ctx.mu, NULL);
@@ -165,9 +166,10 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (strcmp(argv[i], "--help") == 0) {
-            printf("Usage: redlite-server-fake [--host H] [--port P] [--token-delay-ms N] [--prefill-ms N] [--ping-ms N] [--write-timeout S] [--queue N] [--workers N] [--tool-format json|xml|qwen4] [--qwen4-preset] [--api-key-file FILE] [--selftest]\n");
+            printf("Usage: redlite-server-fake [--host H] [--port P] [--token-delay-ms N] [--prefill-ms N] [--ping-ms N] [--write-timeout S] [--queue N] [--workers N] [--tool-format json|xml|qwen4] [--no-count-tokens] [--qwen4-preset] [--api-key-file FILE] [--selftest]\n");
             return 0;
         }
+        if (strcmp(argv[i], "--no-count-tokens") == 0) { no_count = 1; continue; }   /* dev88: a backend without a tokenizer */
         if (strcmp(argv[i], "--qwen4-preset") == 0) {   /* the Qwen4 server's non-thinking sampling, to test the core's hook */
             cfg.nothinking_temperature = 0.7f; cfg.nothinking_top_p = 0.8f; cfg.nothinking_top_k = 20; cfg.nothinking_presence_penalty = 1.5f;
             continue;
@@ -195,6 +197,7 @@ int main(int argc, char **argv) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
     rl_server_backend backend = {.ctx = &ctx, .model_id = "redlite-fake-echo", .generate = fake_generate, .count_tokens = fake_count_tokens, .tool_format = ctx.tool_format, .context = 32768u, .version = REDLITE_VERSION};
+    if (no_count) backend.count_tokens = NULL;
     char error[512] = {0};
     const int ok = rl_server_run(&cfg, &backend, &g_stop, error, sizeof(error));
     free(ctx.state);

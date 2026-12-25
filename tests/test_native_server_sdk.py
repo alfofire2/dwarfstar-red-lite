@@ -89,6 +89,7 @@ class AnthropicSdkTests(SdkCase):
         count = c.messages.count_tokens(model="m", tools=[WEATHER], messages=messages)
         self.assertEqual(count.input_tokens, second.usage.input_tokens + second.usage.cache_read_input_tokens)
 
+    # the SDKs drop pings silently: that they are sent is pinned by test_pings_while_a_tool_call_is_written
     def test_slow_tool_call_with_pings(self):   # A18
         with self.client(self.slow_srv).messages.stream(**ask("__emit__:" + CALL, tools=[WEATHER])) as s:
             self.assertEqual(s.get_final_message().content[0].input, {"city": "Rome", "days": 2})

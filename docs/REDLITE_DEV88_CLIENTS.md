@@ -14,7 +14,9 @@ the server holds back (trailing whitespace with tools on, a partial stop sequenc
 Tool arguments are still not streamed.
 
 `redlite-server` (Qwen3-Next) had `ping_ms` 0 and now sets 10000, as the Qwen4 server does. It still says nothing while
-it reads a prompt, because its backend emits nothing there. Not fixed.
+it reads a prompt, because its backend emits nothing there. Not fixed. With `ping_ms` set it also pings a streaming
+request that waits in the queue, so such a request gets its 200 and headers early and a later error (a prompt that does
+not fit) reaches it as an `error` event, not as an HTTP status.
 
 Tests, in `tests/test_native_server_clients.py`, against the fake backend:
 
@@ -55,10 +57,15 @@ user message, `thinking` outside an assistant message, and a non-text block in t
 
 A request body may have 32 MiB (8 before). A larger one is a 413 (`request_too_large` on `/v1/messages`): up to 64 MiB
 the server reads and drops the rest first, so the client reads the answer; above that it answers and closes. `\u0000`
-in a JSON string is read as U+FFFD, as invalid UTF-8 is; a raw NUL byte in the body stays a 400.
+in a JSON string of a request is read as U+FFFD, as invalid UTF-8 is; a raw NUL byte in the body stays a 400. In the
+JSON of a tool call the model writes (Qwen3-Next), the escape is not replaced: the call goes out as text, as written.
 
-Every refusal of a request that starts no generation leaves one line in the log,
-`[redlite-server] refused METHOD PATH STATUS: MESSAGE`: no header, no key, no query string, control characters escaped.
+The refused body is read by the accepting thread, so `/health` and new connections wait while it is drained: up to
+64 MiB, also for a request without the right key (8 MiB before).
+
+Every refusal the server makes when it reads a request (and every refused token count) leaves one line in the log,
+`[redlite-server] refused METHOD PATH STATUS: MESSAGE`: no header, no key, no query string, control characters escaped (DEL and the C1 controls shown as `?`), `-` for a
+method or path that was not read. The 503 a queued request gets at shutdown is not logged.
 Errors a generation ends with were logged already (`request N failed`).
 
 Tests, against the fake backend: `tests/test_native_server_clients.py` (the A2 block),
@@ -158,7 +165,8 @@ the thinking included.
 ```
 
 `queued` counts the chat requests that wait, `running` says whether one is being generated, `loaded` is always `true`
-here (B1 changes it). The two servers report the `VERSION` file's version; `dev` is the fake's.
+here (B1 changes it). The two servers report the `VERSION` file's version; `dev` is what a build without
+`REDLITE_VERSION` reports, such as the fake server the tests compile.
 
 `rl_server_backend` has two new fields, `context` and `version`, and the three initialisers name their fields: a field
 forgotten in one is silently 0 or NULL. `test_both_servers_describe_themselves` reads the two real servers' source for
@@ -224,12 +232,12 @@ Not covered:
 - A client that leaves during the last chunk: the state holds the whole prompt and the same request starts over (from a
   `--state-dir` checkpoint when there is one).
 - The Qwen3-Next server asks nothing while it reads a prompt.
-- A client that sent bytes after its body and then left is noticed only at the next write.
-- On Qwen4 the prefill is also cut at the checkpoint positions (the first user turn, the end rounded down to 512), and
+- Where `poll` does not report a hang-up while bytes are unread (not checked on Linux), a client that sent bytes after
+  its body and then left is noticed only at the next write. On macOS it is noticed like any other.
+- On Qwen4 the prefill is also cut at the checkpoint positions (the end rounded down to 512 and, with `--state-dir`
+  only, the first user turn), and
   the server does not ask at such a cut: a client that left just before one is noticed one chunk later, and a prompt
   whose pieces are each no longer than one chunk is read to the end.
-- With `--batch` above 512 and not a multiple of 512, a resumed prefill can cut its chunks differently from a cold one
-  (`prefill_stored` cuts at checkpoints only from a position on the 512 grid). The default 2048 is not affected.
 
 Tests, against the fake backend: the A7 block of `tests/test_native_server_clients.py` (a client that leaves a request
 that is not streamed, one that leaves a tool call being written, one that leaves during the prefill, one that never

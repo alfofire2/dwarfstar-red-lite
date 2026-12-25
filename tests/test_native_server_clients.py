@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import signal
 import socket
+import struct
 import tempfile
 import time
 import unittest
@@ -146,6 +147,7 @@ class ClientTests(unittest.TestCase):
                       {"type": "thinking", "thinking": "x"}, {"type": "tool_result", "content": "x"}):
             self.assertEqual(self.post(srv, MESSAGES, [block])[0].status, 400, block)
         self.assertEqual(self.post(srv, CHAT, [{"type": 5}])[0].status, 400)
+        self.assertEqual(self.post(srv, MESSAGES, "hi", system=[self.IMAGE])[0].status, 400)
 
     def test_a_turn_after_an_image_reuses_the_state(self):
         for path, image in ((CHAT, self.IMAGE_URL), (MESSAGES, self.IMAGE)):
@@ -181,6 +183,23 @@ class ClientTests(unittest.TestCase):
         for path in (CHAT, MESSAGES):
             self.assertIn("a\ufffdb<|im_end|>", self.prompt_of(srv, path, turns))
 
+    def test_a_nul_in_a_call_the_model_writes_is_sent_as_written(self):
+        srv = self.server()   # a structured call would hand the tool U+FFFD and render it back: not what was written
+        call = '<tool_call>\n{"name": "get_weather", "arguments": {"city": "a\\u0000b"}}\n</tool_call>'
+        message = json.loads(self.post(srv, CHAT, "__emit__:" + call, tools=[WEATHER_OAI])[1])["choices"][0]["message"]
+        self.assertEqual((message["content"], message.get("tool_calls")), (call, None))
+
+    def test_the_log_line_has_no_control_character_and_no_empty_field(self):
+        srv = self.server()
+        for line in (b"GET /a\x7f\xc2\x9bb HTTP/1.1", b"nonsense"):
+            with socket.create_connection(("127.0.0.1", srv.port), timeout=10) as sock:
+                sock.sendall(line + b"\r\n\r\n")
+                while sock.recv(4096):
+                    pass
+        log = self.log(srv)
+        self.assertIn("refused GET /a???b 404: ", log)
+        self.assertIn("refused - - 400: ", log)
+
     def test_refused_requests_are_in_the_log_without_the_key(self):
         key = Path(self.tmp.name) / "key"
         key.write_text("sk-test-key\n")
@@ -190,8 +209,10 @@ class ClientTests(unittest.TestCase):
             self.post(srv, path, 5, headers=auth)   # content is neither a string nor an array
         srv.request("GET", "/nowhere?q=private", headers=auth)
         self.post(srv, CHAT, "hi", headers={"Authorization": "Bearer sk-wrong"})
+        srv.request("GET", CHAT, headers=auth)
         log = self.log(srv)
-        for line in (f"POST {CHAT} 400: ", f"POST {MESSAGES} 400: ", "GET /nowhere 404: unknown endpoint", f"POST {CHAT} 401: invalid API key"):
+        for line in (f"POST {CHAT} 400: ", f"POST {MESSAGES} 400: ", "GET /nowhere 404: unknown endpoint", f"POST {CHAT} 401: invalid API key",
+                     f"GET {CHAT} 405: use POST"):
             self.assertIn("[redlite-server] refused " + line, log)
         for word in ("sk-test-key", "sk-wrong", "private"):
             self.assertNotIn(word, log)
@@ -231,6 +252,7 @@ class ClientTests(unittest.TestCase):
                          '"prompt is too long: %d tokens > %u maximum; start the server with a larger --context", needed, context - 1u);',
                          "const uint32_t max_tokens = req->max_tokens < context - (uint32_t)needed ? req->max_tokens : context - (uint32_t)needed;"):
                 self.assertIn(line, text, name)
+            self.assertNotIn("generated >= req->max_tokens", text, name)   # the loops stop at the context's end
 
     def test_effort_levels_of_other_scales(self):
         srv = self.server("--tool-format", "qwen4")
@@ -242,6 +264,13 @@ class ClientTests(unittest.TestCase):
         for sent, used in {"minimal": "low", "low": "low", "medium": "high", "xhigh": "xhigh", "max": "xhigh", "odd": "high"}.items():
             self.assertEqual(effort(MESSAGES, output_config={"effort": sent}), used, sent)
         self.assertEqual(effort(CHAT, reasoning_effort="medium", chat_template_kwargs={"enable_thinking": False}), "off")
+
+    def test_the_thinking_conflict_names_the_level_that_was_sent(self):
+        srv = self.server("--tool-format", "qwen4")
+        for sent in ("minimal", "max", "high"):
+            resp, data = self.post(srv, CHAT, "hi", reasoning_effort=sent, chat_template_kwargs={"enable_thinking": False})
+            self.assertEqual(resp.status, 400)
+            self.assertIn(f"with reasoning_effort={sent}.", json.loads(data)["error"]["message"])
 
     def test_unknown_effort_lists_the_levels(self):
         srv = self.server("--tool-format", "qwen4")
@@ -274,6 +303,15 @@ class ClientTests(unittest.TestCase):
         events = parse_events(self.post(srv, MESSAGES, "hi", stream=True)[1])
         self.assertEqual(events[0][1]["message"]["usage"]["input_tokens"], 0)
         self.assertEqual(events[-2][1]["usage"]["input_tokens"], len(self.P1))
+
+    def test_message_start_sent_by_a_ping_during_the_prefill_has_the_count(self):
+        srv = self.server("--prefill-ms", "600", "--ping-ms", "100")
+        self.post(srv, MESSAGES, "hi")
+        events = parse_events(self.post(srv, MESSAGES, messages=self.TURN2, stream=True)[1])
+        self.assertEqual(events[1][0], "ping")
+        reused = len(self.P1) + len("Echo: hi")
+        usage = events[0][1]["message"]["usage"]
+        self.assertEqual((usage["input_tokens"], usage["cache_read_input_tokens"]), (len(self.P2) - reused, reused))
 
     def test_include_usage_adds_a_chunk_without_choices(self):
         srv = self.server()
@@ -310,7 +348,11 @@ class ClientTests(unittest.TestCase):
             resp, data = srv.request("GET", path)
             self.assertEqual((resp.status, json.loads(data)["error"]["type"]), (status, "invalid_request_error"), path)
             self.assertNotIn("type", json.loads(data))
+        self.assertEqual(json.loads(srv.request("GET", "/v1/models/nope")[1])["error"]["message"], 'model "nope" not found')
         self.assertEqual(srv.request("POST", "/v1/models/redlite-fake-echo", {})[0].status, 405)
+        resp, data = srv.request("DELETE", "/v1/models", headers={"anthropic-version": "2023-06-01"})
+        out = json.loads(data)
+        self.assertEqual((resp.status, out["type"], out["error"]["message"]), (405, "error", "use GET"))
 
     def test_model_errors_take_the_shape_of_the_client(self):
         key = Path(self.tmp.name) / "key"
@@ -426,6 +468,10 @@ class ClientTests(unittest.TestCase):
         self.assertEqual((resp.status, err["type"]), (413, "request_too_large"))
         self.assertIn("262144", err["message"])
 
+    def test_a_backend_without_a_tokenizer_answers_404(self):
+        srv = self.server("--no-count-tokens")
+        self.assertEqual(self.post(srv, self.COUNT, "hi")[0].status, 404)
+
     def test_count_request_forms(self):
         srv = self.server()
         self.assertGreater(self.count(srv, messages=self.TURN2[:2]), 0)   # the last message is the assistant's
@@ -480,7 +526,12 @@ class ClientTests(unittest.TestCase):
             time.sleep(0.4)
             sock.close()
             self.assert_answers_soon(srv, 4)
-        self.assertEqual(self.log(srv).count("client disconnected after"), 3)
+        sock = self.open(srv, CHAT, "x" * 1500)
+        time.sleep(0.4)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))   # a reset, not a shutdown
+        sock.close()
+        self.assert_answers_soon(srv, 4)
+        self.assertEqual(self.log(srv).count("client disconnected after"), 4)
 
     def test_a_client_that_leaves_while_the_prompt_is_read(self):
         srv = self.server("--prefill-ms", "8000")   # no pings: the backend's empty emits must notice it
@@ -507,6 +558,11 @@ class ClientTests(unittest.TestCase):
         text = (NATIVE / "redlite_native_qwen4_server_cli.c").read_text()
         self.assertIn('if (i && !c->emit(c->sink, "", 0)) return 2;', text)
         self.assertNotIn("(void)c->emit(", text)
+        self.assertIn("c->partial = pre == 2 && cold;", text)
+        # a resumed prefill cuts at the checkpoints from wherever it stopped, on the 512 grid or not (--batch 1000)
+        self.assertNotIn("reused % chunk", text)
+        # the headers a ping sends during the prefill carry the reused count
+        self.assertLess(text.index("result->cached_tokens = reused;"), text.index("const double t_prefill = now_ms();"))
 
 
 if __name__ == "__main__":

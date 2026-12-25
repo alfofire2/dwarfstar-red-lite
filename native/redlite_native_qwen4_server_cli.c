@@ -199,14 +199,15 @@ static void q4_state_store(q4srv *c, const uint32_t *ids, uint32_t n) {
 /* prefill ids[reused .. needed) from a start on the grid (0 or a restored checkpoint), with a chunk ending at each checkpoint
  * position: where the first user turn starts, and the end, each rounded down to the grid (512 tokens, or the chunk when
  * smaller, so a system prompt shorter than a chunk of 2048 has one). With --state-dir the state is stored there. The cuts
- * depend on the ids alone, so a restored run, the run that stored and a server without --state-dir ingest the same chunks. */
+ * depend on the ids, so a restored run and the run that stored ingest the same chunks. The first user turn is looked up only
+ * with --state-dir (c->user_id); a server without it cuts near the end only. */
 static int prefill_stored(q4srv *c, const uint32_t *ids, uint32_t needed, uint32_t reused, char *error, size_t cap) {
     const uint32_t chunk = c->batch < 512u ? c->batch : 512u;
     uint32_t cps[2] = {0u, needed / chunk * chunk}, at = reused;
     for (uint32_t i = 0; i + 1u < needed; ++i)   /* control tokens only come from the template: a user turn in the system prompt is data */
         if (ids[i] == c->special[0] && c->user_id >= 0 && ids[i + 1u] == (uint32_t)c->user_id) { cps[0] = i / chunk * chunk; break; }
     for (int k = 0; k < 2; ++k) {
-        if (cps[k] <= at || cps[k] < chunk || reused % chunk) continue;
+        if (cps[k] <= at || cps[k] < chunk) continue;
         const int r = prefill(c, ids + at, cps[k] - at, error, cap);
         if (r != 1) return r;
         at = cps[k];
