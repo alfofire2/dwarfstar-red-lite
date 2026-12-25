@@ -61,5 +61,26 @@ class LostServerTests(unittest.TestCase):
         self.assertFalse(ae.server_answers(port))
 
 
+class PlannerTests(unittest.TestCase):
+    def test_the_supervisor_prompt_follows_the_skill(self):
+        self.assertIn("fix yourself", ae.SUPERVISOR_PROMPT)
+        self.assertNotIn("never create or edit", ae.SUPERVISOR_PROMPT)
+
+    def test_the_planners_own_edits_are_counted(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        work = Path(d.name)
+        events = ae.new_planner_events()
+        for name, inp in (("Bash", {"command": "./bin/redlite delegate --quiet fix it"}),
+                          ("Bash", {"command": "sed -i '' s/a/b/ a.py"}),
+                          ("Edit", {"file_path": str(work / "a.py")}), ("Write", {"file_path": "b.py"}),
+                          ("Write", {"file_path": str(work.parent / "brief.md")}),
+                          ("Read", {"file_path": "/x/scripts/dev/agent_tasks_xhard_solutions.py"})):
+            ae.note_tool_use({"type": "tool_use", "name": name, "input": inp}, work, events)
+        self.assertEqual(events, {"planner_shell": 2, "delegations": 1, "redlite_commands": 1,
+                                  "planner_writes": ["sed -i '' s/a/b/ a.py"], "planner_edits": ["a.py", "b.py"],
+                                  "saw_solutions": True})
+
+
 if __name__ == "__main__":
     unittest.main()

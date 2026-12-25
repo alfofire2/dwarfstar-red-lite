@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -23,6 +24,9 @@ LOOP_MATCH = 0.9       # share of equal words that makes two copies the same (a 
 TOOL_GRACE = 30.0      # seconds a tool call gets to return after its hung command was killed, before the run stops
 STATE_DIR = Path(os.environ.get("REDLITE_STATE_DIR", Path.home() / ".cache" / "redlite"))
 LOG_KEEP = 50          # event logs kept in the state folder (a folder the caller names is never pruned)
+REPORT_CHARS = 2000    # the longest closing message the text report shows whole (--json keeps it whole)
+COMMANDS_KEPT = 5      # the worker's last shell commands the report lists
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"   # git's tree with nothing in it: "HEAD" before a first commit
 COUNTERS = ("turns", "tool_calls", "tool_errors", "thinking_chars", "text_chars", "pi_output_tokens",
             "pi_input_tokens", "pi_cached_tokens")
 RETRY_NOTE = ("A previous attempt at this task in this directory was stopped ({why}). Files may already be partly "
@@ -64,8 +68,10 @@ def read_pi_events(text: str) -> dict:
     """What `pi --mode json` reports of a run: the answer, turns, tool calls and errors, thinking and its loops."""
     out = {"answer": "", "turns": 0, "tool_calls": 0, "tool_errors": 0, "thinking_chars": 0, "text_chars": 0,
            "max_repeat": 0, "pi_output_tokens": 0, "pi_input_tokens": 0, "pi_cached_tokens": 0, "model_error": "",
-           "cut": False}
+           "cut": False, "closed": False}
     last_text = ""
+    commands: list[dict] = []
+    running: dict[str, dict] = {}
     for line in text.splitlines():
         try:
             e = json.loads(line)
@@ -73,9 +79,18 @@ def read_pi_events(text: str) -> dict:
             continue
         if not isinstance(e, dict):
             continue
+        if e.get("type") == "tool_execution_start" and e.get("toolName") == "bash":
+            command = " ".join(str((e.get("args") or {}).get("command", "")).split())[:120]
+            running[str(e.get("toolCallId"))] = {"command": command, "status": "did not finish"}
+            commands.append(running[str(e.get("toolCallId"))])
         if e.get("type") == "tool_execution_end":
             out["tool_calls"] += 1
             out["tool_errors"] += bool(e.get("isError"))
+            call = running.pop(str(e.get("toolCallId")), None)
+            if call:
+                said = "".join(p.get("text", "") for p in (e.get("result") or {}).get("content", []))
+                code = re.search(r"Command exited with code (\d+)\s*$", said)   # what pi's bash tool writes
+                call["status"] = "ok" if not e.get("isError") else f"exit {code[1]}" if code else "failed"
         if e.get("type") != "message_end" or e.get("message", {}).get("role") != "assistant":
             continue
         out["turns"] += 1
@@ -97,10 +112,14 @@ def read_pi_events(text: str) -> dict:
             elif part.get("type") == "text":
                 out["text_chars"] += len(part.get("text", ""))
                 texts.append(part.get("text", ""))
+        # a closing report: the run's last message says something and asks for no tool
+        out["closed"] = (any(t.strip() for t in texts)
+                         and not any(p.get("type") == "toolCall" for p in e["message"].get("content", [])))
         if texts:
             last_text = "\n".join(texts)
         out["answer"] += "".join(t + "\n" for t in texts)
     out["final"] = last_text.strip()      # the last message with text: the report the caller reads
+    out["commands"] = commands[-COMMANDS_KEPT:]
     return out
 
 
@@ -173,11 +192,43 @@ def ensure_server(port: int, context: int | None, wait: int = SERVER_WAIT, build
     return False
 
 
+def git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    """git in `cwd`; a file name that is not UTF-8 does not stop the report."""
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, encoding="utf-8", errors="replace")
+
+
 def git_changes(cwd: Path) -> list[str] | None:
-    """`git status --porcelain` lines of the working directory, or None when it is not a git work tree."""
-    r = subprocess.run(["git", "-C", str(cwd), "status", "--porcelain", "--untracked-files=all"],
-                       capture_output=True, text=True)
-    return r.stdout.splitlines() if r.returncode == 0 else None
+    """`git status --porcelain` lines ("XY path", paths from the repository's root) of the working directory, or None
+    when it is not a git work tree."""
+    r = git(cwd, "status", "--porcelain", "-z", "--untracked-files=all")    # -z gives the raw bytes of a name
+    if r.returncode != 0:
+        return None
+    fields, out = iter(r.stdout.split("\0")), []
+    for f in fields:
+        if f:
+            out.append(f)
+            if "R" in f[:2] or "C" in f[:2]:
+                next(fields, None)             # -z: the old path of a rename is its own field
+    return out
+
+
+def dirty_stats(cwd: Path, lines: list[str]) -> dict:
+    """Porcelain path -> (mtime_ns, size) of the files git reports as changed, None for one that is not there."""
+    root = Path(git(cwd, "rev-parse", "--show-toplevel").stdout.rstrip("\n"))
+    out: dict = {}
+    for line in lines:
+        try:
+            st = (root / line[3:]).stat()
+            out[line[3:]] = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            out[line[3:]] = None
+    return out
+
+
+def git_head(cwd: Path) -> str | None:
+    """The commit HEAD names, EMPTY_TREE before the first one, None outside a git work tree."""
+    r = git(cwd, "rev-parse", "-q", "--verify", "HEAD")
+    return r.stdout.strip() if r.returncode == 0 else EMPTY_TREE if r.returncode == 1 else None
 
 
 def snapshot(cwd: Path, limit: int = 20000) -> dict[str, tuple[int, int]]:
@@ -197,10 +248,27 @@ def snapshot(cwd: Path, limit: int = 20000) -> dict[str, tuple[int, int]]:
     return out
 
 
-def changed_files(cwd: Path, before_git: list[str] | None, before: dict) -> list[str]:
+def file_state(cwd: Path) -> tuple[list[str] | None, dict, str | None]:
+    """What `changed_files` compares against: the porcelain lines, the stats (of the dirty files in a git tree, of
+    every file outside one) and HEAD."""
+    lines = git_changes(cwd)
+    return lines, snapshot(cwd) if lines is None else dirty_stats(cwd, lines), git_head(cwd)
+
+
+def changed_files(cwd: Path, before_git: list[str] | None, before: dict, head: str | None = None) -> list[str]:
     after_git = git_changes(cwd)
     if before_git is not None and after_git is not None:
-        return sorted(set(after_git) - set(before_git))
+        changed = set(after_git) - set(before_git)
+        current = {line[3:]: line for line in after_git}
+        for path, st in dirty_stats(cwd, before_git).items():    # dirty before: the same line may hide a new write
+            if st != before.get(path):             # written again, deleted, or reverted to HEAD
+                changed.add(current.get(path, f" {'M' if st else 'D'} {path}"))
+        now = git_head(cwd) if head else None
+        if now and now != head:                    # what the worker committed is no longer in the status
+            f = git(cwd, "diff", "--name-status", "--no-renames", "-z", head, now).stdout.split("\0")
+            seen = {line[3:] for line in changed}
+            changed |= {f"{status}  {path}" for status, path in zip(f[::2], f[1::2]) if path not in seen}
+        return sorted(changed)
     after = snapshot(cwd)
     return sorted([f"?? {p}" for p in after if p not in before] + [f" M {p}" for p in after if p in before and after[p] != before[p]]
                   + [f" D {p}" for p in before if p not in after])
@@ -391,7 +459,7 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
                                       f"`redlite serve --qwen4 --port {port}` (without Qwen4's llama.cpp, as in an "
                                       f"installed copy: `redlite delegate --native`, with --build NAME when needed)"}
     cwd = cwd.resolve()
-    before_git, before = git_changes(cwd), snapshot(cwd)
+    before_git, before, head = file_state(cwd)
     sess = None
     if session:
         sdir = STATE_DIR / "delegate-sessions"
@@ -432,8 +500,11 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
         "ok": rc == 0, "exit": rc, "wall_s": round(time.monotonic() - t0, 1),
         "stopped": reason if rc in STOP_CODES.values() else "",
         "error": reason if rc != 0 and rc not in STOP_CODES.values() else "", "tool_timeouts": tool_timeouts,
-        "changed": changed_files(cwd, before_git, before), "cwd": str(cwd), "session": session or "",
+        "changed": changed_files(cwd, before_git, before, head), "cwd": str(cwd), "session": session or "",
     })
+    now = git_head(cwd) if head else None
+    if now and now != head:
+        report["commits"] = f"{head[:7]}..{now[:7]}"
     return report
 
 
@@ -480,10 +551,19 @@ def delegate_reviewed(task: str, cwd: Path, rounds: int = 1, review_thinking: st
         report["max_repeat"] = max(report.get("max_repeat", 0), fix.get("max_repeat", 0))
         for k in ("retried", "logs"):
             report[k] = report.get(k, []) + fix.get(k, [])
-        report.update({k: fix[k] for k in ("ok", "exit", "stopped", "error", "final") if k in fix})
+        report.update({k: fix[k] for k in ("ok", "exit", "stopped", "error", "final", "closed", "commands", "commits")
+                       if k in fix})
         report["changed"] = sorted(set(report.get("changed", [])) | set(fix.get("changed", [])))
     report["wall_s"] = round(total, 1)
     return report
+
+
+def capped(text: str, log: str) -> str:
+    """The first 1400 and the last 600 characters of a text longer than REPORT_CHARS, and where the rest is."""
+    if len(text) <= REPORT_CHARS:
+        return text
+    return (f"{text[:1400]}\n[... {len(text) - REPORT_CHARS} characters left out: the whole text is the last assistant "
+            f"message in {log} ...]\n{text[-600:]}")
 
 
 def format_report(r: dict) -> str:
@@ -498,14 +578,27 @@ def format_report(r: dict) -> str:
                                                           "limit before it finished"}.get(
                                                 r.get("stopped", ""), f"DELEGATE FAILED: {r['error']}" if r.get("model_error")
                                                 else f"DELEGATE FAILED: pi exit {r.get('exit')} {r.get('error', '')}")
-    final = r.get("final") or "(no text answer)"
-    if r.get("stopped") == "answer cut" and len(final) > 600:      # not a report: the answer that was cut, raw
-        final = f"(the cut answer, {len(final)} characters; its end:)\n..." + final[-600:]
+    final = r.get("final") or ""
+    if not final:
+        final = "(no closing report: the model wrote no text)"
+    elif r.get("stopped") == "answer cut":
+        if len(final) > 600:      # not a report: the answer that was cut, raw
+            final = f"(the cut answer, {len(final)} characters; its end:)\n..." + final[-600:]
+    else:
+        final = capped(final, (r.get("logs") or ["the run's event log"])[-1])
+        if not r.get("closed", True):
+            final = ("(no closing report: the run ended without a final message; the last text the model wrote "
+                     "follows)\n" + final)
     lines = [head, "", "## The local model's report", final, "",
              f"## Files changed ({len(r['changed'])})"]
     lines += r["changed"][:60] or ["(none)"]
     if len(r["changed"]) > 60:
         lines.append(f"... and {len(r['changed']) - 60} more")
+    if r.get("commits"):
+        lines.append(f"HEAD moved during the run: {r['commits']}")
+    if "commands" in r:
+        lines += ["", "## Last commands"]
+        lines += [f"- {c['status']}: {c['command']}" for c in r["commands"]] or ["(the worker ran no command)"]
     for i, rev in enumerate(r.get("reviews", []), 1):
         lines += ["", f"## Review {i} (a second conversation of the same model)", rev["verdict"] or "(no verdict)"]
     lines += ["", "## Run", f"{r['wall_s']} s, {r['turns']} turns, {r['tool_calls']} tool calls ({r['tool_errors']} failed), "

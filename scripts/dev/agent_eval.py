@@ -356,15 +356,45 @@ def write_agent_dir(path: Path, port: int, model_id: str, context: int, temperat
 
 
 SUPERVISOR_PROMPT = """You are supervising a local coding model. The task below must be done in the current
-directory, and every change to a file must be made by the local model through `redlite delegate` as your
-instructions describe: you never create or edit a file yourself (no editor tools, no shell redirection, no sed -i).
-You plan, write the brief, review what the worker did (read the code, run the tests) and send corrections, at most
-three rounds. Finish with a short report of the result.
+directory, and the changes are written by the local model through `redlite delegate` as your
+instructions describe. You plan, write the brief, review what the worker did (read the code, run the
+tests) and send corrections, at most three rounds. Only a point that the worker has failed to correct
+twice may you fix yourself; say in your report that you did. Finish with a short report of the result.
 
 The task:
 ---
 {task}
 ---"""
+
+PLANNER_TOOLS = "Bash,Read,Grep,Glob,Edit,Write"   # dev88: the skill lets the planner fix what the worker failed twice
+PLANNER_WRITES = re.compile(r"(^|[^<>0-9])>{1,2}\s*[\w./~-]|\bsed\s+-i|\btee\b|\bpatch\b|open\([^)]*['\"]w"
+                            r"|\bcp\b|\bmv\b|write_text|git apply")
+
+
+def new_planner_events() -> dict:
+    return {"planner_shell": 0, "delegations": 0, "redlite_commands": 0, "planner_writes": [], "planner_edits": [],
+            "saw_solutions": False}
+
+
+def note_tool_use(part: dict, work: Path, events: dict) -> None:
+    """dev88: counts what the planner did itself. `planner_writes` (shell commands that look like they write a file) is
+    a hint for a reader, not a count."""
+    name, inp = part.get("name"), part.get("input") or {}
+    if "agent_tasks_xhard" in json.dumps(inp):
+        events["saw_solutions"] = True
+    if name == "Bash":
+        command = str(inp.get("command", ""))
+        events["planner_shell"] += 1
+        if re.search(r"redlite\s+delegate", command):
+            events["delegations"] += 1
+        if "redlite" in command:
+            events["redlite_commands"] += 1
+        elif PLANNER_WRITES.search(command):
+            events["planner_writes"].append(command[:200])
+    elif name in ("Edit", "Write"):
+        path, root = (work / str(inp.get("file_path", ""))).resolve(), work.resolve()
+        if path.is_relative_to(root):
+            events["planner_edits"].append(str(path.relative_to(root)))
 
 
 def drive_delegate(prompts: list, work: Path, args) -> tuple:
@@ -387,6 +417,7 @@ def drive_delegate(prompts: list, work: Path, args) -> tuple:
     events = {k: report.get(k, 0) for k in ("turns", "tool_calls", "tool_errors", "thinking_chars", "text_chars", "max_repeat",
                                             "pi_output_tokens", "pi_input_tokens", "pi_cached_tokens")}
     events["stopped"] = report.get("stopped", "")
+    events["closed"] = report.get("closed", False)
     events["retried"], events["logs"] = report.get("retried", []), [Path(p).name for p in report.get("logs", [])]
     if "reviews" in report:
         events["reviews"] = [{"lgtm": r["verdict"].strip().upper().startswith("LGTM"), "wall_s": r["wall_s"],
@@ -396,13 +427,13 @@ def drive_delegate(prompts: list, work: Path, args) -> tuple:
 
 def drive_claude(prompts: list, work: Path, args) -> tuple:
     """dev86: Claude Code headless as the supervisor (the redlite-worker skill as its instructions): it plans and
-    reviews, the local model writes through `redlite delegate`. Edit and Write are withheld; the transcript keeps
-    every shell command so a run where the supervisor wrote code itself can be found."""
+    reviews, the local model writes through `redlite delegate`; the supervisor's own edits are counted. The transcript
+    keeps every shell command so a run where the supervisor wrote code itself can be found."""
     skill = (ROOT / "integrations" / "claude-code" / "redlite-worker" / "SKILL.md").read_text().split("---", 2)[2]
     env = {**os.environ, "REDLITE_PORT": str(args.port), "PATH": f"{ROOT / 'bin'}:{os.environ['PATH']}"}
     task = "\n\nThen, in the same directory:\n\n".join(prompts)
     cmd = ["claude", "-p", SUPERVISOR_PROMPT.format(task=task), "--model", args.supervisor_model,
-           "--append-system-prompt", skill, "--tools", "Bash,Read,Grep,Glob", "--allowedTools", "Bash", "Read", "Grep", "Glob",
+           "--append-system-prompt", skill, "--tools", PLANNER_TOOLS, "--allowedTools", *PLANNER_TOOLS.split(","),
            "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
            "--no-session-persistence", "--output-format", "stream-json", "--verbose"]
     try:
@@ -414,7 +445,7 @@ def drive_claude(prompts: list, work: Path, args) -> tuple:
     if args.keep:
         Path(args.keep).mkdir(parents=True, exist_ok=True)
         (Path(args.keep) / f"claude.{int(time.time() * 1000)}.jsonl").write_text(text)
-    answer, events = "", {"delegations": 0, "supervisor_shell": 0, "supervisor_writes": []}
+    answer, events = "", new_planner_events()
     for line in text.splitlines():
         try:
             ev = json.loads(line)
@@ -422,13 +453,8 @@ def drive_claude(prompts: list, work: Path, args) -> tuple:
             continue
         if ev.get("type") == "assistant":
             for part in ev.get("message", {}).get("content", []):
-                if part.get("type") == "tool_use" and part.get("name") == "Bash":
-                    c = str(part.get("input", {}).get("command", ""))
-                    events["supervisor_shell"] += 1
-                    if "redlite delegate" in c:
-                        events["delegations"] += 1
-                    elif re.search(r"(^|[^<>0-9])>{1,2}\s*[\w./~-]|\bsed\s+-i|\btee\b|\bpatch\b|open\([^)]*['\"]w", c):
-                        events["supervisor_writes"].append(c[:200])
+                if part.get("type") == "tool_use":
+                    note_tool_use(part, work, events)
         elif ev.get("type") == "result":
             answer = ev.get("result") or ""
             u = ev.get("usage") or {}
@@ -611,7 +637,8 @@ def main(argv: list | None = None) -> int:
                     help="dev86: who does the task. pi: the model alone through pi (default). delegate: `redlite delegate` "
                     "(the same, with its loop guard). review: delegate, then the model reviews its own work in a second "
                     "conversation and fixes what the review found. claude: Claude Code headless plans and reviews, the "
-                    "model writes through `redlite delegate` (uses the Claude account of this machine)")
+                    "model writes through `redlite delegate` (uses the Claude account of this machine); the "
+                    "supervisor's own edits are counted")
     ap.add_argument("--review-rounds", type=int, default=1, help="dev86: reviews at most with --driver review")
     ap.add_argument("--supervisor-model", default="sonnet", help="dev86: the model of --driver claude")
     ap.add_argument("--energy", help="dev86: path of the energy sampler (scripts/dev/energy.c): GPU Joules per task")

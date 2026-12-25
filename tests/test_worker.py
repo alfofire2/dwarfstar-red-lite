@@ -25,6 +25,15 @@ def assistant(*parts, output=10):
                                          "usage": {"input": 100, "output": output, "cacheRead": 50}})
 
 
+REPORT_BASE = {"ok": True, "exit": 0, "changed": [], "wall_s": 1, "turns": 1, "tool_calls": 0, "tool_errors": 0,
+               "pi_output_tokens": 1, "thinking_chars": 0, "session": "", "stopped": "", "logs": ["/s/run.jsonl"]}
+
+
+def git(cwd, *a):
+    subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True,
+                   capture_output=True)
+
+
 class WorkerTests(unittest.TestCase):
     def test_repeats_counts_the_most_frequent_run(self):
         self.assertEqual(worker.repeats("too short"), 0)
@@ -87,6 +96,113 @@ class WorkerTests(unittest.TestCase):
             (cwd / "new.py").write_text("1\n")
             # what was dirty before the run is not the model's doing
             self.assertEqual(worker.changed_files(cwd, before_git, before), ["?? new.py"])
+
+    def test_changed_files_includes_a_file_that_was_dirty_before(self):
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d)
+            (top / "sub").mkdir()
+            git(top, "init", "-q")
+            names = ("a.py", "b.py", "sub/c.py", "sub/d.py")
+            for n in names:
+                (top / n).write_text("1\n")
+            git(top, "add", "-A")
+            git(top, "commit", "-qm", "one")
+            for n in names:
+                (top / n).write_text("22\n")
+            (top / "my file.py").write_text("u\n")
+            before_git, before, head = worker.file_state(top / "sub")
+            (top / "a.py").write_text("333\n")
+            (top / "sub" / "c.py").write_text("1\n")       # reverted to HEAD
+            (top / "sub" / "d.py").unlink()
+            (top / "my file.py").write_text("uu\n")
+            (top / "new.py").write_text("n\n")
+            self.assertEqual(worker.changed_files(top / "sub", before_git, before, head),
+                             [" D sub/d.py", " M a.py", " M sub/c.py", "?? my file.py", "?? new.py"])
+
+    def test_changed_files_includes_what_the_worker_committed(self):
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d)
+            git(top, "init", "-q")
+            (top / "a.py").write_text("1\n")
+            git(top, "add", "-A")
+            git(top, "commit", "-qm", "one")
+            before_git, before, head = worker.file_state(top)
+            (top / "a.py").write_text("22\n")
+            (top / "n.py").write_text("n\n")
+            git(top, "add", "-A")
+            git(top, "commit", "-qm", "two")
+            self.assertEqual(worker.changed_files(top, before_git, before, head), ["A  n.py", "M  a.py"])
+        with tempfile.TemporaryDirectory() as d:        # no commit yet
+            top = Path(d)
+            git(top, "init", "-q")
+            before_git, before, head = worker.file_state(top)
+            self.assertEqual(head, worker.EMPTY_TREE)
+            (top / "n.py").write_text("n\n")
+            git(top, "add", "-A")
+            git(top, "commit", "-qm", "one")
+            self.assertEqual(worker.changed_files(top, before_git, before, head), ["A  n.py"])
+        self.assertIn("HEAD moved during the run: aaaaaaa..bbbbbbb",
+                      worker.format_report({**REPORT_BASE, "final": "f", "commits": "aaaaaaa..bbbbbbb"}))
+
+    def test_the_report_is_capped_and_points_at_the_log(self):
+        text = worker.format_report({**REPORT_BASE, "final": "A" * 1400 + "B" * 3000 + "C" * 600})
+        self.assertIn("A" * 1400 + "\n[... 3000 characters left out", text)
+        self.assertIn("in /s/run.jsonl ...]\n" + "C" * 600, text)
+        self.assertNotIn("BB", text)
+        self.assertIn("A" * 2000, worker.format_report({**REPORT_BASE, "final": "A" * 2000}))
+
+    def test_a_run_without_a_closing_message_is_marked(self):
+        narrate = assistant({"type": "text", "text": "Now I run the tests."}, {"type": "toolCall", "name": "bash"})
+        r = worker.read_pi_events(narrate)
+        self.assertEqual((r["closed"], r["final"]), (False, "Now I run the tests."))
+        text = worker.format_report({**REPORT_BASE, "final": r["final"], "closed": False})
+        self.assertIn("(no closing report: the run ended without a final message", text)
+        self.assertIn("Now I run the tests.", text)
+        self.assertIn("the model wrote no text", worker.format_report({**REPORT_BASE, "final": "", "closed": False}))
+        self.assertTrue(worker.read_pi_events(narrate + "\n" + assistant({"type": "text", "text": "Done."}))["closed"])
+        self.assertFalse(worker.read_pi_events(assistant({"type": "thinking", "thinking": "hm"}))["closed"])
+
+    def test_the_last_commands_are_listed_with_their_exit_status(self):
+        def start(i, c):
+            return event("tool_execution_start", toolCallId=i, toolName="bash", args={"command": c})
+
+        def end(i, t, bad):
+            return event("tool_execution_end", toolCallId=i, toolName="bash", isError=bad,
+                         result={"content": [{"type": "text", "text": t}]})
+
+        r = worker.read_pi_events("\n".join([
+            start("1", "a"), end("1", "fine", False), start("2", "python3 t.py\necho"),
+            end("2", "boom\n\nCommand exited with code 1", True), start("3", "x"), end("3", "aborted", True),
+            start("4", "sleep 999")]))
+        self.assertEqual(r["commands"], [{"command": "a", "status": "ok"},
+                                         {"command": "python3 t.py echo", "status": "exit 1"},
+                                         {"command": "x", "status": "failed"},
+                                         {"command": "sleep 999", "status": "did not finish"}])
+        many = [x for i in range(7) for x in (start(str(i), f"c{i}"), end(str(i), "", False))]
+        self.assertEqual([c["command"] for c in worker.read_pi_events("\n".join(many))["commands"]],
+                         ["c2", "c3", "c4", "c5", "c6"])
+        self.assertIn("- exit 1: python3 t.py echo",
+                      worker.format_report({**REPORT_BASE, "final": "f", "commands": r["commands"]}))
+        self.assertIn("(the worker ran no command)",
+                      worker.format_report({**REPORT_BASE, "final": "f", "commands": []}))
+
+    def test_a_fix_round_brings_its_own_commands(self):
+        first = {"ok": True, "exit": 0, "final": "did it", "changed": [], "wall_s": 1, "closed": False,
+                 "commands": [{"command": "a", "status": "ok"}]}
+        review = {"ok": True, "final": "1. a.py: wrong", "changed": [], "wall_s": 1}
+        fix = {"ok": True, "exit": 0, "final": "fixed", "changed": [], "wall_s": 1, "closed": True,
+               "commands": [{"command": "b", "status": "exit 1"}]}
+        with mock.patch.object(worker, "delegate", side_effect=[first, review, fix]):
+            r = worker.delegate_reviewed("task", Path("."), rounds=1)
+        self.assertEqual((r["closed"], r["commands"]), (fix["closed"], fix["commands"]))
+
+    def test_the_skill_asks_for_quiet_and_no_sleep_polling(self):
+        skill = (Path(worker.__file__).resolve().parents[1]
+                 / "integrations/claude-code/redlite-worker/SKILL.md").read_text()
+        skill = " ".join(skill.split())                                   # the file wraps its lines
+        self.assertIn("--session NAME --quiet --task-file -", skill)
+        self.assertIn("Do not poll it with `sleep`", skill)
+        self.assertIn("fix that point", skill)
 
     def test_pi_command(self):
         cmd = worker.pi_command("qwen4-35b-a3b", "do it", "high", None, None, True)
