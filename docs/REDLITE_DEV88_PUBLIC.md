@@ -328,7 +328,7 @@ own in place of the README's placeholders. No 24 GiB Mac was available.
 
 The README is now 260 lines (930 before). The rest is in eight new pages under `docs/` and at the end of
 `docs/DS4_ADAPTATION.md`. The text was cut by line ranges with a script, so it is the same text: **moved, not reworded,
-not re-verified**. Nothing was measured and nothing ran on the GPU. No second reader has read this package.
+not re-verified**. Nothing was measured and nothing ran on the GPU. An independent review read it and found three minor points, applied or listed below.
 
 | From the README (heading or lead sentence) | To |
 |---|---|
