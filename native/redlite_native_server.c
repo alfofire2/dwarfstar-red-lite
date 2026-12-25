@@ -2940,14 +2940,10 @@ void rl_server_config_default(rl_server_config *cfg) {
     cfg->queue_max = 16;
     cfg->readers = RL_SERVER_READERS;
     cfg->reader_wait_ms = 1000;
+    cfg->listen_fd = -1;
 }
 
-int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
-                  volatile sig_atomic_t *stop, char *error, size_t error_cap) {
-    const char *refused = !cfg->idle_unload_s ? NULL : !backend->load || !backend->unload ? "this backend cannot unload its model"
-                        : cfg->workers > 1u ? "--idle-unload needs one worker" : NULL;
-    if (refused) { set_error(error, error_cap, "%s", refused); return 0; }
-    signal(SIGPIPE, SIG_IGN);
+int rl_server_bind(const rl_server_config *cfg, char *error, size_t error_cap) {
     char port_text[16];
     snprintf(port_text, sizeof(port_text), "%u", (unsigned)cfg->port);
     struct addrinfo hints, *res = NULL;
@@ -2956,19 +2952,36 @@ int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_flags = AI_PASSIVE;
     const int gai = getaddrinfo(cfg->host, port_text, &hints, &res);
-    if (gai != 0) { set_error(error, error_cap, "cannot resolve %s: %s", cfg->host, gai_strerror(gai)); return 0; }
-    int lfd = -1;
+    if (gai != 0) { set_error(error, error_cap, "cannot resolve %s: %s", cfg->host, gai_strerror(gai)); return -1; }
+    int lfd = -1, why = 0;
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
         lfd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-        if (lfd < 0) continue;
+        if (lfd < 0) { why = errno; continue; }
         const int one = 1;
         setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-        if (bind(lfd, ai->ai_addr, ai->ai_addrlen) == 0 && listen(lfd, 64) == 0) break;
+        if (bind(lfd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+        why = errno;
         close(lfd);
         lfd = -1;
     }
     freeaddrinfo(res);
-    if (lfd < 0) { set_error(error, error_cap, "cannot listen on %s:%u: %s", cfg->host, (unsigned)cfg->port, strerror(errno)); return 0; }
+    if (lfd < 0) set_error(error, error_cap, "cannot listen on %s:%u: %s", cfg->host, (unsigned)cfg->port, strerror(why));
+    return lfd;
+}
+
+int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
+                  volatile sig_atomic_t *stop, char *error, size_t error_cap) {
+    int lfd = cfg->listen_fd;
+    const char *refused = !cfg->idle_unload_s ? NULL : !backend->load || !backend->unload ? "this backend cannot unload its model"
+                        : cfg->workers > 1u ? "--idle-unload needs one worker" : NULL;
+    if (refused) { set_error(error, error_cap, "%s", refused); if (lfd >= 0) close(lfd); return 0; }
+    signal(SIGPIPE, SIG_IGN);
+    if (lfd < 0 && (lfd = rl_server_bind(cfg, error, error_cap)) < 0) return 0;
+    if (listen(lfd, 64) != 0) {   /* on Linux a port that two sockets bound shows here */
+        set_error(error, error_cap, "cannot listen on %s:%u: %s", cfg->host, (unsigned)cfg->port, strerror(errno));
+        close(lfd);
+        return 0;
+    }
 
     struct sockaddr_storage bound;
     socklen_t bound_len = sizeof(bound);

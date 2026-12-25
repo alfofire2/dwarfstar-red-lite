@@ -155,6 +155,7 @@ typedef struct {
     const char *api_key;        /* NULL: no authentication. Otherwise every request but GET /health must carry
                                  * "Authorization: Bearer KEY" (compared in constant time) or gets 401 unread */
     uint32_t idle_unload_s;     /* dev88: unload the model after this many seconds without a request (default 0: never) */
+    int listen_fd;              /* dev88: a socket of rl_server_bind, closed by rl_server_run; -1 (default): rl_server_run binds itself */
 } rl_server_config;
 
 #define RL_SERVER_READERS 8u
@@ -166,6 +167,10 @@ void rl_server_config_default(rl_server_config *cfg);
  * ASCII bytes. Returns 1 with key NUL-terminated (key_cap > RL_SERVER_MAX_API_KEY); 0 with a message in error that never
  * holds the key when the file cannot be read or the line is empty, too long or holds another byte. */
 int rl_server_read_api_key(const char *path, char *key, size_t key_cap, char *error, size_t error_cap);
+
+/* dev88: takes cfg->host:cfg->port without answering on it yet (bind, no listen), for a server that loads its model
+ * between this and rl_server_run. Returns the socket for cfg->listen_fd, or -1 with error set. */
+int rl_server_bind(const rl_server_config *cfg, char *error, size_t error_cap);
 
 /* Serve until *stop becomes non-zero (e.g. set by a SIGINT handler). Returns 1 on clean shutdown. */
 int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,

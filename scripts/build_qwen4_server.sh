@@ -20,4 +20,8 @@ xcrun --sdk "${REDLITE_SDK:-macosx}" clang "${QWEN4_METAL_FLAGS[@]}" -mcpu="${RE
   "$ROOT/native/redlite_native_qwen4_server_cli.c" "$ROOT/native/redlite_native_server.c" "$ROOT/native/redlite_native_sampler.c" \
   "${QWEN4_METAL_SOURCES[@]}" "${QWEN4_METAL_LIBS[@]}" -o "$OUT/redlite-qwen4-server"
 "$OUT/redlite-qwen4-server" --help >/dev/null
+# dev88: the port is taken before the model is opened, so a login service that finds it busy fails in milliseconds
+# (192.0.2.1 is a documentation address no machine has: the bind fails)
+out="$("$OUT/redlite-qwen4-server" /nonexistent --host 192.0.2.1 2>&1 || true)"
+[[ "$out" == *"cannot listen on 192.0.2.1:8080"* ]] || { echo "redlite-qwen4-server opens the model before the port: $out"; exit 1; }
 echo "Built $OUT/redlite-qwen4-server"

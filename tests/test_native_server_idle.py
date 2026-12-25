@@ -8,7 +8,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import signal
+import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -169,6 +171,26 @@ class IdleUnloadTests(unittest.TestCase):
         out = subprocess.run([str(self.binary), "--port", "0", "--idle-unload", "1", "--workers", "2"], capture_output=True, text=True, timeout=10)
         self.assertEqual((out.returncode, out.stdout), (1, ""))
         self.assertIn("--idle-unload needs one worker", out.stderr)
+
+    def test_the_port_is_taken_before_the_model_loads(self):
+        """--start-ms: the time between rl_server_bind and rl_server_run, where redlite-qwen4-server loads its model."""
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        cmd = [str(self.binary), "--port", str(port), "--start-ms", "4000"]
+        first = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(first.communicate)
+        self.addCleanup(first.kill)   # runs before communicate
+        self.assertEqual(first.stderr.readline(), "[fake] port taken\n")   # bound, not listening yet
+        if sys.platform != "darwin":
+            first.stdout.readline()   # Linux lets a second SO_REUSEADDR socket bind until the first one listens
+        t0 = time.monotonic()
+        second = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        self.assertEqual((second.returncode, second.stdout), (1, ""))
+        self.assertIn(f"cannot listen on 127.0.0.1:{port}", second.stderr)
+        self.assertLess(time.monotonic() - t0, 3.0)   # it did not wait for its own load
+        if sys.platform == "darwin":
+            self.assertIn(f":{port} ", first.stdout.readline())   # the first one goes on and serves
 
 
 if __name__ == "__main__":

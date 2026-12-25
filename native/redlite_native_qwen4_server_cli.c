@@ -533,6 +533,8 @@ int main(int argc, char **argv) {
     sigaction(SIGTERM, &sa, NULL);
 
     const double t_open = now_ms();
+    scfg.listen_fd = rl_server_bind(&scfg, error, sizeof(error));   /* dev88: before the model too: a busy port fails at once */
+    if (scfg.listen_fd < 0) { fprintf(stderr, "server failed: %s\n", error); return 1; }
     rl_gguf_model g;
     if (!rl_gguf_model_open(model, &g, error, sizeof(error))) { fprintf(stderr, "model open failed: %s\n", error); return 1; }
     if (rl_server_tool_format(g.chat_template) != RL_TOOLS_QWEN4) {
