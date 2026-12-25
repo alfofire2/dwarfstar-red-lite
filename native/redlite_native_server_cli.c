@@ -435,7 +435,7 @@ static void usage(FILE *out) {
         "  --parallel N        dev56: 1 or 2 requests at the same time (2 needs --cache-mib full; their decode steps run\n"
         "                      as one pass over the weights, MTP only while one request is decoding; default 1)\n"
         "  --cpu               use the CPU oracle backend (slow; the only backend off macOS)\n\n"
-        "Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false), GET /v1/models, GET /health\n");
+        "Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false), GET /v1/models[/ID], GET /health\n");
 }
 
 static int parse_u32(const char *s, uint32_t *out) {
@@ -596,7 +596,7 @@ int main(int argc, char **argv) {
     }
     int rc = 1;
     {
-        rl_server_backend backend = {&ctx, "qwen3-next-80b-a3b-redlite", engine_generate, ctx.tool_format};
+        rl_server_backend backend = {.ctx = &ctx, .model_id = "qwen3-next-80b-a3b-redlite", .generate = engine_generate, .tool_format = ctx.tool_format, .context = ctx.info->context, .version = REDLITE_VERSION};
         if (rl_server_run(&scfg, &backend, &g_stop, error, sizeof(error))) rc = 0;
         else fprintf(stderr, "server failed: %s\n", error);
     }

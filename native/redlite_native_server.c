@@ -1564,6 +1564,7 @@ typedef struct {
     char path[256];
     char *body;
     size_t body_len;
+    int anthropic_version;   /* dev88: the anthropic-version header was present */
 } http_request;
 
 /* 1 when the Authorization value v[0..e) (leading blanks skipped, inside one header line) is "Bearer KEY" with this
@@ -1651,6 +1652,8 @@ static int read_request(int fd, http_request *req, const char *api_key, char *ms
                 else content_length = cl;
             } else if (name_len == 17 && strncasecmp(h, "Transfer-Encoding", 17) == 0) {
                 chunked = 1;
+            } else if (name_len == 17 && strncasecmp(h, "anthropic-version", 17) == 0) {
+                req->anthropic_version = 1;
             } else if (api_key && name_len == 13 && strncasecmp(h, "Authorization", 13) == 0) {
                 auth_headers++;   /* two Authorization headers are refused, whatever they hold */
                 auth_ok = bearer_matches(v, e, api_key);
@@ -2479,26 +2482,65 @@ static void refuse(int fd, const http_request *req, int status, const char *mess
     send_api_error(fd, status, message, anthropic);
 }
 
+/* dev88: one model, as an entry of /v1/models and as the body of GET /v1/models/ID, in both APIs' fields. An answer is cut
+ * only by the room the prompt leaves, so max_completion_tokens is the context. */
+static void put_model(sb *b, const rl_server_backend *be, const rl_server_config *cfg) {
+    sb_puts(b, "{\"id\":");
+    json_str(b, be->model_id, strlen(be->model_id));
+    sb_puts(b, ",\"object\":\"model\",\"created\":0,\"owned_by\":\"redlite\",\"type\":\"model\",\"display_name\":");
+    json_str(b, be->model_id, strlen(be->model_id));
+    sb_printf(b, ",\"created_at\":\"1970-01-01T00:00:00Z\",\"context_length\":%u,\"max_completion_tokens\":%u,\"default_max_tokens\":%u}",
+              be->context, be->context, cfg->default_max_tokens);
+}
+
 static void handle_connection(int fd, const rl_server_config *cfg, const rl_server_backend *backend,
                               chat_queue *q, unsigned long request_no) {
     char msg[256] = {0};
     http_request req;
     const int status = read_request(fd, &req, cfg->api_key, msg, sizeof(msg));
-    /* dev87: the Anthropic route answers in Anthropic's error shape (req.path is filled before the key is checked) */
-    const int anth = strcmp(req.path, "/v1/messages") == 0 || strcmp(req.path, "/v1/messages/count_tokens") == 0;
+    /* dev87: the Anthropic route answers in Anthropic's error shape (req.path is filled before the key is checked);
+     * dev88: /v1/models does for a client that says it is Anthropic's */
+    const int models = strncmp(req.path, "/v1/models", 10) == 0 && (!req.path[10] || req.path[10] == '/');
+    const int anth = strcmp(req.path, "/v1/messages") == 0 || strcmp(req.path, "/v1/messages/count_tokens") == 0 ||
+                     (models && req.anthropic_version);
     if (status < 0) { close_client(fd); return; }
     if (status > 0) { refuse(fd, &req, status, msg, anth); close_client(fd); return; }
 
     if (strcmp(req.path, "/health") == 0 || strcmp(req.path, "/v1/health") == 0) {
-        if (strcmp(req.method, "GET") != 0) refuse(fd, &req, 405, "use GET", 0);
-        else send_response(fd, 200, "application/json", "{\"status\":\"ok\"}", 15u);
-    } else if (strcmp(req.path, "/v1/models") == 0) {
-        if (strcmp(req.method, "GET") != 0) refuse(fd, &req, 405, "use GET", 0);
+        if (strcmp(req.method, "GET") != 0) refuse(fd, &req, 405, "use GET", anth);
         else {
+            pthread_mutex_lock(&q->mu);
+            const uint32_t queued = q->waiting;
+            const int running = q->running > 0;
+            pthread_mutex_unlock(&q->mu);
             sb b = {0};
-            sb_puts(&b, "{\"object\":\"list\",\"data\":[{\"id\":");
+            sb_puts(&b, "{\"status\":\"ok\",\"version\":");
+            json_str(&b, backend->version, strlen(backend->version));
+            sb_puts(&b, ",\"model\":");
             json_str(&b, backend->model_id, strlen(backend->model_id));
-            sb_puts(&b, ",\"object\":\"model\",\"created\":0,\"owned_by\":\"redlite\"}]}");
+            sb_printf(&b, ",\"context\":%u,\"loaded\":true,\"queued\":%u,\"running\":%s}", backend->context, queued,
+                      running ? "true" : "false");
+            if (!b.oom) send_response(fd, 200, "application/json", b.data, b.len);
+            sb_free(&b);
+        }
+    } else if (models) {
+        const char *id = req.path[10] ? req.path + 11 : NULL;   /* dev88: GET /v1/models/ID, compared as sent */
+        if (strcmp(req.method, "GET") != 0) refuse(fd, &req, 405, "use GET", anth);
+        else if (id && strcmp(id, backend->model_id) != 0) {
+            char missing[320];
+            snprintf(missing, sizeof(missing), "model \"%s\" not found", id);
+            refuse(fd, &req, 404, missing, anth);
+        } else {
+            sb b = {0};
+            if (!id) sb_puts(&b, "{\"object\":\"list\",\"data\":[");
+            put_model(&b, backend, cfg);
+            if (!id) {
+                sb_puts(&b, "],\"first_id\":");
+                json_str(&b, backend->model_id, strlen(backend->model_id));
+                sb_puts(&b, ",\"last_id\":");
+                json_str(&b, backend->model_id, strlen(backend->model_id));
+                sb_puts(&b, ",\"has_more\":false}");
+            }
             if (!b.oom) send_response(fd, 200, "application/json", b.data, b.len);
             sb_free(&b);
         }

@@ -420,7 +420,7 @@ static void usage(FILE *out) {
         "  --state-max-mib N   size limit of --state-dir in MiB, least recently used first (default 8192)\n"
         "  --no-reuse          reset the state for every request\n"
         "  --threads N         CPU threads of the reference path (default: the library's)\n\n"
-        "Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false), GET /v1/models, GET /health\n");
+        "Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false), GET /v1/models[/ID], GET /health\n");
 }
 
 static int parse_u32(const char *s, uint32_t *out) {
@@ -592,7 +592,7 @@ int main(int argc, char **argv) {
                 !mtp ? "" : depth == 2u ? ", MTP speculation at depth 2" : ", MTP speculation", reuse ? "" : ", no state reuse", st.kv_f16 ? ", K/V in half" : "");
     }
     {
-        rl_server_backend backend = {&c, "qwen4-35b-a3b", q4_generate, RL_TOOLS_QWEN4};
+        rl_server_backend backend = {.ctx = &c, .model_id = "qwen4-35b-a3b", .generate = q4_generate, .tool_format = RL_TOOLS_QWEN4, .context = context, .version = REDLITE_VERSION};
         if (rl_server_run(&scfg, &backend, &g_stop, error, sizeof(error))) rc = 0;
         else fprintf(stderr, "server failed: %s\n", error);
     }

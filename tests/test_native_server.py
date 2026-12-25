@@ -124,7 +124,7 @@ class NativeServerProtocolTests(unittest.TestCase):
     def test_health_and_models(self):
         resp, data = self.server.request("GET", "/health")
         self.assertEqual(resp.status, 200)
-        self.assertEqual(json.loads(data), {"status": "ok"})
+        self.assertEqual(json.loads(data)["status"], "ok")
         resp, data = self.server.request("GET", "/v1/models")
         self.assertEqual(resp.status, 200)
         models = json.loads(data)
@@ -502,7 +502,9 @@ class NativeServerApiKeyTests(unittest.TestCase):
 
     def test_health_needs_no_key_and_models_does(self):
         resp, data = self.server.request("GET", "/health")
-        self.assertEqual((resp.status, json.loads(data)), (200, {"status": "ok"}))
+        self.assertEqual((resp.status, json.loads(data)["status"]), (200, "ok"))
+        for secret in (KEY, "/"):   # no key and no file path
+            self.assertNotIn(secret, data.decode())
         self.assertEqual(self.server.request("GET", "/v1/health")[0].status, 200)
         self.assert_refused(*self.server.request("POST", "/health", raw=b"{}"))
         self.assert_refused(*self.server.request("GET", "/v1/models"))

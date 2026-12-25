@@ -30,6 +30,10 @@
 #include <string.h>
 #include <time.h>
 
+#ifndef REDLITE_VERSION
+#define REDLITE_VERSION "dev"
+#endif
+
 static volatile sig_atomic_t g_stop = 0;
 static void on_signal(int sig) { (void)sig; g_stop = 1; }
 
@@ -173,7 +177,7 @@ int main(int argc, char **argv) {
     sa.sa_handler = on_signal;
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
-    rl_server_backend backend = {&ctx, "redlite-fake-echo", fake_generate, ctx.tool_format};
+    rl_server_backend backend = {.ctx = &ctx, .model_id = "redlite-fake-echo", .generate = fake_generate, .tool_format = ctx.tool_format, .context = 32768u, .version = REDLITE_VERSION};
     char error[512] = {0};
     const int ok = rl_server_run(&cfg, &backend, &g_stop, error, sizeof(error));
     free(ctx.state);

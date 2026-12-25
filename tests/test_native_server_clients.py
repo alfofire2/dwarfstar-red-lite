@@ -287,6 +287,57 @@ class ClientTests(unittest.TestCase):
             events, _ = parse_sse(self.post(srv, CHAT, "hi", stream=True, stream_options=options)[1])
             self.assertEqual(events[-1]["choices"][0]["finish_reason"], "stop", options)
 
+    # ---- A5
+
+    MODEL = {"id": "redlite-fake-echo", "object": "model", "created": 0, "owned_by": "redlite", "type": "model",
+             "display_name": "redlite-fake-echo", "created_at": "1970-01-01T00:00:00Z", "context_length": 32768,
+             "max_completion_tokens": 32768, "default_max_tokens": 256}
+
+    def test_both_servers_describe_themselves(self):
+        for name in ("redlite_native_server_cli.c", "redlite_native_qwen4_server_cli.c"):
+            fields = re.search(r"rl_server_backend backend = \{(.*?)\};", (NATIVE / name).read_text(), re.S)[1]
+            for field in (".ctx = ", ".model_id = ", ".generate = ", ".tool_format = ", ".context = ", ".version = REDLITE_VERSION"):
+                self.assertIn(field, fields, name)
+
+    def test_models_list_and_one_model(self):
+        srv = self.server()
+        self.assertEqual(json.loads(srv.request("GET", "/v1/models?limit=1000")[1]),
+                         {"object": "list", "data": [self.MODEL], "first_id": self.MODEL["id"], "last_id": self.MODEL["id"], "has_more": False})
+        self.assertEqual(json.loads(srv.request("GET", "/v1/models/redlite-fake-echo")[1]), self.MODEL)
+        for path, status in (("/v1/models/nope", 404), ("/v1/models/", 404), ("/v1/modelsx", 404)):
+            resp, data = srv.request("GET", path)
+            self.assertEqual((resp.status, json.loads(data)["error"]["type"]), (status, "invalid_request_error"), path)
+            self.assertNotIn("type", json.loads(data))
+        self.assertEqual(srv.request("POST", "/v1/models/redlite-fake-echo", {})[0].status, 405)
+
+    def test_model_errors_take_the_shape_of_the_client(self):
+        key = Path(self.tmp.name) / "key"
+        key.write_text("sk-test-key\n")
+        srv = self.server("--api-key-file", str(key))
+        anth = {"anthropic-version": "2023-06-01"}
+        resp, data = srv.request("GET", "/v1/models/nope", headers={**anth, "x-api-key": "sk-test-key"})
+        self.assertEqual((resp.status, json.loads(data)["type"], json.loads(data)["error"]["type"]), (404, "error", "not_found_error"))
+        resp, data = srv.request("GET", "/v1/models", headers=anth)
+        self.assertEqual((resp.status, json.loads(data)["error"]["type"]), (401, "authentication_error"))
+        resp, data = self.post(srv, CHAT, "hi", headers=anth)   # the chat route keeps its own shape
+        self.assertEqual((resp.status, json.loads(data)["error"]["code"]), (401, "invalid_api_key"))
+        resp, data = self.post(srv, CHAT, "hi", headers={**anth, "x-api-key": "sk-test-key"})
+        self.assertEqual(json.loads(data)["choices"][0]["message"]["content"], "Echo: hi")
+
+    def test_health_says_what_runs_and_how_busy_it_is(self):
+        srv = self.server("--token-delay-ms", "50")
+        _, data = srv.request("GET", "/health")
+        self.assertTrue(data.startswith(b'{"status":"ok","version":"'), data)
+        health = json.loads(data)
+        self.assertTrue(health.pop("version"))
+        self.assertEqual(health, {"status": "ok", "model": "redlite-fake-echo", "context": 32768, "loaded": True, "queued": 0, "running": False})
+        for _ in range(2):
+            self.open(srv, CHAT, "x" * 600)   # 10 s each: one runs, one waits
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and (health["queued"], health["running"]) != (1, True):
+            health = json.loads(srv.request("GET", "/v1/health")[1])
+        self.assertEqual((health["queued"], health["running"]), (1, True))
+
 
 if __name__ == "__main__":
     unittest.main()
