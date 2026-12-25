@@ -13,17 +13,19 @@ import time
 import unittest
 from pathlib import Path
 
+from quick_http import QuickThreadingHTTPServer
+
 ROOT = Path(__file__).resolve().parents[1]
 
 ENGINE = """
-import http.server, os, signal, sys, time
+import http.server, os, signal, socketserver, sys, time
 if os.environ.get("FAKE_SLOW_STOP"):
     signal.signal(signal.SIGTERM, lambda *a: (time.sleep(3), os._exit(0)))
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200); self.end_headers(); self.wfile.write(b'{"status":"ok"}')
     def log_message(self, *a): pass
-http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+socketserver.TCPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()   # not HTTPServer: tests/quick_http.py
 """
 
 LAUNCHER = f"""#!{sys.executable}
@@ -178,7 +180,7 @@ class XhardRunTests(unittest.TestCase):
             os.kill(engine_pid, 0)
 
     def test_a_port_that_already_answers_is_refused(self):
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", int(self.port)), OK)
+        server = QuickThreadingHTTPServer(("127.0.0.1", int(self.port)), OK)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
