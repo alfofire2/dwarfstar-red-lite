@@ -79,6 +79,9 @@ published and no release was made with the script (`docs/REDLITE_DEV88_RELEASE.m
   hosted CI pass.
 - **Hosted CI:** pushes run only on `main` (pull requests as before), `main` runs are not cancelled, the three tests
   that were skipped run, the macOS job packages the release on `main`.
+- **`main`'s macOS job was red at 1fc2525:** two tests waited 30 s for a fake server that Python's `HTTPServer` binds
+  slowly on GitHub's macOS runner (it looks up the name of its address). The tests' fake servers bind without the
+  lookup (`tests/quick_http.py`): `make test` on that runner went from 411 s to 188 s and passes.
 - **A `bottle` workflow** (manual) builds and pour-tests a Homebrew bottle; `brew_formula.py` keeps a bottle block for
   the same tarball; the formula asks for macOS 14 or later.
 - **Start-time checks:** below Python 3.10 the launcher stops with one line; `redlite doctor` warns on macOS older than
