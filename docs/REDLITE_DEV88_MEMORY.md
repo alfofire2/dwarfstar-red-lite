@@ -184,7 +184,7 @@ Without a model:
 | `scripts/dev/local_ci.sh` | `LOCAL CI: PASS`; `Metal state growth test ... OK` and `Metal state growth failure test: OK` 12 times each |
 
 `grow_check` makes the same calls with the whole context from the start and with a step of 8 in a context of 45: chunks, MTP
-fills, steps, verify passes that straddle a grow, a rewind past two grows, a state saved and loaded after a restart, the last
+fills, steps, verify passes that straddle a grow, a rewind past three grows, a state saved and loaded after a restart, the last
 position. All 54 rows of logits and the saved state are the same bits. `grow_fail_check` makes a grow fail before it starts
 and at its first, third and sixth buffer. The third run of the suite prints the same lines as the first, worst differences
 included.
@@ -229,7 +229,8 @@ A prompt of 21,579 tokens with `--mtp`, three runs of each, alternated:
 
 The answer and the 300-token second turn are the same text in all six runs.
 
-A prompt of 128,421 tokens, one run each, the three passphrases found and the same texts in all three:
+A prompt of 128,421 tokens, one run each, the three passphrases found and the same texts in all three (the whole context with
+`--mtp` was not run at this length; dev87 measured 26.15 GiB before the four fixes):
 
 | | Maximum | After | Limit on the maximum |
 |---|---:|---:|---:|
