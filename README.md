@@ -237,7 +237,8 @@ model's own summary, the files it changed and the run's numbers.
   SECONDS`, until it has had no request for that long; the next request then loads it again (1.5 to 1.9 s with the
   files in the file cache).
 - **Stop a server** with Ctrl-C in its terminal. One in the background, as `delegate` starts it:
-  `kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)`.
+  `kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)`. With the login service installed, `redlite service uninstall` stops it;
+  a `kill` lasts until the next login or `redlite delegate`.
 - **From an installed copy** the server `delegate` would start needs Qwen4's llama.cpp and exits at once without it
   (`DELEGATE FAILED` and the log path). Up to 0.10.1: start `redlite serve --qwen4 ista-iq3s --native` yourself
   first. From 0.11.0: `redlite delegate --native --build ista-iq3s ...` (or `REDLITE_DELEGATE_NATIVE=1`) starts the

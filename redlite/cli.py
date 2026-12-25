@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
 from . import __version__
 from .hardware import GIB, _sysctl, detect, gpu_wired_limit_mib
@@ -26,7 +27,7 @@ from .benchmark import run_sweep
 # dev57: models next to the code in a source checkout, else in ~/.redlite/models (Homebrew / pip installs);
 # REDLITE_MODELS overrides both
 NATIVE_MODELS_DIR = Path(os.environ.get("REDLITE_MODELS") or (
-    ROOT / "models" if (ROOT / "pyproject.toml").is_file() else Path.home() / ".redlite" / "models")).expanduser()
+    ROOT / "models" if (ROOT / "pyproject.toml").is_file() else Path.home() / ".redlite" / "models")).expanduser().absolute()
 DEFAULT_NATIVE_MODEL = NATIVE_MODELS_DIR / "Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2_XXS.gguf"
 
 
@@ -44,14 +45,68 @@ def _loopback(host: str) -> bool:
         return False
 
 
-def _api_key_file(args) -> str | None:
-    """serve --api-key-file: checked here so a wrong path fails before a model loads; the server reads the key."""
-    if not getattr(args, "api_key_file", None):
-        return None
-    f = Path(args.api_key_file).expanduser()
-    if not f.is_file():
+KEY_FILE_LIMIT = 4096
+
+
+def _is_api_key_flag(arg: str) -> bool:
+    """--api-key, or a short form argparse would read as --api-key-file, with or without =VALUE."""
+    flag = arg.split("=")[0].replace("_", "-")
+    return flag.startswith("--api") and "--api-key".startswith(flag)
+
+
+def _check_key_file(path) -> str:
+    """dev88: the resolved path of a key file that every engine reads the same way, or one line saying why it is not
+    one (never its content). llama-server takes every line that is not empty or a `#` comment as a key, trims nothing
+    and serves without authentication when none is left; the native servers take the first line."""
+    f = Path(path)
+
+    def bad(why: str) -> None:
+        _die(f"API key file {f} {why}")
+
+    if not f.exists():
         _die(f"API key file not found: {f}")
+    if not f.is_file():
+        bad("is not a regular file")
+    try:
+        with f.open("rb") as h:
+            data = h.read(KEY_FILE_LIMIT + 1)
+    except OSError as e:
+        bad(f"cannot be read: {e.strerror}")
+    first, *rest = data.split(b"\n")
+    if len(data) > KEY_FILE_LIMIT:
+        bad(f"is larger than {KEY_FILE_LIMIT} bytes")
+    if not first:
+        bad("has an empty first line: the key is the first line")
+    if b"\r" in first:
+        bad("has a carriage return: save it with Unix line endings")
+    if first != first.strip():
+        bad("has blanks around the key on its first line")
+    if len(first) > 512:
+        bad("has a first line longer than 512 bytes")
+    if not all(0x21 <= b <= 0x7E for b in first):
+        bad("has a first line with a blank or a byte that is not visible ASCII")
+    if first.startswith(b"#"):
+        bad("has a first line that starts with #, which llama-server reads as a comment")
+    if any(rest):
+        bad("holds more than the key on its first line: llama-server would take every line as a key")
     return str(f.resolve())
+
+
+def _check_key_files(argv: list[str]) -> None:
+    """Every --api-key-file in engine arguments, which reach the server without passing argparse."""
+    for i, arg in enumerate(argv):
+        if arg.replace("_", "-") == "--api-key-file":   # llama-server reads a _ in an option's name as -
+            if i + 1 >= len(argv):
+                _die("--api-key-file needs a file")
+            _check_key_file(argv[i + 1])
+
+
+def _api_key_file(args) -> str | None:
+    """serve --api-key-file: checked here so a wrong file fails before a model loads; the server reads the key."""
+    value = getattr(args, "api_key_file", None)
+    if value is None:   # "" is an unset shell variable, not "no key": it is refused below
+        return None
+    return _check_key_file(Path(value).expanduser())
 
 
 def _require_apple(hw) -> None:
@@ -244,6 +299,18 @@ def cmd_setup_pi(args) -> int:
     qwen4 = getattr(args, "qwen4", False)
     name = "redlite-qwen4" if qwen4 else "redlite"
     context = args.context or (262144 if qwen4 else 65536)
+    base = None
+    if args.base_url is not None:   # never completed: a wrong guess would show only as a 404 inside pi
+        base = args.base_url.rstrip("/")
+        try:
+            url = urlsplit(base)
+            url.port   # raises on a port that is not one
+            good = bool(url.hostname) and url.path.endswith("/v1") and not url.query and not url.fragment
+        except ValueError:   # also an unclosed [ of an IPv6 address
+            good = False
+        if not (good and base.startswith(("http://", "https://")) and base.endswith("/v1") and not any(map(str.isspace, base))):
+            _die("--base-url must be the server's http(s) address ending in /v1, for example "
+                 "https://MACHINE.TAILNET.ts.net/v1")
     agent_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent").expanduser()
     path = agent_dir / "models.json"
     config = {}
@@ -253,6 +320,8 @@ def cmd_setup_pi(args) -> int:
         except json.JSONDecodeError as e:
             _die(f"{path} is not valid JSON ({e}); fix or move it, then run redlite setup-pi again")
     entry = (pi_provider_qwen4 if qwen4 else pi_provider)(args.port, context, args.host)
+    if base:
+        entry["baseUrl"] = base
     key_note = ""
     if args.api_key_file:   # pi runs the command at request time and trims its output: the key never enters models.json
         key = Path(args.api_key_file).expanduser().resolve()
@@ -271,14 +340,16 @@ def cmd_setup_pi(args) -> int:
         f.write(json.dumps(config, indent=2) + "\n")
     os.chmod(tmp, mode)   # the umask may have narrowed it
     tmp.replace(path)
-    where = f"server http://{args.host}:{args.port}, context {context}{', API key from ' + args.api_key_file if key_note else ''}"
+    where = f"server {base or f'http://{args.host}:{args.port}'}, context {context}{', API key from ' + args.api_key_file if key_note else ''}"
     if qwen4:
         print(f"pi provider \"{name}\" written to {path} ({where}, thinking on)")
-        print(f"start the server:  redlite serve --qwen4 --context {context} --port {args.port}{key_note}")
+        if not base:   # the line would describe this machine, not the server's
+            print(f"start the server:  redlite serve --qwen4 --context {context} --port {args.port}{key_note}")
         print(f"then:              pi --provider {name} --model {QWEN4_MODEL_ID}")
         return 0
     print(f"pi provider \"redlite\" written to {path} ({where}, temperature {AGENT_TEMPERATURE})")
-    print(f"start the server:  redlite serve --native --coder --context {context} --port {args.port}{key_note}")
+    if not base:
+        print(f"start the server:  redlite serve --native --coder --context {context} --port {args.port}{key_note}")
     print(f"then:              pi --provider redlite --model {SERVER_MODEL_ID}")
     return 0
 
@@ -659,12 +730,20 @@ def qwen4_model_arg(name: str) -> Path:
             model = resolve_qwen4_model(NATIVE_MODELS_DIR, name)
         except ValueError as e:
             _die(str(e))
-    return model
+    return model.absolute()   # dev88: it goes into a login service's command line, and launchd starts in /
 
 
 def _serve_qwen4(args) -> int:
     """dev86: Qwen4-35B-A3B through the llama.cpp of scripts/bootstrap_qwen4.sh, or with --native through
     redlite-qwen4-server (the native runtime, no third-party engine)."""
+    return run_qwen4_server(_qwen4_cmd(args), args.dry_run)
+
+
+def _qwen4_cmd(args) -> list[str]:
+    """dev88: the engine's command line for `serve --qwen4`, with every check and note; `redlite service` writes it
+    into a LaunchAgent instead of running it."""
+    if args.state_dir and not getattr(args, "native", False):   # also in cmd_serve, which a service does not go through
+        _die("--state-dir is an option of the native Qwen4 server: redlite serve --qwen4 --native --state-dir DIR")
     model = qwen4_model_arg(args.model) if args.model else None
     hw = detect(model.parent if model else NATIVE_MODELS_DIR)
     _require_apple(hw)
@@ -685,6 +764,7 @@ def _serve_qwen4(args) -> int:
         _die(f"{model.name} has no second part (the n-gram table) next to it, and no other Qwen4 build in "
              f"{NATIVE_MODELS_DIR / QWEN4_DIR} has one to lend. Download one: redlite download qwen4-table")
     key = _api_key_file(args)
+    _check_key_files(args.extra)
     state_dir = None
     if args.state_dir:   # dev87: checked here so a wrong path fails before a model loads
         state_dir = str(Path(args.state_dir).expanduser().resolve())
@@ -710,8 +790,8 @@ def _serve_qwen4(args) -> int:
             _die(f"redlite-qwen4-server on {args.host} would answer anyone who reaches it: add --api-key-file FILE (the "
                  "key is the file's first line; clients send it as Authorization: Bearer KEY), or keep --host 127.0.0.1")
         try:
-            return run_qwen4_server(qwen4_native_server_cmd(str(model), args.host, args.port, context, str(ple) if ple else None,
-                                                            cache, mtp_on, args.batch, args.extra, key, state_dir, args.kv), args.dry_run)
+            return qwen4_native_server_cmd(str(model), args.host, args.port, context, str(ple) if ple else None,
+                                           cache, mtp_on, args.batch, args.extra, key, state_dir, args.kv)
         except FileNotFoundError:
             _die("redlite-qwen4-server not found in .deps/redmetal or on PATH. In a checkout: make native (or bash "
                  "scripts/build_qwen4_server.sh)")
@@ -726,9 +806,9 @@ def _serve_qwen4(args) -> int:
     if hw.ram_bytes / GIB < 40:
         print("[redlite] note: Qwen4 is measured on a 48 GiB Mac only; on this Mac start with a short context")
     try:
-        return run_qwen4_server(qwen4_server_cmd(str(model), args.host, args.port, context, mtp,
-                                                 [*args.extra, *(["--api-key-file", key] if key else [])],
-                                                 str(ple) if ple else None, args.idle_unload), args.dry_run)
+        return qwen4_server_cmd(str(model), args.host, args.port, context, mtp,
+                                [*args.extra, *(["--api-key-file", key] if key else [])],
+                                str(ple) if ple else None, args.idle_unload)
     except FileNotFoundError:
         env = os.environ.get(QWEN4_LLAMA_ENV)
         _die(f"{QWEN4_LLAMA_ENV}={env} is not an executable" if env else
@@ -757,13 +837,53 @@ def cmd_setup_claude_code(args) -> int:
     return 0
 
 
+def cmd_service(args) -> int:
+    """dev88: redlite serve --qwen4 as a login service (redlite/service.py)."""
+    from . import service
+    if args.action == "uninstall":
+        return service.uninstall(args.dry_run)
+    if args.action == "restart":
+        return service.restart(args.dry_run)
+    if args.action == "status":
+        return service.status()
+    if args.action == "logs":
+        return service.logs(args.lines, args.follow)
+    rest = args.serve_args[1:] if args.serve_args[:1] == ["--"] else args.serve_args   # argparse keeps it or not
+    # before argparse, which reads --api-key as short for --api-key-file and would print the key as a missing path
+    for arg in rest:
+        if _is_api_key_flag(arg):
+            _die("redlite service: --api-key would write the key into the plist, readable by every user: put the key in "
+                 "a file and use --api-key-file FILE")
+    serve = build_parser().parse_args(["serve", *rest])
+    if not serve.qwen4:
+        _die("redlite service runs redlite serve --qwen4: put its options after --, for example redlite service install "
+             "-- --qwen4 ista-iq3s --native --api-key-file FILE")
+    if serve.dry_run:
+        _die("--dry-run goes before --: redlite service install --dry-run -- --qwen4 NAME ...")
+    for value in serve.extra:
+        if not value.startswith(("-", "/")) and os.path.exists(value):
+            _die(f"--engine-args {value}: launchd starts in /, give the full path")
+    cmd = _qwen4_cmd(serve)
+    _check_key_files(cmd)   # what goes into the plist, whatever put it there
+    # both asked of the built command: the engine takes the last --host, also one inside --engine-args
+    host = service.address(cmd)[0]
+    if not service.key_configured(cmd):
+        if not args.no_api_key:
+            _die("redlite service install needs --api-key-file FILE after -- (or --no-api-key for a server only this "
+                 "Mac reaches)")
+        if not _loopback(host):
+            _die("--no-api-key is accepted only with a loopback --host")
+    return service.install(cmd, args.keep_awake, args.dry_run)
+
+
 DELEGATE_EPILOG = """\
 When nothing answers /health on the port, it starts
   redlite serve --qwen4 [BUILD] --port P --context N [--idle-unload S]
 (llama.cpp; with --native: redlite serve --qwen4 [BUILD] ... --native
 [--state-dir DIR]) detached, logs to ~/.cache/redlite/qwen4-server-P.log
 and leaves it running after the task. A server started with --api-key-file
-needs the same --api-key-file here.
+needs the same --api-key-file here. A login service (redlite service) loaded
+for the port is waited for instead, and no second server is started.
 
 exit codes:
   0    DELEGATE DONE: the run ended normally (review the diff: the model's summary is a claim)
@@ -818,6 +938,7 @@ def cmd_serve(args) -> int:
     if not args.model:
         _die("redlite serve needs a model path (redlite serve --native picks one from the models folder)")
     key = _api_key_file(args)
+    _check_key_files(args.extra)
     _, plan = _make_plan(args)
     _print_plan(plan)
     if not plan.safe and not args.force:
@@ -954,6 +1075,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--port", type=int, default=8080, help="the server's port (default 8080)")
     s.add_argument("--host", default="127.0.0.1", help="the server's address (default 127.0.0.1; another Mac's name or "
                                                        "address when pi runs elsewhere)")
+    s.add_argument("--base-url", default=None, metavar="URL",
+                   help="the server's whole http(s) address ending in /v1, for one behind an HTTPS address; wins over "
+                        "--host and --port")
     s.add_argument("--api-key-file", default=None, metavar="FILE",
                    help="the server's key file (redlite serve --api-key-file): pi reads its first line at request time "
                         "(\"apiKey\": \"!head -n 1 FILE\"), the key itself is not written to models.json")
@@ -1080,6 +1204,24 @@ def build_parser() -> argparse.ArgumentParser:
                         "not accepted with --native for Qwen3")
     s.set_defaults(func=cmd_serve)
 
+    s = sub.add_parser("service", help="Run redlite serve --qwen4 as a login service (launchd, macOS)")
+    s.set_defaults(func=cmd_service)
+    actions = s.add_subparsers(dest="action", required=True)
+    a = actions.add_parser("install", help="write the LaunchAgent and start it: the server starts at every login",
+                           usage="redlite service install [--keep-awake] [--no-api-key] [--dry-run] -- SERVE ARGS")
+    a.add_argument("--keep-awake", action="store_true", help="no idle sleep while the server runs, on power (caffeinate -s)")
+    a.add_argument("--no-api-key", action="store_true", help="install without --api-key-file (loopback --host only)")
+    a.add_argument("--dry-run", action="store_true", help="print the plist and the launchctl commands, change nothing")
+    a.add_argument("serve_args", nargs=argparse.REMAINDER, metavar="-- SERVE ARGS",
+                   help="what one would type after redlite serve, --qwen4 included")
+    for name, text in (("uninstall", "stop the server and remove the LaunchAgent"), ("restart", "start it again")):
+        actions.add_parser(name, help=text).add_argument("--dry-run", action="store_true",
+                                                         help="print the commands, change nothing")
+    actions.add_parser("status", help="installed, loaded, and what /health answers")
+    a = actions.add_parser("logs", help="the server's log")
+    a.add_argument("-n", dest="lines", type=int, default=50, help="lines from the end (default 50)")
+    a.add_argument("-f", dest="follow", action="store_true", help="follow the log")
+
     s = sub.add_parser("setup-claude-code", help="Install the Claude Code skill that delegates code writing to redlite delegate")
     s.add_argument("--project", help="install into this project's .claude/ instead of ~/.claude/")
     s.add_argument("--dry-run", action="store_true", help="print where the skill would be written, write nothing")
@@ -1158,6 +1300,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    # before argparse, which would print the key: as a missing --api-key-file, or among the unrecognized arguments
+    for arg in argv:
+        if arg in ("--", "--engine-args"):   # what follows goes to the engine (service install checks it itself)
+            break
+        if _is_api_key_flag(arg):
+            _die("redlite has no --api-key option; put the key in a file and pass --api-key-file FILE")
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args))

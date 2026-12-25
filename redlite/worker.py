@@ -146,13 +146,32 @@ def server_command(port: int, context: int | None, build: str | None = None, idl
     return cmd
 
 
+def server_log(port: int) -> Path:
+    """The log of the server on `port`: the login service's when it serves that port, else the one delegate writes."""
+    from . import service
+    return service.log_path() if service.serves(port) else STATE_DIR / f"qwen4-server-{port}.log"
+
+
 def ensure_server(port: int, context: int | None, wait: int = SERVER_WAIT, build: str | None = None,
                   idle_unload: int | None = None, native: bool = False, state_dir: str | None = None,
                   api_key_file: str | None = None) -> bool:
     """Starts `redlite serve --qwen4` detached when nothing answers on the port; its log goes to the state folder.
-    Returns False when the server has not answered after `wait` seconds or has exited (its log says why)."""
+    Returns False when the server has not answered after `wait` seconds or has exited (its log says why).
+    A login service loaded for the port (`redlite service`) is waited for instead: a second server would load the
+    model twice."""
     if server_ok(port):
         return True
+    from . import service
+    if service.serves(port):
+        print(f"[redlite] the login service is loaded for port {port}: waiting up to {wait} s for it (log: "
+              f"{service.log_path()})", file=sys.stderr)
+        service.start()   # loaded is not running: after a clean stop launchd does not start it again by itself
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < wait:
+            if server_ok(port):
+                return True
+            time.sleep(2)
+        return False
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     log = STATE_DIR / f"qwen4-server-{port}.log"
     print(f"[redlite] no server on port {port}: starting one, waiting up to {wait} s for it to load (log: {log})",
@@ -386,7 +405,11 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
     if not (server_ok(port) or (start_server and ensure_server(
             port, context, build=build, idle_unload=idle_unload, native=native, state_dir=state_dir,
             api_key_file=api_key_file))):
-        started = f" (the one started here did not answer: see {STATE_DIR / f'qwen4-server-{port}.log'})" if start_server else ""
+        from . import service
+        if start_server and service.serves(port):   # waited for, none started: a second one would load the model twice
+            return {"ok": False, "error": f"no Qwen4 server on port {port}: the login service did not answer: see "
+                                          f"`redlite service status` and `redlite service logs` ({service.log_path()})"}
+        started = f" (the one started here did not answer: see {server_log(port)})" if start_server else ""
         return {"ok": False, "error": f"no Qwen4 server on port {port}{started}: start one with "
                                       f"`redlite serve --qwen4 --port {port}` (without Qwen4's llama.cpp, as in an "
                                       f"installed copy: `redlite delegate --native`, with --build NAME when needed)"}
