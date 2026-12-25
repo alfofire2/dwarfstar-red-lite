@@ -61,6 +61,7 @@ class ClientTests(unittest.TestCase):
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
         sock.connect(("127.0.0.1", srv.port))
         sock.sendall(b"POST %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s" % (path.encode(), len(data), data))
+        time.sleep(0.05)   # requests are read in parallel; the next one must queue after this one
         return sock
 
     def log(self, srv) -> str:
@@ -561,6 +562,8 @@ class ClientTests(unittest.TestCase):
     def test_a_client_that_stops_reading_is_dropped(self):
         srv = self.server("--write-timeout", "3")
         self.open(srv, CHAT, "__emit__:" + "x" * 150000, rcvbuf=4096, stream=True)   # about 11 MB of events, never read
+        while not json.loads(srv.request("GET", "/health")[1])["running"]:   # "after" must queue behind it
+            time.sleep(0.05)
         self.assert_answers_soon(srv, 5.5)   # one timeout, not one per write
         self.assertIn("client disconnected after", self.log(srv))
 

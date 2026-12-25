@@ -14,6 +14,7 @@ import signal
 import socket
 import subprocess
 import tempfile
+import time
 import unittest
 
 from test_native_server import FakeServer, NATIVE, _compiler
@@ -233,6 +234,7 @@ class AnthropicMessagesTests(unittest.TestCase):
         sock = socket.create_connection(("127.0.0.1", srv.port), timeout=10)
         self.addCleanup(sock.close)
         sock.sendall(b"POST %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s" % (path.encode(), len(body), body))
+        time.sleep(0.05)   # dev88: requests are read in parallel; the next one must queue after this one
         return sock
 
     def read(self, sock, until: str | None = None) -> str:
