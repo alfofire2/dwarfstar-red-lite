@@ -58,8 +58,9 @@ line() {   # line start|end [rc]
   echo "== xhard $TAG $1 $(date '+%Y-%m-%d %H:%M:%S') battery ${b:-?} charger ${w:-?} commit $commit pid $$${2:+ rc $2}"
 }
 
-srv=; ev=
+srv=; ev=; started=
 stop() {   # only what this script started: the evaluator, the launcher and the launcher's children (the engine)
+  trap '' INT TERM   # a second signal must not end the script before the engine is gone
   if [ -n "$ev" ]; then kill "$ev" 2>/dev/null; wait "$ev" 2>/dev/null; ev=; fi
   [ -n "$srv" ] || return 0
   kids=$(pgrep -P "$srv" 2>/dev/null)
@@ -74,13 +75,14 @@ stop() {   # only what this script started: the evaluator, the launcher and the 
   [ -z "$alive" ] || kill -9 $kids 2>/dev/null
   srv=
 }
-trap stop EXIT
+finish() { rc=$?; stop; [ -z "$started" ] || line end "$rc"; }   # the end line also after a signal or no server
+trap finish EXIT
 trap 'exit 130' INT TERM
 
 mkdir -p "$OUT" || exit 1
 [ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ] || echo "warning: the checkout has changes"
-line start
-"$ROOT/bin/redlite" serve --qwen4 "$BUILD" --port "$PORT" --context 131072 $native "$@" > "$log" 2>&1 &
+line start; started=1
+"$ROOT/bin/redlite" serve --qwen4 "$BUILD" --port "$PORT" --context 131072 $native "$@" >> "$log" 2>&1 &   # appended: an earlier try's log says why it lost its server
 srv=$!
 ok=
 end=$((SECONDS + 600))
@@ -97,5 +99,4 @@ python3 "$ROOT/scripts/dev/agent_eval.py" --qwen4 --suite xhard --thinking high 
   --keep "$OUT/transcripts/xhard_$TAG" ${REDLITE_EVAL_TASKS:+--tasks "$REDLITE_EVAL_TASKS"} &
 ev=$!
 wait "$ev"; rc=$?; ev=
-line end "$rc"
 exit $rc

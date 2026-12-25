@@ -858,6 +858,9 @@ def main(argv: list | None = None) -> int:
     ap.add_argument("--energy", help="dev86: path of the energy sampler (scripts/dev/energy.c): GPU Joules per task")
     ap.add_argument("--json", help="write the results here")
     args = ap.parse_args(argv)
+    unknown = [i for i in (args.tasks.split(",") if args.tasks else []) if i not in {t["id"] for t in SUITES[args.suite]}]
+    if unknown:   # dev88: it would run nothing and report success
+        ap.error(f"--tasks: not in suite {args.suite}: {', '.join(unknown)}")
     if args.driver not in ("pi", "alone") and not args.qwen4:
         ap.error("--driver delegate, review and claude need --qwen4")
     if args.driver in ("claude", "alone"):

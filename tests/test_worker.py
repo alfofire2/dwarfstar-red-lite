@@ -3,6 +3,7 @@ import http.server
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -143,6 +144,55 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(worker.changed_files(top, before_git, before, head), ["A  n.py"])
         self.assertIn("HEAD moved during the run: aaaaaaa..bbbbbbb",
                       worker.format_report({**REPORT_BASE, "final": "f", "commits": "aaaaaaa..bbbbbbb"}))
+
+    def test_a_git_status_that_fails_after_the_run_lists_no_false_changes(self):
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d)
+            git(top, "init", "-q")
+            (top / "a.py").write_text("1\n")
+            (top / "b.py").write_text("1\n")
+            git(top, "add", "-A")
+            git(top, "commit", "-qm", "one")
+            (top / "a.py").write_text("22\n")
+            before_git, before, head = worker.file_state(top)
+            shutil.rmtree(top / ".git")
+            self.assertEqual(worker.changed_files(top, before_git, before, head),
+                             ["(file list unavailable: git status failed after the run)"])
+
+    def test_delegate_reports_files_commits_and_commands_from_a_subdirectory(self):
+        pi = ("#!/usr/bin/env python3\n"
+              "import json, subprocess\n"
+              "open('c.py', 'w').write('333\\n')\n"                     # dirty before the call, written again
+              "open('n.py', 'w').write('n\\n')\n"
+              "git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@t']\n"
+              "subprocess.run(git + ['add', 'n.py'], check=True)\n"
+              "subprocess.run(git + ['commit', '-qm', 'two'], check=True)\n"
+              "def say(**e): print(json.dumps(e), flush=True)\n"
+              "say(type='tool_execution_start', toolCallId='1', toolName='bash', args={'command': 'make'})\n"
+              "say(type='tool_execution_end', toolCallId='1', toolName='bash', isError=False, result={'content': []})\n"
+              "say(type='message_end', message={'role': 'assistant', 'content': [{'type': 'text', 'text': 'done'}]})\n")
+        with tempfile.TemporaryDirectory() as d:
+            bin_dir, top = Path(d) / "bin", Path(d) / "work"
+            bin_dir.mkdir()
+            (top / "sub").mkdir(parents=True)
+            (bin_dir / "pi").write_text(pi)
+            (bin_dir / "pi").chmod(0o755)
+            git(top, "init", "-q")
+            (top / "sub" / "c.py").write_text("1\n")
+            git(top, "add", "-A")
+            git(top, "commit", "-qm", "one")
+            (top / "sub" / "c.py").write_text("22\n")
+            with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}), \
+                    mock.patch.object(worker, "server_ok", return_value=True):
+                r = worker.delegate("task", top / "sub", port=8099, timeout=60, log_dir=Path(d) / "logs")
+        self.assertEqual(r["changed"], [" M sub/c.py", "A  sub/n.py"])
+        self.assertRegex(r["commits"], r"^[0-9a-f]{7}\.\.[0-9a-f]{7}$")
+        self.assertEqual((r["closed"], r["commands"]), (True, [{"command": "make", "status": "ok"}]))
+
+    def test_bash_arguments_that_are_not_an_object_do_not_lose_the_report(self):
+        for args in ("ls", ["ls"], None):
+            r = worker.read_pi_events(event("tool_execution_start", toolCallId="1", toolName="bash", args=args))
+            self.assertEqual(r["commands"], [{"command": "", "status": "did not finish"}])
 
     def test_the_report_is_capped_and_points_at_the_log(self):
         text = worker.format_report({**REPORT_BASE, "final": "A" * 1400 + "B" * 3000 + "C" * 600})

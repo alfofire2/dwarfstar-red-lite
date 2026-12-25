@@ -80,7 +80,8 @@ def read_pi_events(text: str) -> dict:
         if not isinstance(e, dict):
             continue
         if e.get("type") == "tool_execution_start" and e.get("toolName") == "bash":
-            command = " ".join(str((e.get("args") or {}).get("command", "")).split())[:120]
+            args = e.get("args")    # pi sends them before it validates them: not always an object
+            command = " ".join(str(args.get("command", "") if isinstance(args, dict) else "").split())[:120]
             running[str(e.get("toolCallId"))] = {"command": command, "status": "did not finish"}
             commands.append(running[str(e.get("toolCallId"))])
         if e.get("type") == "tool_execution_end":
@@ -276,7 +277,9 @@ def file_state(cwd: Path) -> tuple[list[str] | None, dict, str | None]:
 
 def changed_files(cwd: Path, before_git: list[str] | None, before: dict, head: str | None = None) -> list[str]:
     after_git = git_changes(cwd)
-    if before_git is not None and after_git is not None:
+    if before_git is not None and after_git is None:     # `before` holds only the dirty files: nothing to compare with
+        return ["(file list unavailable: git status failed after the run)"]
+    if before_git is not None:
         changed = set(after_git) - set(before_git)
         current = {line[3:]: line for line in after_git}
         for path, st in dirty_stats(cwd, before_git).items():    # dirty before: the same line may hide a new write

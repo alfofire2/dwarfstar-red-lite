@@ -44,6 +44,35 @@ class LostServerTests(unittest.TestCase):
             with mock.patch.object(ae, "server_ok", return_value=False):
                 self.assertEqual((ae.main(argv), drive.call_count, out.exists()), (69, 0, False))
 
+    def args(self, driver="delegate"):
+        return ["--driver", driver, "--qwen4", "--server-log", os.devnull, "--port", "1", "--suite", "t"]
+
+    def test_a_server_lost_during_a_task_records_nothing_even_if_it_passed(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        out = Path(d.name) / "out.json"
+        for driver in ("delegate", "review"):
+            with mock.patch.object(ae, "drive_delegate", return_value=("", 0, "", {})), \
+                    mock.patch.object(ae, "server_ok", side_effect=[True, False]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual((ae.main(self.args(driver) + ["--json", str(out)]), out.exists()), (69, False), driver)
+
+    def test_the_energy_reader_is_closed_when_a_task_aborts(self):
+        import qwen4_bench   # scripts/dev is on sys.path once agent_eval is loaded
+        with mock.patch.object(qwen4_bench, "Energy") as energy, \
+                mock.patch.object(ae, "drive_delegate", side_effect=ae.RunAbort(75, "limit")), \
+                mock.patch.object(ae, "server_ok", return_value=True), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ae.main(self.args()), 75)
+        energy.return_value.__enter__.return_value.__exit__.assert_called_once()
+
+    def test_a_task_id_that_is_not_in_the_suite_is_an_error(self):
+        err = io.StringIO()
+        with mock.patch.object(ae, "drive_delegate") as drive, contextlib.redirect_stderr(err), \
+                self.assertRaises(SystemExit) as e:
+            ae.main(self.args() + ["--tasks", "a,nosuch"])
+        self.assertEqual((e.exception.code, drive.call_count), (2, 0))
+        self.assertIn("not in suite t: nosuch", err.getvalue())
+
     def test_server_answers_is_a_real_request(self):
         status = [200]
 
@@ -102,6 +131,8 @@ for line in (here / f"stream{n}.jsonl").read_text().splitlines():
     elif "do_write" in op:
         p = Path(os.path.expandvars(op["do_write"])); p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(os.path.expandvars(op["text"]))
+    elif "do_stderr" in op:
+        print(os.path.expandvars(op["do_stderr"]), file=sys.stderr, flush=True)
     elif "do_echo" in op:
         print(os.path.expandvars(json.dumps(op["do_echo"])), flush=True)
     elif "do_spawn" in op:
@@ -205,8 +236,14 @@ class ClaudeDriverTests(unittest.TestCase):
         for flag, value in (("--model", "claude-test-1"), ("--effort", "high"), ("--tools", ae.PLANNER_TOOLS),
                             ("--permission-mode", "dontAsk"), ("--setting-sources", "")):
             self.assertEqual(argv[argv.index(flag) + 1], value)
-        for flag in ("--strict-mcp-config", "--include-partial-messages", "--append-system-prompt"):
+        for flag in ("--strict-mcp-config", "--include-partial-messages", "--append-system-prompt",
+                     "--disable-slash-commands", "--no-session-persistence"):
             self.assertIn(flag, argv)
+        self.assertEqual((env["REDLITE_PORT"], env["DISABLE_AUTOUPDATER"]), ("1", "1"))
+        tools = ["Bash", "Read", "Grep", "Glob", "Edit", "Write"]     # Edit and Write: the skill lets the planner fix
+        self.assertEqual(argv[argv.index("--tools") + 1].split(","), tools)
+        start = argv.index("--allowedTools") + 1
+        self.assertEqual(argv[start:start + len(tools)], tools)
         written = self.out.read_text() + "".join(p.read_text() for p in self.keep.rglob("*") if p.is_file())
         self.assertNotIn("fake-token-123", written + self.output.getvalue())
         self.assertIn("[redacted]", (self.keep / "a.r0.claude.jsonl").read_text())
@@ -247,6 +284,9 @@ class ClaudeDriverTests(unittest.TestCase):
             {"type": "tool_use", "name": "Bash", "input": {"command": "redlite delegate --quiet x"}},
             {"type": "tool_use", "name": "Edit", "input": {"file_path": "a.txt"}}]}},
             {"do_write": "$REDLITE_STATE_DIR/delegate-logs/r.jsonl", "text": json.dumps(said)}, OK_RESULT)
+        stale = self.keep / "state" / "a.r0" / "delegate-logs" / "old.jsonl"    # of an earlier, aborted try
+        stale.parent.mkdir(parents=True)
+        stale.write_text(json.dumps(said))
         _, records = self.run_eval("--tasks", "a")
         r = records[0]
         self.assertEqual((r["driver"], r["pass"], r["delegations"], r["planner_edits"]), ("claude", True, 1, ["a.txt"]))
@@ -283,11 +323,30 @@ class ClaudeDriverTests(unittest.TestCase):
         self.assertEqual(ae.abort_reason(json.loads(REJECTED))[0], 75)            # either signal is enough
         self.assertEqual(ae.abort_reason(json.loads(LIMIT_RESULT))[0], 75)
 
+    def test_a_delegation_without_a_log_marks_the_worker_counts_partial(self):
+        self.stream(0, INIT, {"type": "assistant", "message": {"id": "m1", "content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": "redlite delegate x"}}]}}, OK_RESULT)
+        _, records = self.run_eval("--tasks", "a")
+        self.assertEqual((records[0]["worker_runs"], records[0]["worker_partial"]), (0, True))
+
+    def test_the_token_is_redacted_from_the_planners_stderr(self):
+        os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = "fake-token-123"
+        self.stream(0, INIT, {"do_stderr": "bad token $CLAUDE_CODE_OAUTH_TOKEN"})
+        self.assertEqual(self.run_eval("--tasks", "a"), (70, []))
+        self.assertIn("bad token [redacted]", self.output.getvalue())
+        self.assertNotIn("fake-token-123", self.output.getvalue())
+
+    def test_each_usage_limit_signal_is_enough(self):
+        for extra in ({"api_error_status": 429}, {"api_error": "usage_limit_reached"}):
+            self.assertEqual(ae.abort_reason({"type": "result", **extra})[0], 75, extra)
+        self.assertEqual(ae.abort_reason({"type": "result", "terminal_reason": "api_error"})[0], 70)
+
     def test_a_rejection_stops_a_hanging_planner_at_once(self):
-        self.stream(0, INIT, REJECTED, {"do_sleep": 60})
+        self.stream(0, INIT, {"do_spawn": 1}, REJECTED, {"do_sleep": 60})
         t0 = time.monotonic()
         self.assertEqual(self.run_eval("--tasks", "a"), (75, []))
         self.assertLess(time.monotonic() - t0, 20)
+        self.assert_dead(int((self.bin / "grandchild.pid").read_text()))
 
     def test_a_warning_is_not_a_usage_limit(self):
         for status in ("allowed", "allowed_warning"):
@@ -342,6 +401,7 @@ class ClaudeDriverTests(unittest.TestCase):
         refused("--driver claude needs: " + ", ".join(flags), drop=flags)
         for flag in flags[:3]:
             refused(f"--driver claude needs: {flag}\n", drop=(flag,))
+        refused("--driver alone needs: --keep\n", "--driver", "alone", drop=("--keep",))
         refused("--supervisor-model needs a full model id (claude-...), not 'sonnet'", "--supervisor-model", "sonnet")
         refused("--claude-config", "--claude-config", str(self.tmp / "home" / ".claude"))
         refused("--claude-config", "--claude-config", str(self.tmp / "nowhere"))
@@ -357,7 +417,8 @@ class ClaudeDriverTests(unittest.TestCase):
         argv, env = self.calls()[0]["argv"], self.calls()[0]["env"]
         self.assertEqual(code, 0)
         self.assertNotIn("--append-system-prompt", argv)
-        self.assertNotIn("redlite", argv[argv.index("-p") + 1])
+        self.assertEqual(argv[argv.index("-p") + 1], ae.ALONE_PROMPT.format(task="do a"))
+        self.assertNotIn("redlite", ae.ALONE_PROMPT)
         self.assertNotIn(str(ae.ROOT / "bin"), env["PATH"].split(os.pathsep))
         self.assertNotIn("REDLITE_PORT", env)
         self.assertIn("REDLITE_MODELS", env)

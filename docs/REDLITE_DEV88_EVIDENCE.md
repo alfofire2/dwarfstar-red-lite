@@ -26,8 +26,9 @@ $GPU scripts/dev/xhard_run.sh native|llama RUN [redlite serve args...]
 It starts `redlite serve --qwen4` (context 131072, `--metrics` for llama.cpp), runs the ten `xhard` tasks with
 `redlite delegate` as the worker, and stops what it started. Under `REDLITE_EVAL_OUT` (default `.deps/eval`), with
 `TAG=NAME-ENGINE-COMMIT_high_delegate_rRUN`: `xhard_TAG.json` (read by `xhard_report.py`), `xhard_TAG.server.log`
-and `transcripts/xhard_TAG/`. An existing JSON file or a port that already answers is refused (exit 2). A run is
-stopped with `kill PID`, the pid of its start line.
+and `transcripts/xhard_TAG/`. An existing JSON file or a port that already answers is refused (exit 2); an existing
+server log is appended to. A run is stopped with `kill PID`, the pid of its start line; the end line, with the exit
+code, is printed after a signal too.
 
 `agent_eval.py` (drivers `delegate`, `review`, `claude`) records nothing for a task whose server stopped answering
 and exits 69: `/health` before each task, `/health` again after it, and after a failed one a completion of one token.
@@ -126,6 +127,9 @@ Limits, seen and left as they are:
 
 - Records of dev86 (`supervisor_*` keys, no `driver`) cannot be continued with `--resume`.
 - In `xhard_report.py` a run without planner keys shows `-` in the planner columns; its passed count is still shown.
+- The harness reads the planner's stdout to its end. A process that has left the planner's tree and still holds that
+  pipe keeps the run waiting past `--timeout`, and a planner that had finished is then recorded as timed out (seen with
+  a fake `claude`; not checked whether Claude Code hands its own stdout to the commands it runs).
 
 ## E3. Driver `alone`
 
@@ -154,7 +158,8 @@ The skill text is part of the product, so its tokens are counted in the planner'
 Limits, seen and left as they are:
 
 - An installed `redlite` elsewhere on `PATH` (a Homebrew copy, for example) stays reachable, and it finds a server
-  that already runs on its default port. A record with `redlite_commands` above 0 is to be rejected. The counter is any
+  that already runs on its default port. The development Mac has one: an editable `pip` install of the main checkout,
+  so take it off `PATH` for E4 or expect to read `redlite_commands`. A record with `redlite_commands` above 0 is to be rejected. The counter is any
   shell command that contains `redlite`: no `xhard` task mentions it, but in the `hard` and `repo` suites a path of
   the repository counts too.
 - The planner's tools are not confined to the task directory, so `saw_solutions` can be set here too.
