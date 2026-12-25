@@ -327,20 +327,4 @@ own in place of the README's placeholders. No 24 GiB Mac was available.
 
 ## Entries for shared files
 
-G1 and G2: moved to `CHANGELOG.md`, under "Unreleased".
-
-G3, for `CHANGELOG.md`, under "Unreleased" (nothing for `CLAUDE.md`, `docs/ROADMAP.md` or `docs/WHAT_DID_NOT_WORK.md`):
-
-```
-- dev88: the first screen of the README and of the site shows both products, Qwen3-Next 80B on a 24 GiB Mac and the
-  Qwen4 coding worker on a 48 GiB Mac, with a table of what runs on which Mac; new social card. Text and one image,
-  nothing measured.
-```
-
-G4, for `CHANGELOG.md`, under "Unreleased" (nothing for `CLAUDE.md`, `docs/ROADMAP.md` or `docs/WHAT_DID_NOT_WORK.md`):
-
-```
-- dev88: "Install" opens with two marked quick starts, Qwen3-Next 80B chat and the Qwen4 coding worker, both run once
-  from a clean shell with the 0.11.0 release tarball on the M4 Max (Homebrew lines not run). The tarball block installs
-  the Hugging Face CLI that `redlite download` needs; the MTP head is no longer part of the first commands.
-```
+G1 to G4: moved to `CHANGELOG.md`, under "Unreleased".
