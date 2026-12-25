@@ -113,6 +113,11 @@ typedef struct {
      * tokenizer, no model state.
      * Returns 1 with *tokens set; 0 with error set (status_out 400 for a request error, default 500). */
     int (*count_tokens)(void *ctx, const rl_chat_request *request, uint32_t *tokens, int *status_out, char *error, size_t error_cap);
+    /* dev88: rl_server_config.idle_unload_s. Both are called on the worker thread, never beside generate. NULL: the
+     * backend cannot unload. load returns 1, or 0 with error set and nothing left open (it is called again for the next
+     * request). After unload, count_tokens must still work. */
+    int (*load)(void *ctx, char *error, size_t error_cap);
+    void (*unload)(void *ctx);
 } rl_server_backend;
 
 typedef struct {
@@ -149,6 +154,7 @@ typedef struct {
     uint32_t workers;           /* dev56: generations run at the same time (default 1; the backend must be re-entrant) */
     const char *api_key;        /* NULL: no authentication. Otherwise every request but GET /health must carry
                                  * "Authorization: Bearer KEY" (compared in constant time) or gets 401 unread */
+    uint32_t idle_unload_s;     /* dev88: unload the model after this many seconds without a request (default 0: never) */
 } rl_server_config;
 
 #define RL_SERVER_READERS 8u

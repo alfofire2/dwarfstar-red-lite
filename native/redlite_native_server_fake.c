@@ -46,6 +46,8 @@ typedef struct {
     pthread_mutex_t mu; /* dev56: --workers N runs generations at the same time */
     int tool_format;    /* dev59: --tool-format json|xml (dev86: qwen4) */
     unsigned count_ms;  /* dev88: REDLITE_FAKE_COUNT_MS, how long a token count takes */
+    int loaded;         /* dev88: --idle-unload; touched by the worker thread only */
+    unsigned loads, unloads, load_ms, fail_loads;
 } fake_ctx;
 
 static void state_append(fake_ctx *f, const char *p, size_t n) {
@@ -74,9 +76,31 @@ static int fake_count_tokens(void *ctx, const rl_chat_request *req, uint32_t *to
     return 1;
 }
 
+static int fake_load(void *ctx, char *error, size_t cap) {
+    fake_ctx *f = (fake_ctx *)ctx;
+    fprintf(stderr, "[fake] load %u\n", ++f->loads);
+    sleep_ms(f->load_ms);
+    if (f->fail_loads) { f->fail_loads--; snprintf(error, cap, "[fake] no memory"); return 0; }
+    f->loaded = 1;
+    return 1;
+}
+
+static void fake_unload(void *ctx) {
+    fake_ctx *f = (fake_ctx *)ctx;
+    fprintf(stderr, "[fake] unload %u\n", ++f->unloads);
+    sleep_ms(f->load_ms);
+    pthread_mutex_lock(&f->mu);
+    free(f->state);
+    f->state = NULL;
+    f->state_len = 0;
+    pthread_mutex_unlock(&f->mu);
+    f->loaded = 0;
+}
+
 static int fake_generate(void *ctx, const rl_chat_request *req, rl_server_emit_fn emit, void *sink,
                          rl_server_result *result, int *status, char *error, size_t cap) {
     fake_ctx *f = (fake_ctx *)ctx;
+    if (!f->loaded) { snprintf(error, cap, "generate called with no model loaded"); return 0; }
     if (f->tool_format == RL_TOOLS_QWEN4 && !rl_server_qwen4_effort(req, error, cap)) { *status = 400; return 0; }
     const char *last = "";
     for (uint32_t i = 0; i < req->message_count; ++i)
@@ -152,7 +176,7 @@ static int fake_generate(void *ctx, const rl_chat_request *req, rl_server_emit_f
 int main(int argc, char **argv) {
     rl_server_config cfg;
     rl_server_config_default(&cfg);
-    fake_ctx ctx = {0};
+    fake_ctx ctx = {.loaded = 1};
     int no_count = 0;
     const char *count_ms = getenv("REDLITE_FAKE_COUNT_MS");
     if (count_ms) ctx.count_ms = (unsigned)strtoul(count_ms, NULL, 10);
@@ -171,7 +195,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (strcmp(argv[i], "--help") == 0) {
-            printf("Usage: redlite-server-fake [--host H] [--port P] [--token-delay-ms N] [--prefill-ms N] [--ping-ms N] [--write-timeout S] [--queue N] [--workers N] [--readers N] [--reader-wait-ms N] [--tool-format json|xml|qwen4] [--no-count-tokens] [--qwen4-preset] [--api-key-file FILE] [--selftest]\n");
+            printf("Usage: redlite-server-fake [--host H] [--port P] [--token-delay-ms N] [--prefill-ms N] [--ping-ms N] [--write-timeout S] [--queue N] [--workers N] [--readers N] [--reader-wait-ms N] [--idle-unload S] [--load-ms N] [--fail-loads N] [--tool-format json|xml|qwen4] [--no-count-tokens] [--qwen4-preset] [--api-key-file FILE] [--selftest]\n");
             return 0;
         }
         if (strcmp(argv[i], "--no-count-tokens") == 0) { no_count = 1; continue; }   /* dev88: a backend without a tokenizer */
@@ -189,6 +213,9 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--queue") == 0) cfg.queue_max = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--reader-wait-ms") == 0) cfg.reader_wait_ms = (uint32_t)strtoul(argv[++i], NULL, 10);   /* dev88 */
         else if (strcmp(argv[i], "--readers") == 0) cfg.readers = (uint32_t)strtoul(argv[++i], NULL, 10);   /* dev88 */
+        else if (strcmp(argv[i], "--idle-unload") == 0) cfg.idle_unload_s = (uint32_t)strtoul(argv[++i], NULL, 10);   /* dev88 */
+        else if (strcmp(argv[i], "--load-ms") == 0) ctx.load_ms = (unsigned)strtoul(argv[++i], NULL, 10);   /* dev88: how long a load takes, and an unload */
+        else if (strcmp(argv[i], "--fail-loads") == 0) ctx.fail_loads = (unsigned)strtoul(argv[++i], NULL, 10);   /* dev88: the first N loads fail */
         else if (strcmp(argv[i], "--workers") == 0) cfg.workers = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--api-key-file") == 0) {
             char error[512] = {0};
@@ -203,7 +230,7 @@ int main(int argc, char **argv) {
     sa.sa_handler = on_signal;
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
-    rl_server_backend backend = {.ctx = &ctx, .model_id = "redlite-fake-echo", .generate = fake_generate, .count_tokens = fake_count_tokens, .tool_format = ctx.tool_format, .context = 32768u, .version = REDLITE_VERSION};
+    rl_server_backend backend = {.ctx = &ctx, .model_id = "redlite-fake-echo", .generate = fake_generate, .count_tokens = fake_count_tokens, .load = fake_load, .unload = fake_unload, .tool_format = ctx.tool_format, .context = 32768u, .version = REDLITE_VERSION};
     if (no_count) backend.count_tokens = NULL;
     char error[512] = {0};
     const int ok = rl_server_run(&cfg, &backend, &g_stop, error, sizeof(error));
