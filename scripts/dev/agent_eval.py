@@ -12,9 +12,10 @@ engine state.
 pi reads its provider from PI_CODING_AGENT_DIR/models.json (--agent-dir writes one for 127.0.0.1:PORT).
 
 dev88: `--driver claude` runs Claude Code as the planner in an environment of its own (--claude-config), with a pinned
-model and effort, and can be continued with --resume. Exit codes: 0 all passed, 1 some task failed, 2 bad arguments,
-69 the worker's server stopped answering, 70 the planner could not run, 75 a usage limit of the planner's account;
-with 69, 70 and 75 nothing is recorded for the task in progress.
+model and effort, and can be continued with --resume. `--driver alone` is that planner without the worker.
+Exit codes: 0 all passed, 1 some task failed, 2 bad arguments, 69 the worker's server stopped answering, 70 the planner
+could not run, 75 a usage limit of the planner's account; with 69, 70 and 75 nothing is recorded for the task in
+progress.
 """
 from __future__ import annotations
 
@@ -373,6 +374,13 @@ The task:
 {task}
 ---"""
 
+ALONE_PROMPT = """The task below must be done in the current directory. Finish with a short report of the result.
+
+The task:
+---
+{task}
+---"""
+
 PLANNER_TOOLS = "Bash,Read,Grep,Glob,Edit,Write"   # dev88: the skill lets the planner fix what the worker failed twice
 PLANNER_WRITES = re.compile(r"(^|[^<>0-9])>{1,2}\s*[\w./~-]|\bsed\s+-i|\btee\b|\bpatch\b|open\([^)]*['\"]w"
                             r"|\bcp\b|\bmv\b|write_text|git apply")
@@ -447,28 +455,31 @@ def redact(text: str) -> str:
     return text.replace(token, "[redacted]") if token else text
 
 
-def planner_env(args, state_dir: Path) -> dict:
+def planner_env(args, state_dir: Path, alone: bool = False) -> dict:
     """dev88: only the named variables, so nothing of the session that runs the harness (effort, base URL, an API key
     that changes who is billed) reaches the planner. REDLITE_MODELS names no directory: when nothing answers on the
-    port, `redlite delegate` must fail and not start a server with another build."""
+    port, `redlite delegate` must fail and not start a server with another build. `alone` gets neither the checkout's
+    `redlite` nor the server's port."""
     env = {k: os.environ[k] for k in PLANNER_ENV_PASS if k in os.environ}
     ours = (ROOT / "bin").resolve()
     path = [p for p in env.get("PATH", "").split(os.pathsep) if p and Path(p).resolve() != ours]
     limit = str(args.timeout * 1000)
-    env.update({"PATH": os.pathsep.join([str(ROOT / "bin"), *path]),
+    env.update({"PATH": os.pathsep.join(path if alone else [str(ROOT / "bin"), *path]),
                 "CLAUDE_CONFIG_DIR": str(Path(args.claude_config).resolve()),
                 "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
                 "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "DISABLE_AUTOUPDATER": "1",
                 "BASH_DEFAULT_TIMEOUT_MS": limit, "BASH_MAX_TIMEOUT_MS": limit,
-                "REDLITE_PORT": str(args.port), "REDLITE_STATE_DIR": str(state_dir),
+                **({} if alone else {"REDLITE_PORT": str(args.port)}), "REDLITE_STATE_DIR": str(state_dir),
                 "REDLITE_MODELS": str(state_dir / "no-models")})
     return env
 
 
-def planner_command(prompt: str, args) -> list[str]:
-    skill = (ROOT / "integrations" / "claude-code" / "redlite-worker" / "SKILL.md").read_text().split("---", 2)[2]
+def planner_command(prompt: str, args, alone: bool = False) -> list[str]:
+    skill = [] if alone else ["--append-system-prompt",
+                              (ROOT / "integrations" / "claude-code" / "redlite-worker" / "SKILL.md").read_text()
+                              .split("---", 2)[2]]
     return ["claude", "-p", prompt, "--model", args.supervisor_model, "--effort", args.supervisor_effort,
-            "--append-system-prompt", skill, "--tools", PLANNER_TOOLS, "--allowedTools", *PLANNER_TOOLS.split(","),
+            *skill, "--tools", PLANNER_TOOLS, "--allowedTools", *PLANNER_TOOLS.split(","),
             "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
             "--no-session-persistence", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
 
@@ -519,17 +530,17 @@ def kill_tree(proc: subprocess.Popen) -> None:
         pass
 
 
-def drive_claude(prompts: list, work: Path, args, name: str) -> tuple:
+def drive_claude(prompts: list, work: Path, args, name: str, alone: bool = False) -> tuple:
     """dev86: Claude Code headless as the planner (the redlite-worker skill as its instructions): it plans and reviews,
     the local model writes through `redlite delegate`. dev88: in an environment of its own, its stream kept line by
-    line as KEEP/NAME.claude.jsonl, the worker's state under KEEP/state/NAME/."""
+    line as KEEP/NAME.claude.jsonl, the worker's state under KEEP/state/NAME/. `alone`: no skill and no worker."""
     keep = Path(args.keep).resolve()   # the planner runs in another directory
     state = keep / "state" / name
     shutil.rmtree(state, ignore_errors=True)
     state.mkdir(parents=True)
     transcript = keep / f"{name}.claude.jsonl"
     task = "\n\nThen, in the same directory:\n\n".join(prompts)
-    command = planner_command(SUPERVISOR_PROMPT.format(task=task), args)
+    command = planner_command((ALONE_PROMPT if alone else SUPERVISOR_PROMPT).format(task=task), args, alone)
     events, messages, current, retries = new_planner_events(), {}, None, 0
     init, result, timed_out = {}, None, threading.Event()
 
@@ -540,7 +551,7 @@ def drive_claude(prompts: list, work: Path, args, name: str) -> tuple:
 
     with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as stderr:
         try:
-            proc = subprocess.Popen(command, cwd=work, env=planner_env(args, state), stdin=subprocess.DEVNULL,
+            proc = subprocess.Popen(command, cwd=work, env=planner_env(args, state, alone), stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=stderr, text=True, encoding="utf-8",
                                     errors="replace", start_new_session=True)
         except OSError as e:
@@ -616,17 +627,17 @@ def drive_claude(prompts: list, work: Path, args, name: str) -> tuple:
         raise RunAbort(70, f"the planner ended without a result (exit {rc}): {last}")
     elif result.get("is_error"):
         rc = rc or 1
-    worker = worker_record(state)
     record = {"planner_model": args.supervisor_model, "planner_effort": args.supervisor_effort,
               "claude_version": init.get("claude_code_version"),
               "planner_plugins": [p.get("name") for p in init.get("plugins", [])],
               "planner_mcp_servers": len(init.get("mcp_servers", [])), "planner_skills": len(init.get("skills", [])),
               "planner_memory": sorted(init.get("memory_paths") or {}),
               "planner_turns": (result or {}).get("num_turns", 0), **usage_totals(messages, result),
-              "planner_api_retries": retries, **events, **worker,
-              # `delegate` writes its log when pi has returned: a run killed in progress is missing from the counts
-              "worker_partial": timed_out.is_set() or worker["worker_runs"] < events["delegations"],
-              "transcript": transcript.name}
+              "planner_api_retries": retries, **events, "transcript": transcript.name}
+    if not alone:
+        worker = worker_record(state)
+        # `delegate` writes its log when pi has returned: a run killed in progress is missing from the counts
+        record.update(worker, worker_partial=timed_out.is_set() or worker["worker_runs"] < events["delegations"])
     return (result or {}).get("result") or "", rc, err, record
 
 
@@ -683,8 +694,8 @@ def run_task(task: dict, args, run: int = 0) -> dict:
             prompts = task.get("prompts") or [task["prompt"]]
             session = ["--no-session"] if len(prompts) == 1 else ["--session-dir", str(work / ".pi-sessions"), "--session-id", "eval"]
             driven = None
-            if args.driver == "claude":
-                answer, rc, err, driven = drive_claude(prompts, work, args, f"{task['id']}.r{run}")
+            if args.driver in ("claude", "alone"):
+                answer, rc, err, driven = drive_claude(prompts, work, args, f"{task['id']}.r{run}", args.driver == "alone")
                 prompts = []
             elif args.driver != "pi":
                 answer, rc, err, driven = drive_delegate(prompts, work, args)
@@ -726,7 +737,7 @@ def run_task(task: dict, args, run: int = 0) -> dict:
         problems = []
         if rc != 0:
             problems.append("timed out" if rc == -1 else
-                            f"{'claude' if args.driver == 'claude' else 'pi'} exit {rc}"
+                            f"{'claude' if args.driver in ('claude', 'alone') else 'pi'} exit {rc}"
                             + (": " + err.strip().splitlines()[-1][:160] if err.strip() else ""))
         for name in task.get("unchanged", []):
             if (work / name).read_text() != task["files"][name]:
@@ -797,19 +808,20 @@ def main(argv: list | None = None) -> int:
                     "with reasoning, model id and, when the server runs with --metrics, token counts from /metrics")
     ap.add_argument("--thinking", help="dev86: pi's --thinking level (Qwen4: off, low, high, xhigh)")
     ap.add_argument("--keep", help="dev86: with --qwen4, keep every run's pi event stream in this directory (--driver "
-                    "claude: required; the planner's stream and the worker's state of every task)")
+                    "claude and alone: required; the planner's stream and the worker's state of every task)")
     ap.add_argument("--retries", type=int, default=0,
                     help="dev86: drivers delegate and review: start a task again after a loop or hung-tool stop (default 0)")
     ap.add_argument("--runs", type=int, default=1, help="dev86: repeat every task this many times (sampling moves the result)")
-    ap.add_argument("--driver", choices=["pi", "delegate", "review", "claude"], default="pi",
+    ap.add_argument("--driver", choices=["pi", "delegate", "review", "claude", "alone"], default="pi",
                     help="dev86: who does the task. pi: the model alone through pi (default). delegate: `redlite delegate` "
                     "(the same, with its loop guard). review: delegate, then the model reviews its own work in a second "
                     "conversation and fixes what the review found. claude: Claude Code headless plans and reviews, the "
                     "model writes through `redlite delegate` (uses a Claude account; isolated from this user's "
                     "settings, needs --supervisor-model, --supervisor-effort, --claude-config and --keep); the "
-                    "planner's own edits are counted")
+                    "planner's own edits are counted. alone: the planner alone, without the skill and without `redlite` "
+                    "on PATH (dev88; the flags of claude, no --qwen4 and no server: --server-log /dev/null)")
     ap.add_argument("--review-rounds", type=int, default=1, help="dev86: reviews at most with --driver review")
-    ap.add_argument("--supervisor-model", help="dev86: the model of --driver claude, a full id (dev88: no alias)")
+    ap.add_argument("--supervisor-model", help="dev86: the model of --driver claude and alone, a full id (dev88: no alias)")
     ap.add_argument("--supervisor-effort", choices=["low", "medium", "high", "xhigh", "max"],
                     help="dev88: the planner's effort")
     ap.add_argument("--claude-config", help="dev88: the planner's CLAUDE_CONFIG_DIR, a directory of its own")
@@ -817,13 +829,13 @@ def main(argv: list | None = None) -> int:
     ap.add_argument("--energy", help="dev86: path of the energy sampler (scripts/dev/energy.c): GPU Joules per task")
     ap.add_argument("--json", help="write the results here")
     args = ap.parse_args(argv)
-    if args.driver != "pi" and not args.qwen4:
+    if args.driver not in ("pi", "alone") and not args.qwen4:
         ap.error("--driver delegate, review and claude need --qwen4")
-    if args.driver == "claude":
+    if args.driver in ("claude", "alone"):
         missing = [f"--{n.replace('_', '-')}" for n in ("supervisor_model", "supervisor_effort", "keep", "claude_config")
                    if not getattr(args, n)]
         if missing:
-            ap.error(f"--driver claude needs: {', '.join(missing)}")
+            ap.error(f"--driver {args.driver} needs: {', '.join(missing)}")
         model = args.supervisor_model
         if not (model.startswith("claude-") and any(c.isdigit() for c in model)):
             ap.error(f"--supervisor-model needs a full model id (claude-...), not {model!r}")

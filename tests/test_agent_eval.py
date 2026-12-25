@@ -5,6 +5,8 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -154,7 +156,8 @@ class ClaudeDriverTests(unittest.TestCase):
         flags = {"--driver": "claude", "--server-log": os.devnull, "--port": "1", "--suite": "t",
                  "--supervisor-model": "claude-test-1", "--supervisor-effort": "high",
                  "--claude-config": str(self.config), "--keep": str(self.keep), "--json": str(self.out)}
-        argv = ["--qwen4"] + [a for k, v in flags.items() if k not in drop for a in (k, v)] + list(extra)
+        argv = [] if "--qwen4" in drop else ["--qwen4"]
+        argv += [a for k, v in flags.items() if k not in drop for a in (k, v)] + list(extra)
         self.output = io.StringIO()
         with contextlib.redirect_stdout(self.output), contextlib.redirect_stderr(self.output):
             code = ae.main(argv)
@@ -316,6 +319,42 @@ class ClaudeDriverTests(unittest.TestCase):
         os.environ["CLAUDE_CONFIG_DIR"] = str(self.config)                        # the harness's own
         refused("--claude-config")
         self.assertEqual(self.calls(), [])
+
+    def test_alone_has_no_skill_no_repo_bin_and_needs_no_server(self):
+        os.environ["PATH"] = f"{ae.ROOT / 'bin'}{os.pathsep}{os.environ['PATH']}"
+        self.stream(0, INIT, OK_RESULT)
+        with mock.patch.object(ae, "server_ok", return_value=False):
+            code, records = self.run_eval("--driver", "alone", "--tasks", "a", drop=("--qwen4",))
+        argv, env = self.calls()[0]["argv"], self.calls()[0]["env"]
+        self.assertEqual(code, 0)
+        self.assertNotIn("--append-system-prompt", argv)
+        self.assertNotIn("redlite", argv[argv.index("-p") + 1])
+        self.assertNotIn(str(ae.ROOT / "bin"), env["PATH"].split(os.pathsep))
+        self.assertNotIn("REDLITE_PORT", env)
+        self.assertIn("REDLITE_MODELS", env)
+        for flag, value in (("--model", "claude-test-1"), ("--effort", "high"), ("--tools", ae.PLANNER_TOOLS)):
+            self.assertEqual(argv[argv.index(flag) + 1], value)
+        self.assertEqual((records[0]["driver"], records[0]["redlite_commands"]), ("alone", 0))
+        self.assertEqual([k for k in records[0] if k.startswith("worker_")], [])
+
+    def test_sigterm_kills_the_planner_tree(self):
+        self.stream(0, INIT, {"do_spawn": 1}, {"do_sleep": 60})
+        p = subprocess.Popen(
+            [sys.executable, ae.__file__, "--driver", "alone", "--suite", "xhard", "--tasks", "stale_report",
+             "--server-log", os.devnull, "--port", "1", "--supervisor-model", "claude-test-1",
+             "--supervisor-effort", "high", "--claude-config", str(self.config), "--keep", str(self.keep),
+             "--json", str(self.out)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        pid_file = self.bin / "grandchild.pid"
+        deadline = time.monotonic() + 30
+        while not (pid_file.exists() and pid_file.read_text()):
+            self.assertIsNone(p.poll(), "the harness ended before the planner spawned its child")
+            self.assertLess(time.monotonic(), deadline, "no grandchild")
+            time.sleep(0.05)
+        p.terminate()
+        self.assertEqual(p.wait(timeout=20), 143)
+        self.assert_dead(int(pid_file.read_text()))
 
 
 if __name__ == "__main__":
