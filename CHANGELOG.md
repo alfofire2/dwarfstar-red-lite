@@ -33,10 +33,10 @@ Pages, one help string and the site builder, after release 0.11.0; nothing in th
 
 **Clients of the native servers (dev88 track A).** `redlite-server` and `redlite-qwen4-server` for agent clients
 (`docs/REDLITE_DEV88_CLIENTS.md`). Tested without a model, on the server core both share (fake backend; the two official
-Python SDKs included). On a model, on the M4 Max 48 GiB on 2026-12-25: the Qwen4 server check, its disconnect check
-(also with two MTP drafts) and its state check passed, and the Qwen3-Next quick regression passed 57 of 57 (one MTP
-check skipped). The other new behaviour of the real servers was not observed on a model, and no agent client (Claude
-Code, pi) was run.
+Python SDKs included). On a model, on the M4 Max 48 GiB on 2026-12-25: after the reviews, the Qwen4 server check (with
+one `count_tokens` answer equal to the usage of the same body), its disconnect check and the Qwen3-Next server check
+passed; before them, the Qwen4 state check, the disconnect check with two MTP drafts and the Qwen3-Next quick regression
+(57 of 57, one MTP check skipped). No agent client (Claude Code, pi) was run.
 
 - **Pings during tool calls:** both servers ping a streaming client while the model writes a tool call; `redlite-server`
   now pings too (after 10 s of silence while it writes a tool call or waits in the queue; not while it reads a prompt).
@@ -53,10 +53,19 @@ Code, pi) was run.
   `default_max_tokens`, `GET /v1/models/ID` exists, `/health` reports version, model, context, queue length and whether a
   request runs (still without a key).
 - **`POST /v1/messages/count_tokens`** on both native servers, with the server's own template and tokenizer, on a thread
-  of its own (two at a time; a prompt over 8 bytes per token of the context is a 413).
+  of its own (two at a time; a rendered prompt over 8 bytes per token of the context, and over 1 MiB, is a 413).
 - **Clients that leave:** a client that disconnects is noticed within 250 ms of generation on every path, and one that
-  stops reading is dropped after 30 s. The Qwen4 server stops reading a prompt when its client leaves, and the same
+  stops reading is dropped after 30 s. Behaviour change: a client that shuts down only its sending side and waits for
+  the answer now gets none, because TCP does not tell that from a client that exited. The Qwen4 server stops reading a prompt when its client leaves, and the same
   request again goes on from there.
+- **Bounds on a request:** requests are read on up to 8 threads of their own, so a slow client no longer holds
+  `/health` or other requests (a ninth connection being read is a 503). The headers must arrive within 10 s, a body gets
+  10 s plus one second per 16 KiB received, the body of a refused request 1 s without a valid key and 5 s otherwise
+  (before, one byte per second held the server and Ctrl-C did nothing); at most 1,000,000 JSON values per body; refusal
+  lines in the log are cut and limited; `Expect: 100-continue` is answered. Eight slow connections still occupy every
+  reader until their deadlines, and the server is still not meant for an untrusted network.
+- **Merge order:** merge this after the tokenizer's linear merge loop (`dev88/tokenizer-bpe`), which the bound on
+  `count_tokens` relies on.
 - **`tests/test_native_server_sdk.py`** runs the official OpenAI and Anthropic SDKs against the server core.
 - **`redlite serve --qwen4 NAME --native`** asks for a key also when `--host` beyond loopback comes through
   `--engine-args`.

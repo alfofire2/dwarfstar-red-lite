@@ -229,16 +229,23 @@ router near-tie at position 1035 is documented in `docs/REDLITE_DEV18_ENGINE.md`
    `redlite_native_server_fake.c` to a deterministic echo backend used by
    `tests/test_native_server.py`). Protocol changes are tested against the fake backend;
    the real-model check is `server.stream_greedy` in `regress_m4.sh`. dev29: FIFO queue with one
-   worker thread (the accepting thread answers `/health` at once), `stop` sequences
+   worker thread (`/health` is answered at once, by the connection's reader since dev88), `stop` sequences
    (`rl_stop_scan`), and state reuse across requests only when the new prompt ids extend the
    held ids exactly (`rl_prefix_reuse`; `server.reuse_greedy` checks warm == cold greedy). dev87: the same core also
    serves `POST /v1/messages` (Anthropic) on both native servers (`docs/REDLITE_DEV87_SERVER.md`). dev88
    (`docs/REDLITE_DEV88_CLIENTS.md`): `POST /v1/messages/count_tokens` runs on its own threads (`start_count`, at most
-   two; the rendered prompt is bounded at 8 bytes per context token because the tokenizer is quadratic in the longest
-   word), so `rl_server_backend.count_tokens` is called beside `generate` and beside itself: only the renderer and the
+   two; the rendered prompt is bounded at 8 bytes per context token, at least 1 MiB, because the tokenizer is quadratic in
+   the longest word), so `rl_server_backend.count_tokens` is called beside `generate` and beside itself: only the renderer and the
    tokenizer, no state, no shared buffer. `sink_emit` asks every 250 ms whether the client is still there, also while
    nothing is written; the Qwen4 prefill stops at the next chunk when an empty emit returns 0 and keeps the ids read
-   (`partial`). The fake has `--write-timeout`, `--no-count-tokens` and `REDLITE_FAKE_COUNT_MS`.
+   (`partial`). Threads: the accepting thread only accepts and pings the queue and must never wait on a client; a detached
+   reader per connection (at most `readers`, 8, on an 8 MiB stack; else a fixed 503) reads, parses and answers or queues
+   it (`handle_connection`); the worker generates; up to two count threads tokenize. Anything a reader reaches is under
+   `q->mu` (or the refusal log's own mutex), constant after start, or per call; shutdown waits for the readers before
+   anything is destroyed. A read there goes through `recv_by` with a deadline (`header_ms`; a body earns time by the
+   bytes received, `body_grace_ms`; `drain_nokey_ms`, `drain_ms`), and a GET body is not read. A body holds at most
+   `RL_JSON_MAX_VALUES` JSON values (`json_values`, before any parse). The fake has `--write-timeout`, `--readers`,
+   `--no-count-tokens`, `REDLITE_FAKE_COUNT_MS` and `REDLITE_FAKE_DEADLINES_MS`.
 
 6. **Qwen4 (dev86).** `redlite/worker.py` is the sub-agent layer behind `redlite delegate`: it runs the pi coding
    agent against `redlite serve --qwen4` (llama.cpp; 0.11.0: `--native` starts the native server), watches
