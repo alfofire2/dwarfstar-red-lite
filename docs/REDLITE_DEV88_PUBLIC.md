@@ -32,7 +32,7 @@ commit that adds this section.
 | Text | Record that settles it |
 |---|---|
 | SECURITY: `redlite --version` | `redlite/cli.py:1059` |
-| SECURITY: no response time, fixes in the next release, only the latest supported | a decision, `docs/REDLITE_DEV88_PLAN_G_PUBLIC.md`, G6 |
+| SECURITY: no response time | a decision, `docs/REDLITE_DEV88_PLAN_G_PUBLIC.md`, G6 |
 | SECURITY: `serve` and the native servers listen on 127.0.0.1, plain HTTP | `redlite/cli.py:1172`, `native/redlite_native_server.c:2515` |
 | SECURITY: the key covers every request but the two health paths | `native/redlite_native_server.c:1557-1558,1631` |
 | SECURITY: llama-server takes the key file, its web UI pages stay open | `redlite/cli.py:808-810`; `tools/server/server-http.cpp:328-356` of llama.cpp at 3a4d304 |
@@ -46,6 +46,17 @@ commit that adds this section.
 | CONTRIBUTING: llama.cpp an oracle, some data tables copied | `docs/REDLITE_DEV88_PLAN.md:195`, `NOTICE.md` |
 | CONTRIBUTING: the honesty rule | `CLAUDE.md:317,332`, `docs/REDLITE_DEV88_PLAN.md:134` |
 | NOTICE: the IQ2_XXS grid | `native/redmetal_exec.m:81-83`, `native/redlite_native_iq2_xxs.c:6`, `redlite/iq2_reference.py:9` |
+
+### Second reader's findings
+
+A second reader read the branch against its sources. Line numbers are those of the commit that adds this table.
+
+| Finding | Public file and line | What it says now | Source that settles it |
+|---|---|---|---|
+| 1 | `SECURITY.md:5` | no text change; the channel works only once the owner turns it on (first item below) | the repository setting, as the first reviewer read it |
+| MAJOR 8 | `CONTRIBUTING.md:17` | oracle only for the native runtime; the launcher runs llama.cpp as a program | `CLAUDE.md`, "The pinned llama.cpp is an oracle only"; `NOTICE.md:9-11`; `redlite/runner.py` |
+| MAJOR 9 | `SECURITY.md:8` | the support policy is gone | the owner set none |
+| MINOR 16 | `SECURITY.md:15` | plain `serve MODEL` runs llama-server too; ssd-cpu takes no key | `redlite/cli.py:955-967`; `tools/server/server-http.cpp:197-216` of llama.cpp at 7798007a2 |
 
 ### Needs the owner
 
