@@ -179,13 +179,14 @@ redlite serve --native --coder --context 65536 --port 8080   # the best Coder fi
 pi --provider redlite --model qwen3-next-80b-a3b-redlite
 ```
 
-**Qwen4-35B-A3B, a local coding sub-agent (from release 0.10.0, dev86).** Qwen's December 2026 model (35B, 3B
-active, thinking, a native 1M context) passed all six tasks of the hard agent suite in both of two runs, as Red Lite CG2 did,
-in less than half the time (286 and 291 s a run on llama.cpp in December 2026, against 710 and 984 s for CG2 on Red Lite in
-October 2026, both on the M4 Max); no measurement shows it stronger on harder work. Red Lite serves it behind the same
-OpenAI API and hands it coding tasks for a planner such as Claude Code: the planner plans and reviews, the local model
-writes. Everything about Qwen4 was measured on an M4 Max 48 GiB. Nothing was measured on 24 GiB, and nothing can be
-until another 24 GiB Mac is available (the M4 Pro test machine is gone since 2026-12-20).
+**Qwen4-35B-A3B, a local coding sub-agent (from release 0.10.0, dev86).** Qwen's December 2026 model (35B, 3B active,
+thinking, a native 1M context), as Unsloth's UD-Q4_K_XL on llama.cpp, passed all six tasks of the hard agent suite in
+both of two runs, as Red Lite CG2 did, in less than half the time (286 and 291 s a run, thinking on, temperature 1.0,
+December 2026, against 710 and 984 s for CG2 on Red Lite, temperature 0.3, October 2026, both on the M4 Max); no
+measurement shows it stronger on harder work. Red Lite serves it behind the same OpenAI API and hands it coding tasks
+for a planner such as Claude Code: the planner plans and reviews, the local model writes. Everything about Qwen4 was
+measured on an M4 Max 48 GiB. Nothing was measured on 24 GiB, and nothing can be until another 24 GiB Mac is available
+(the M4 Pro test machine is gone since 2026-12-20).
 
 - **Two engines, one API.** `redlite serve --qwen4` runs a pinned llama.cpp: the default, faster with two MTP
   drafts, with a 262,144-token context. `redlite serve --qwen4 NAME --native` runs Red Lite's own Metal runtime
@@ -259,7 +260,8 @@ model's own summary, the files it changed and the run's numbers.
   and 77 on prose; past 2048 positions about 67 tok/s at a 20K-token prompt, 78 with the draft, and such a prompt
   read at about 730 tok/s. llama.cpp on the same file decodes 78 tok/s without its MTP draft and about 105 with it,
   and reads a 3440-token prompt at about 1190 tok/s. Through pi the hard suite took 287 s for 5 of 6 tasks at 71
-  tok/s decode, where llama.cpp takes about 290 s at 100 tok/s (one run each). So llama.cpp stays the default.
+  tok/s decode, where llama.cpp with UD-Q4_K_XL took
+  286 and 291 s for 6 of 6 in two runs, at 100 tok/s. So llama.cpp stays the default.
 - **The same runtime in release 0.11.0 (dev87, macOS 27.3.1, the same texts):** about 74.5 tok/s without MTP, 92.6 on code
   and 83.3 on prose with one draft; a 9744-token prompt read at about 1080 tok/s and a 19,466-token one at about
   1030. Two drafts per pass (`--mtp-depth 2`) alone gain about 3 % as the geometric mean of eight kinds of request
@@ -282,10 +284,10 @@ model's own summary, the files it changed and the run's numbers.
   runtime decodes code at 74.6 tok/s and llama.cpp 3a4d304 at 76.2, with one draft 93 and 95, with two 98 and 111
   (rewriting a file: 104 and 120). A three-token pass costs the native runtime about 28.5 ms and llama.cpp 24.5; one
   step and a two-token pass cost the same on both. The xhard agent suite (ten tasks, 360 hidden tests) through the
-  native server at a 131072 context: 8 of 10 tasks twice; llama.cpp 7 and 8 of 10, at 96 to 100 tok/s of decode against
-  78 to 80. The GPU energy per token is the same (0.41 to 0.44 J) and the whole Mac draws about 100 W under either.
-  llama.cpp stays the default; `--native` keeps the same ids at any draft count and restores prompts from `--state-dir`
-  (`docs/REDLITE_DEV87_ENGINES.md`).
+  native server with one draft at a 131072 context: 8 of 10 tasks twice; llama.cpp with two drafts 7 and 8 of 10, at 96
+  to 100 tok/s of decode against 78 to 80 (later native runs with two drafts passed 6 to 10). The GPU energy per token
+  is the same (0.41 to 0.44 J) and the whole Mac draws about 100 W under either. llama.cpp stays the default; `--native`
+  keeps the same ids at any draft count and restores prompts from `--state-dir` (`docs/REDLITE_DEV87_ENGINES.md`).
 - Plan of the native port and all numbers: `docs/REDLITE_DEV86_QWEN4_PLAN.md`.
 
 **Steering** (dev52). Turn the model's style or topic with a vector added to its residual stream:
@@ -375,11 +377,11 @@ a 24 GB Mac, try this. More in *The name, and DwarfStar*.
 - **llama.cpp,** at pinned commits, on the same files (Bartowski's IQ2_XXS, llama.cpp 7798007a2 of 2 September 2026):
   - on an M4 Max 48 GiB, Red Lite 0.5.0 decoded 86.2 tok/s (3 October 2026) against 72.5 (30 September): 19 % faster;
   - on an M4 Pro 24 GiB (release 0.5.0, 3 October 2026), 46.0 with every expert resident and 32.5 at the default
-    limit, against 36–38.†
+    limit, against the launcher's 36–38 of 2 September 2026.†
   - llama.cpp has since gained its own MoE expert cache (`--moe-cache-mib`, off by default). None of the llama.cpp
     numbers here uses it.
-- **MLX** was measured on Qwen3-Coder-Next. The latest run (M4 Max 48 GiB, 8 October 2026): CF2 decoded 99.3 tok/s
-  against 87–90 for mlx-lm 0.32.0 with its 3-bit file, while MLX read the prompt faster (about 1,435 against
+- **MLX** was measured on Qwen3-Coder-Next. The latest run (M4 Max 48 GiB, 8 October 2026): CF2 (2-bit, 19.3 GB) decoded 99.3 tok/s
+  against 87–90 for mlx-lm 0.32.0 with its 3-bit file (32.5 GB), while MLX read the prompt faster (about 1,435 against
   1,070 tok/s) and used about twice the memory.
 - **Ollama and LM Studio** were not measured.
 - **What Red Lite adds:** its own expert streaming for Macs where the model does not fit, MTP speculative
@@ -429,9 +431,9 @@ weights is dense. The other ~17 GiB are routed experts, of which a token touches
 |---|---|---|
 | What runs the model | Red Lite's own C11 / Objective-C / Metal implementation of the Qwen3-Next graph and, from 0.10.0, of the Qwen4 graph | a pinned llama.cpp (Metal), or a pinned CPU mmap runtime for oversized models |
 | Memory model | dense weights mapped in place; routed experts in a bounded LRU cache (`--cache-mib`, 4 GiB on 24 GiB machines) or all resident (`--cache-mib full`) | whole model resident, or CPU mmap with bounded expert residency |
-| Entry points | `redlite chat`, `redlite serve --native`, `redlite-generate`, `redlite-server`; for Qwen4 `redlite serve --qwen4 NAME --native`, `redlite-qwen4-server` | `redlite plan / run / serve / bench` |
+| Entry points | `redlite chat`, `redlite serve --native`, `redlite-generate`, `redlite-server`; for Qwen4 `redlite serve --qwen4 NAME --native`, `redlite-qwen4-server` | `redlite plan / run / serve / bench`; for Qwen4 `redlite serve --qwen4` (the default engine) |
 | Correctness reference | pinned llama.cpp, used as a test oracle only and never linked | llama.cpp itself |
-| Validated on | Qwen3-Next: M4 Max 48 GiB, and M4 Pro 24 GiB until 2026-12-20 (no longer available). Qwen4: M4 Max 48 GiB only | M4 Pro 24 GiB |
+| Validated on | Qwen3-Next: M4 Max 48 GiB, and M4 Pro 24 GiB until 2026-12-20 (no longer available). Qwen4: M4 Max 48 GiB only | Qwen3-Next: M4 Pro 24 GiB (no longer available). Qwen4: measured on the M4 Max 48 GiB only |
 
 ## Measured performance
 
@@ -442,8 +444,9 @@ weights is dense. The other ~17 GiB are routed experts, of which a token touches
 
 In short:
 - **48 GiB, every expert resident** (M4 Max; Bartowski's IQ2_XXS unless named): decode is 31 % faster than llama.cpp
-  7798007a2 measured the same day (90.9 vs 69.3 tok/s, release 0.9.2, 8 October 2026; in 0.5.0: 86.2 against 72.5),
-  97 tok/s with MTP (0.5.0, median of six prompts, +20 % over plain decoding). Prompt ingestion went from 4×
+  7798007a2 measured the same day (90.9 vs 69.3 tok/s, release 0.9.2, 8 October 2026; in 0.5.0, on different
+  days: 86.2 on 3 October against 72.5 on 30 September), 97 tok/s with MTP (dev45 build, median of six prompts, +20 % over
+  the 80.6 of plain decoding in the same runs). Prompt ingestion went from 4×
   slower than llama.cpp (0.3.0) to on par. Qwen3-Coder-Next CF2: 99 tok/s decode and about 1,070 tok/s prompt
   ingestion (0.9.3), against 87–90 and 1,435 for MLX's 3-bit file (32.5 GB), measured the same day (dev76).
 - **24 GiB, Qwen3-Coder-Next CF2 (M4 Pro, 0.9.3):** 35.7 tok/s with the 4 GiB cache, which uses about 5 GiB.†
@@ -576,9 +579,9 @@ Records of the earlier rows: `benchmarks/m4max-48gb-native-dev19.json` (dev19–
   FB25130929. Avoid running other GPU-heavy programs at the same time. Details: `docs/WHAT_DID_NOT_WORK.md`.
 - **Full residency** (every expert on the GPU, GPU-routed decode) is automatic from 40 GiB of RAM. A 24 GiB Mac
   needs `redlite gpu-limit` first; at a 64K window the server then picks the half KV cache by itself.
-- **Below 24 GiB** (for example a 16 GB M5): it runs with the experts streamed from the SSD. A user measured 22 tok/s
-  in short answers and 15–17 in agent sessions with a 2 GiB cache (`--cache-mib 2048`) on 0.9.4. Nothing is validated
-  there; `redlite chat` and `serve` say so and suggest a 2 GiB cache and contexts of 8K or less.
+- **Below 24 GiB** (for example a 16 GB M5): it runs with the experts streamed from the SSD. A user (issue #80, base M5 16 GB, Red Lite
+  CF2) measured 22 tok/s in short answers and 15–17 in agent sessions with a 2 GiB cache (`--cache-mib 2048`) on 0.9.4.
+  Nothing is validated there; `redlite chat` and `serve` say so and suggest a 2 GiB cache and contexts of 8K or less.
 - **Throughput depends on the page cache.** On a machine whose page cache cannot hold the
   GGUF, expert misses become SSD reads. The expert prefetch (`RL_ENGINE_PREFETCH=0` turns
   it off) may help less there, or hurt.

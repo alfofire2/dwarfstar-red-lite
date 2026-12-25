@@ -29,8 +29,19 @@ STALE = (
     "12 of 12 tasks of the hard", "suite: 12 of 12", "12 of 12 tasks with no loop", "CG2 passed 12 of 12",
     "differ in near-ties", "all passed on IQ2_XXS for release", "(prompt lookup): agent sessions", "exactly: agent sessions decode",
     "M4 Pro 24 GiB, 46.0", "launcher gives 36–38.", "M4 Pro 24 GiB.†",
+    "One user measured 22 tok/s", "A user measured 22 tok/s", "where llama.cpp takes about 290 s",
+    "97 tok/s with MTP (0.5.0", "file 87 to 90", "3-bit file, while MLX", "limit, against 36–38.",
+    "measured the same day (90.9 vs 69.3 tok/s, release 0.9.2, 8 October 2026; in 0.5.0: 86.2",
+    "context: 8 of 10 tasks twice; llama.cpp 7 and 8",
 )
 NOTE = "† Measured on an M4 Pro 24 GiB before 2026-12-20."
+PAGE_NOTE = "Every M4 Pro 24 GiB number on this page was measured before 2026-12-20."    # a guide with no daggers
+
+
+def note_of(page):
+    return NOTE if page in ("README.md", "site/index.html") else PAGE_NOTE
+
+
 MEM24 = re.compile(r"M4 Pro|M4 PRO")    # every 24 GiB speed in these pages was measured on it
 SPEED = re.compile(r"tok/s|T/S|tokens per second")
 DATED = re.compile(r"†|no longer available")
@@ -99,17 +110,17 @@ class PublicTextTests(unittest.TestCase):
                 self.assertEqual([b[:80] for b in hits if not DATED.search(b)], [], page)
                 self.assertIn(NOTE, flat(page), page)
             else:
-                self.assertIn(NOTE, read(page), page)
-                self.assertLess(read(page).index(NOTE), read(page).index(hits[0]) + len(hits[0]), page)
+                self.assertIn(PAGE_NOTE, read(page), page)
+                self.assertLess(read(page).index(PAGE_NOTE), read(page).index(hits[0]) + len(hits[0]), page)
         for marker in DATED_PLACES:
             found = [(page, b) for page in public_pages() for b in blocks(page) if marker in b]
             self.assertTrue(found, marker)
             for page, block in found:
                 self.assertIn("†", block, marker)
-                self.assertIn(NOTE, flat(page), marker)
+                self.assertIn(note_of(page), flat(page), marker)
 
     def test_memory_page_keeps_the_24gib_note(self):
-        self.assertIn(NOTE, read("docs/MEMORY.md"))      # no block there holds an M4 Pro speed, so nothing else pins it
+        self.assertIn(PAGE_NOTE, read("docs/MEMORY.md"))      # no block there holds an M4 Pro speed, so nothing else pins it
 
     def test_site_first_screen_and_diagram_name_what_runs(self):
         site = read("site/index.html")
@@ -152,6 +163,8 @@ class PublicTextTests(unittest.TestCase):
         native = {c[1].strip(): c[2] for c in (line.split("|") for line in table.split("\n")) if len(c) > 2}
         self.assertIn("Qwen4 graph", native["What runs the model"])
         self.assertIn("Qwen4: M4 Max 48 GiB only", native["Validated on"])
+        self.assertIn("`redlite serve --qwen4` (the default engine)", table)
+        self.assertIn("Qwen4: measured on the M4 Max 48 GiB only", table)
 
     def test_source_quick_starts_clone_first(self):
         clone = "git clone https://github.com/alfofire2/dwarfstar-red-lite && cd dwarfstar-red-lite"

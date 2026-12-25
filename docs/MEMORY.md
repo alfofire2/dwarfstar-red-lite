@@ -37,7 +37,7 @@ intentional.
 
 ## 24 GiB default
 
-† Measured on an M4 Pro 24 GiB before 2026-12-20. That machine is no longer available, so these are dated
+Every M4 Pro 24 GiB number on this page was measured before 2026-12-20. That machine is no longer available, so these are dated
 observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.
 
 For a resident model of 17 GiB or more on a 24 GiB Mac, the launcher starts at 4096 context on the field-validated

@@ -7,7 +7,9 @@ is true today.
 
 Text only, in `README.md`, `site/index.html`, `docs/FINDINGS.md` and `docs/MEMORY.md`, plus their tests. Every changed
 sentence was checked against a file in the repository. Nothing was measured and nothing ran on the GPU. Independent
-reviews checked the items against their sources; their minor findings are under *Reviewers' findings*.
+reviews checked the items against their sources; their minor findings are under *Reviewers' findings*. A second reader
+then made an independent read of the whole diff against the sources (an Opus model, not the author of the text); what
+it found is under *Second reader's findings*.
 
 `tests/test_public_text.py` fails when an old sentence comes back, when a documented `redlite` command no longer
 parses, when the launcher quick start names another file than the one it downloads, when a source quick start loses its
@@ -34,7 +36,7 @@ Item numbers are those of the plan page. Line numbers in the sources are those o
 | 5 | README, Qwen4 paragraph | "stronger coding agent" replaced by the hard-suite record | `docs/REDLITE_DEV86_QWEN4_PLAN.md:11,43-44`, `docs/REDLITE_DEV85_CODING_M4MAX.md:3,97-102` |
 | 6, 7 | README FAQ, site FAQ (visible and JSON-LD) | MLX was measured; Ollama and LM Studio were not | `docs/REDLITE_DEV76_MLX_SAMEDAY.md:14-18`, `benchmarks/m4-dev76-mlx-sameday.json:3,6-31,41` |
 | 8 | README FAQ | written for the Qwen models it runs | `native/redmetal_qwen4.m:1-6` |
-| 9, 10, 11 | README (two places), site fit check for 16 GB | 16 GiB is not measured by the project; one user report exists | `README.md:558-560` |
+| 9, 10, 11 | README (two places), site fit check for 16 GB | 16 GiB is not measured by the project; one user report exists | GitHub issue #80; `docs/WHAT_DID_NOT_WORK.md:346-347` |
 | 12, 13 | README, Correctness; FINDINGS 7 | 60 checks, all passed for release 0.11.0 | `CHANGELOG.md:45-49`, `scripts/regress_m4.sh:89-117` (no skip only on the IQ2_XXS layout) |
 | 14 | README, Limits | the list of checked files | `docs/REDLITE_DEV42_CODER_NEXT.md:25`, `docs/REDLITE_DEV54_QUANT_MIX.md:55`, `docs/REDLITE_DEV58_DENSE_PRECISION.md:65`, `docs/REDLITE_DEV64_48GB.md:92`, `docs/REDLITE_DEV85_CODING_M4MAX.md:67`, `CHANGELOG.md:782` |
 | 15 | README, Problems | a user's M5 report is named | `docs/WHAT_DID_NOT_WORK.md:346` |
@@ -132,7 +134,7 @@ line, except 127,390 and 22 (`docs/REDLITE_DEV65_LONG_CONTEXT_AGENTS.md:35`) and
 
 ## Reviewers' findings
 
-Line numbers are those of the commit that adds this section and the entries in `CHANGELOG.md`.
+Line numbers are those of commit `f3c1c51`.
 
 | # | Where | What it says now | Record that settles it |
 |---|---|---|---|
@@ -153,6 +155,25 @@ Left as it is, not settled here:
 - site:433-441: the diagram's model box and aria-label name the Qwen3 files only (the first screen is G3's).
 - CF2's "12 of 12 harder tasks" (README, site) is another suite, four tasks with three runs each
   (`docs/REDLITE_DEV63_CODER_QUANT_SAMPLING.md:32`), and was not changed.
+
+## Second reader's findings
+
+Line numbers are those of the commit that adds this table.
+
+| # | Public text | What it says now | Record that settles it |
+|---|---|---|---|
+| 1 | site:913; README:582 | the 16 GB user report names the issue, the chip, the file (CF2), the release, the cache and the earlier crash | GitHub issue #80 (the report's body: hardware and model table, summary, sections 1 to 5); `docs/WHAT_DID_NOT_WORK.md:346-347` |
+| 2 | README:287-288; site:618 | the native xhard runs had one draft, llama.cpp two; later native runs with two drafts passed 6 to 10 | `docs/REDLITE_DEV87_ENGINES.md:11-14,20-23`, `benchmarks/m4max-dev87-qwen4-engines.json:8-11`, `docs/REDLITE_DEV87_INDEXER.md:103-115` |
+| 3 | README:183-186 | the hard-suite result names UD-Q4_K_XL on llama.cpp and both temperatures | `docs/REDLITE_DEV86_QWEN4_PLAN.md:43-46,973-975`, `docs/REDLITE_DEV85_CODING_M4MAX.md:90,97-100` |
+| 4 | README:446-448 | the 0.5.0 pair is of different days, 3 October and 30 September | `benchmarks/m4max-48gb-0.5.0.json:4`, `m4max-48gb-0.4.0.json:5-7,25` |
+| 5 | README:448; site:547 | 97 tok/s with MTP is the dev45 build, against 80.6 plain in the same runs | `benchmarks/m4max-48gb-dev45-mtp.json:3-4,15` |
+| 6 | README:434, 436 | the launcher column names `serve --qwen4` and where Qwen4 was measured | `redlite/cli.py:665-667`, `README.md:183-190` |
+| 7 | README:263-264 | llama.cpp's hard-suite runs were UD-Q4_K_XL, 6 of 6 twice in 286 and 291 s | `docs/REDLITE_DEV86_SUBAGENT.md:761-765` |
+| 8 | README:383; site:46, 652 | the MLX comparison names both files and sizes | `docs/REDLITE_DEV76_MLX_SAMEDAY.md:9-11`, `docs/REDLITE_DEV63_CODER_QUANT_SAMPLING.md:78` |
+| 9 | README:380; site:46, 652 | the launcher's 36-38 is dated 2 September 2026 | `benchmarks/m4pro-24gb-sweep-2026-09-02.json:2` |
+| 10 | `docs/MEMORY.md:40`, `docs/FINDINGS.md:13` | the note says it covers the page's M4 Pro numbers, with no dagger | the two pages hold no dagger elsewhere |
+
+The dev45 run is not dated in the text: its record carries no date (git dates its commit, `628f172`, 2026-10-02).
 
 ## Entries for shared files
 
