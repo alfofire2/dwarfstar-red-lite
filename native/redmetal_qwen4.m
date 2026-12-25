@@ -1348,6 +1348,7 @@ int rl_qwen4_metal_state_load(rl_qwen4 *m, int with_mtp, FILE *f, uint64_t bytes
 int rl_qwen4_metal_to_cpu(rl_qwen4 *m, char *error, size_t cap) {
     Q4Metal *g = m && m->metal ? (__bridge Q4Metal *)m->metal : nil;
     if (!g) { snprintf(error, cap, "the Qwen4 Metal backend is not open"); return 0; }
+    if (!q4m_kv_drain(g, error, cap)) return 0;   /* dev88: the MTP block's K/V steps in flight still write its rows */
     const rl_qwen4_info *in = &m->info;
     const size_t P = g->position, kvw = (size_t)in->n_head_kv * in->head_dim, D = in->idx_dim, W = (size_t)in->hc * in->hidden;
     for (uint32_t l = 0; l < in->n_layer + (in->has_mtp ? 1u : 0u); ++l) {

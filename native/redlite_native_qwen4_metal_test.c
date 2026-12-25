@@ -398,6 +398,24 @@ static int mtp_check(const char *path, const rl_qwen4_fixture *fx, uint32_t cach
         }
         printf("redlite-qwen4 Metal MTP draft head (expert cache %u MiB): OK (a prefix of %u of %d rows: its logits are the full head's, argmax %u, one-shot)\n", cache_mib, half, VOCAB, arg);
     }
+    {   /* dev88: the copy to the reference waits for the block's K/V steps still in flight */
+        const rl_qwen4_info *in = rl_qwen4_get_info(m);
+        const char *sw = getenv("RL_QWEN4_MTP_KV");
+        const uint32_t want = sw && atoi(sw) == 0 ? 0u : 2u;
+        const size_t kvw = (size_t)in->n_head_kv * in->head_dim, at = (size_t)m->layers[LAYERS].index * in->context * kvw, n = STEPS * kvw;
+        float *rows = (float *)malloc(n * sizeof(float));
+        rl_qwen4_metal_stats s0, s1;
+        int ok = rows && rl_qwen4_metal_mtp_step(m, hs_last_h, 5u, STEPS - 2u, NULL, NULL, NULL, err, sizeof(err)) &&
+                 rl_qwen4_metal_mtp_step(m, hs_last_h, 7u, STEPS - 1u, NULL, NULL, NULL, err, sizeof(err));
+        rl_qwen4_metal_get_stats(m, &s0);
+        ok = ok && rl_qwen4_metal_to_cpu(m, err, sizeof(err));
+        rl_qwen4_metal_get_stats(m, &s1);
+        if (ok) memcpy(rows, m->kcache + at, n * sizeof(float));
+        ok = ok && s0.mtp_kv_inflight == want && s1.mtp_kv_inflight == 0u && rl_qwen4_metal_to_cpu(m, err, sizeof(err)) &&
+             memcmp(rows, m->kcache + at, n * sizeof(float)) == 0;
+        free(rows);
+        if (!ok) { fprintf(stderr, "qwen4 metal test failed: copy with MTP K/V steps in flight: %u before (want %u), %u after (%s)\n", s0.mtp_kv_inflight, want, s1.mtp_kv_inflight, err); goto out; }
+    }
     rl_qwen4_metal_get_stats(m, &st);
     printf("redlite-qwen4 Metal MTP test (expert cache %u MiB): OK (%d positions, the block from each backend's own trunk residual: router ids equal,\n"
            "  logits %.2e, residual %.2e of the largest value (bound %.0e); an overwritten draft position and a reset bit-identical;\n"
