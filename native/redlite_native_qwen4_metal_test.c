@@ -677,6 +677,217 @@ out:
     return rc;
 }
 
+/*
+ * dev88: the state that grows (RL_QWEN4_GROW). The same calls on a session whose state has the whole context from the
+ * start and on one that starts with 8 positions and grows by 8: chunks, MTP fills, steps, verify passes that straddle a
+ * grow, a grow with two K/V steps of the MTP block in flight, a rewind to a mark taken before grows, a saved state loaded
+ * after a restart, the last position of a context that is no multiple of the step. Every logits row (the MTP block's too)
+ * and the saved state must be the same bits.
+ */
+/* bytes of one attention layer's K, V, raw keys and pooled blocks at a capacity, spare rows included */
+static uint64_t layer_bytes(const rl_qwen4_fixture *fx, uint32_t cap, uint32_t elem) {
+    return 2ull * (cap + 32u) * fx->n_head_kv * fx->head_dim * elem + 4ull * cap * fx->idx_dim + 4ull * (cap / fx->kpool + 33u) * fx->idx_dim;
+}
+enum { G_CTX = 45, G_ROWS = 54 };
+typedef struct {
+    float lg[G_ROWS][VOCAB];                 /* every logits row of the run, in call order */
+    uint32_t n, fly[2];                      /* rows; MTP K/V steps in flight before and after the reserve */
+    char *blob; size_t len;                  /* the state saved at position 22, the MTP rows too */
+    rl_qwen4_metal_stats save, end;
+} grow_run;
+
+static int grow_once(const char *path, const char *step, grow_run *o) {
+    static float hs[STEPS][W], hh[3 * W], lg3[3 * VOCAB];
+    char err[512] = "";
+    rl_qwen4 *m = NULL;
+    rl_qwen4_metal_stats st;
+    uint32_t toks[G_CTX], v[3];
+    int rc = 1;
+    for (uint32_t i = 0; i < G_CTX; ++i) toks[i] = test_token(i);
+    for (uint32_t i = 0; i < STEPS; ++i) for (uint32_t j = 0; j < W; ++j) hs[i][j] = 0.25f * sinf((float)(i * 31u + j) * 0.37f);
+    memset(o, 0, sizeof(*o));
+    setenv("RL_QWEN4_GROW", step, 1);
+#define GFAIL(...) do { fprintf(stderr, "qwen4 metal test failed: state growth, step %s: ", step); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); goto out; } while (0)
+#define G(call) do { if ((call) != 1) GFAIL("%s: %s", #call, err); } while (0)
+#define ROW (o->lg[o->n++])
+#define OPEN() do { G(rl_qwen4_open(path, NULL, G_CTX, 4, &m, err, sizeof(err))); G(rl_qwen4_metal_open(m, 64u, err, sizeof(err))); } while (0)
+#define CHUNK(from, n) G(rl_qwen4_metal_prefill(m, toks + (from), (n), ROW, NULL, err, sizeof(err)))
+#define FILL(from, n) G(rl_qwen4_metal_mtp_fill(m, hs[from], toks + (from), (n), (from), err, sizeof(err)))
+#define STEPS_TO(from, to) for (uint32_t i = (from); i < (to); ++i) G(rl_qwen4_metal_step(m, toks[i], ROW, NULL, err, sizeof(err)))
+#define DRAFTS(from, to) for (uint32_t i = (from); i < (to); ++i) G(rl_qwen4_metal_mtp_step(m, hs[i], toks[i], i, ROW, NULL, NULL, err, sizeof(err)))
+    OPEN();
+    rl_qwen4_metal_get_stats(m, &st);
+    if (!st.verify3 || !st.gpu_select) GFAIL("the three-row verify or the GPU block choice is off");
+    CHUNK(0u, 5u); FILL(0u, 5u);
+    CHUNK(5u, 7u); FILL(5u, 7u);                                                        /* 8 -> 16 */
+    G(rl_qwen4_metal_mark(m, err, sizeof(err)));
+    for (uint32_t i = 12u; i < 14u; ++i) G(rl_qwen4_metal_mtp_step(m, hs[i], toks[i], i, NULL, NULL, NULL, err, sizeof(err)));
+    rl_qwen4_metal_get_stats(m, &st); o->fly[0] = st.mtp_kv_inflight;
+    G(rl_qwen4_metal_reserve(m, 17u, err, sizeof(err)));                                /* 16 -> 24, two K/V steps in flight */
+    rl_qwen4_metal_get_stats(m, &st); o->fly[1] = st.mtp_kv_inflight;
+    CHUNK(12u, 5u);
+    DRAFTS(14u, 17u);                                                                  /* they read rows 12 and 13 */
+    STEPS_TO(17u, 23u);
+    v[0] = toks[23]; v[1] = (toks[24] + 1u) % VOCAB;
+    G(rl_qwen4_metal_verify(m, v, 2u, lg3, hh, err, sizeof(err)));                       /* 24 -> 32: rows 23 and 24 */
+    for (uint32_t r = 0; r < 2u; ++r) memcpy(ROW, lg3 + r * VOCAB, VOCAB * sizeof(float));
+    G(rl_qwen4_metal_take_back(m, 1u, err, sizeof(err)));
+    STEPS_TO(24u, 31u);
+    v[0] = toks[31]; v[1] = (toks[32] + 1u) % VOCAB; v[2] = (toks[33] + 1u) % VOCAB;
+    G(rl_qwen4_metal_verify(m, v, 3u, lg3, hh, err, sizeof(err)));                       /* 32 -> 40: rows 31, 32 and 33 */
+    for (uint32_t r = 0; r < 3u; ++r) memcpy(ROW, lg3 + r * VOCAB, VOCAB * sizeof(float));
+    G(rl_qwen4_metal_take_back(m, 2u, err, sizeof(err)));
+    FILL(17u, 15u); DRAFTS(32u, 33u); STEPS_TO(32u, 34u);
+    G(rl_qwen4_metal_rewind(m, err, sizeof(err)));                                      /* to 12, marked at capacity 16 */
+    for (uint32_t i = 12u; i < G_CTX; ++i) toks[i] = test_token(i + 11u);
+    CHUNK(12u, 9u); FILL(12u, 9u); STEPS_TO(21u, 22u);
+    {
+        FILE *f = open_memstream(&o->blob, &o->len);
+        const int ok = f && rl_qwen4_metal_state_save(m, 1, f, err, sizeof(err));
+        if (f) fclose(f);
+        if (!ok) GFAIL("save: %s", err);
+    }
+    rl_qwen4_metal_get_stats(m, &o->save);
+    rl_qwen4_metal_close(m); rl_qwen4_close(m); m = NULL;
+    OPEN();                                                                            /* a restart: capacity 8 again */
+    {
+        FILE *f = fmemopen(o->blob, o->len, "rb");
+        const int ok = f && rl_qwen4_metal_state_load(m, 1, f, o->len, err, sizeof(err));   /* 8 -> 24 */
+        if (f) fclose(f);
+        if (!ok) GFAIL("load: %s", err);
+    }
+    G(rl_qwen4_metal_reserve(m, 25u, err, sizeof(err)));                                /* 24 -> 32 before the block's first pass */
+    DRAFTS(22u, 24u);                                                                  /* they read the block's loaded rows 0 to 21 */
+    STEPS_TO(22u, (uint32_t)G_CTX);                                                    /* -> 40 -> 45 */
+    if (rl_qwen4_metal_step(m, toks[0], lg3, NULL, err, sizeof(err)) || !strstr(err, "is full")) GFAIL("a step past the context: %s", err);
+    rl_qwen4_metal_get_stats(m, &o->end);
+    if (o->n != G_ROWS) GFAIL("%u logits rows, not %d", o->n, G_ROWS);
+    rc = 0;
+out:
+    if (m) { rl_qwen4_metal_close(m); rl_qwen4_close(m); }
+    return rc;
+#undef GFAIL
+#undef G
+#undef ROW
+#undef OPEN
+#undef CHUNK
+#undef FILL
+#undef STEPS_TO
+#undef DRAFTS
+}
+
+/* RL_QWEN4_GROW as the run found it, put back on every way out of the two tests */
+typedef struct { char v[32]; int set; } grow_env;
+static grow_env grow_env_get(void) {
+    const char *e = getenv("RL_QWEN4_GROW");
+    grow_env s = { "", e != NULL };
+    if (e) snprintf(s.v, sizeof(s.v), "%s", e);
+    return s;
+}
+static void grow_env_put(const grow_env *s) {
+    if (s->set) setenv("RL_QWEN4_GROW", s->v, 1); else unsetenv("RL_QWEN4_GROW");
+}
+
+static int grow_check(const char *path, const rl_qwen4_fixture *fx) {
+    static grow_run a, b;
+    CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
+    const grow_env was = grow_env_get();
+    const char *kv = getenv("RL_QWEN4_MTP_KV");
+    const uint32_t fly = kv && atoi(kv) == 0 ? 0u : 2u;
+    memset(&a, 0, sizeof(a)); memset(&b, 0, sizeof(b));
+    int rc = 1;
+#define GFAIL(...) do { fprintf(stderr, "qwen4 metal test failed: state growth (pooled blocks of %u): ", fx->kpool); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); goto out; } while (0)
+    if (grow_once(path, "0", &a) || grow_once(path, "8", &b)) goto out;
+    const uint32_t elem = b.save.kv_f16 ? 2u : 4u;
+    if (a.save.state_grows != 0u || a.save.state_positions != G_CTX) GFAIL("step 0: %u grows, room for %u positions", a.save.state_grows, a.save.state_positions);
+    if (b.save.state_grows != 4u || b.save.state_positions != 40u) GFAIL("step 8: %u grows (want 4), room for %u positions (want 40) at the save", b.save.state_grows, b.save.state_positions);
+    if (b.end.state_grows != 4u || b.end.state_positions != G_CTX) GFAIL("step 8: %u grows (want 4), room for %u positions (want %d) at the end", b.end.state_grows, b.end.state_positions, G_CTX);
+    if (a.fly[0] != fly || a.fly[1] != fly || b.fly[0] != fly || b.fly[1] != 0u)
+        GFAIL("MTP K/V steps in flight around the reserve: %u, %u at step 0 (want %u, %u), %u, %u at step 8 (want %u, 0)", a.fly[0], a.fly[1], fly, fly, b.fly[0], b.fly[1], fly);
+    for (uint32_t r = 0; r < G_ROWS; ++r)
+        if (memcmp(a.lg[r], b.lg[r], sizeof(a.lg[r])) != 0) GFAIL("logits row %u of %d differs from the session with the whole context", r, G_ROWS);
+    if (a.len != b.len || memcmp(a.blob, b.blob, a.len) != 0) GFAIL("the saved states differ (%zu and %zu bytes)", a.len, b.len);
+    if (a.save.kept_buffers != b.save.kept_buffers) GFAIL("%u buffers kept, %u at step 0", b.save.kept_buffers, a.save.kept_buffers);
+    if (b.save.state_bytes != (N_ATT + 1u) * layer_bytes(fx, 40u, elem))
+        GFAIL("%llu bytes of state at 40 positions, not %llu", (unsigned long long)b.save.state_bytes, (unsigned long long)((N_ATT + 1u) * layer_bytes(fx, 40u, elem)));
+    printf("redlite-qwen4 Metal state growth test (pooled blocks of %u): OK (step 8 in a context of %d, 4 grows and 4 more after a restart, %d logits rows and\n"
+           "  the %zu bytes saved at 22 bit-identical to the whole context at open; two MTP K/V steps in flight waited for; %llu bytes of state at 40 positions)\n",
+           fx->kpool, G_CTX, G_ROWS, a.len, (unsigned long long)b.save.state_bytes);
+    rc = 0;
+out:
+#undef GFAIL
+    grow_env_put(&was);
+    free(a.blob); free(b.blob);
+    a.blob = b.blob = NULL;
+    return rc;
+}
+
+/* dev88: a grow that fails, before it changes anything or half-way: the error says so, the session stays where it was and
+ * goes on within its capacity, and the next grow completes with the same bits and no buffer left behind */
+static int grow_fail_check(const char *path, const rl_qwen4_fixture *fx) {
+    static const char *const hook[][2] = {{"RL_QWEN4_GROW_MAX", "16"}, {"RL_QWEN4_GROW_FAIL", "1"}, {"RL_QWEN4_GROW_FAIL", "3"}, {"RL_QWEN4_GROW_FAIL", "6"}};
+    static float ref[VOCAB], lg[VOCAB];
+    char err[512] = "";
+    rl_qwen4 *m = NULL;
+    rl_qwen4_metal_stats st;
+    uint32_t toks[G_CTX], kept = 0;
+    int rc = 1;
+    for (uint32_t i = 0; i < G_CTX; ++i) toks[i] = test_token(i);
+    CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
+    const grow_env was = grow_env_get();
+    const char *at = "none", *val = "";
+#define GFAIL(...) do { fprintf(stderr, "qwen4 metal test failed: state growth failure (%s=%s): ", at, val); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); goto out; } while (0)
+#define G(call) do { if ((call) != 1) GFAIL("%s: %s", #call, err); } while (0)
+#define OPEN() do { G(rl_qwen4_open(path, NULL, G_CTX, 4, &m, err, sizeof(err))); G(rl_qwen4_metal_open(m, 64u, err, sizeof(err))); } while (0)
+#define CLOSE() do { rl_qwen4_metal_close(m); rl_qwen4_close(m); m = NULL; } while (0)
+    setenv("RL_QWEN4_GROW", "0", 1);
+    OPEN();
+    G(rl_qwen4_metal_prefill(m, toks, 12u, lg, NULL, err, sizeof(err)));
+    G(rl_qwen4_metal_prefill(m, toks + 12, 4u, lg, NULL, err, sizeof(err)));
+    G(rl_qwen4_metal_step(m, toks[16], ref, NULL, err, sizeof(err)));
+    rl_qwen4_metal_get_stats(m, &st);
+    kept = st.kept_buffers;
+    CLOSE();
+    setenv("RL_QWEN4_GROW", "8", 1);
+    for (size_t i = 0; i < sizeof(hook) / sizeof(hook[0]); ++i) {
+        at = hook[i][0]; val = hook[i][1];
+        OPEN();
+        G(rl_qwen4_metal_prefill(m, toks, 12u, lg, NULL, err, sizeof(err)));                       /* 8 -> 16 */
+        rl_qwen4_metal_get_stats(m, &st);
+        /* no pass of the MTP block has run: only the trunk's rows were copied */
+        const uint64_t trunk = N_ATT * layer_bytes(fx, 8u, st.kv_f16 ? 2u : 4u);
+        if (st.mtp != 1u || st.state_copied != trunk) GFAIL("MTP %u, %llu bytes copied, not %llu", st.mtp, (unsigned long long)st.state_copied, (unsigned long long)trunk);
+        setenv(at, val, 1);
+        if (rl_qwen4_metal_prefill(m, toks + 12, 8u, lg, NULL, err, sizeof(err)) != 0 || strcmp(err, "attention cache allocation failed (24 positions)") != 0) GFAIL("a chunk past the capacity: %s", err);
+        rl_qwen4_metal_get_stats(m, &st);
+        if (rl_qwen4_metal_position(m) != 12u || st.state_positions != 16u || st.state_grows != 1u)
+            GFAIL("after the failure: position %u, room for %u positions, %u grows", rl_qwen4_metal_position(m), st.state_positions, st.state_grows);
+        if (rl_qwen4_metal_reserve(m, 1000u, err, sizeof(err)) != 0 || strcmp(err, "attention cache allocation failed (45 positions)") != 0) GFAIL("a reserve of the whole context: %s", err);
+        G(rl_qwen4_metal_prefill(m, toks + 12, 4u, lg, NULL, err, sizeof(err)));                   /* the conversation goes on within its capacity */
+        unsetenv(at);
+        G(rl_qwen4_metal_reserve(m, 1000u, err, sizeof(err)));
+        rl_qwen4_metal_get_stats(m, &st);
+        if (st.state_positions != G_CTX) GFAIL("room for %u positions after the reserve", st.state_positions);
+        G(rl_qwen4_metal_step(m, toks[16], lg, NULL, err, sizeof(err)));
+        if (memcmp(lg, ref, sizeof(lg)) != 0) GFAIL("the step after the failure differs");
+        rl_qwen4_metal_get_stats(m, &st);
+        if (st.kept_buffers != kept) GFAIL("%u buffers kept, not %u", st.kept_buffers, kept);
+        CLOSE();
+    }
+    printf("redlite-qwen4 Metal state growth failure test: OK (pooled blocks of %u; refused at 24 positions, or no memory for the 1st, 3rd or 6th buffer: the session\n"
+           "  goes on at its capacity, the next grow completes, the next logits bit-identical, no buffer left behind)\n", fx->kpool);
+    rc = 0;
+out:
+#undef GFAIL
+#undef G
+#undef OPEN
+#undef CLOSE
+    grow_env_put(&was);
+    unsetenv("RL_QWEN4_GROW_MAX"); unsetenv("RL_QWEN4_GROW_FAIL");
+    if (m) { rl_qwen4_metal_close(m); rl_qwen4_close(m); }
+    return rc;
+}
+
 /* dev87: a state stream saved at one K/V precision is refused at the other, the session untouched; the half stream is
  * smaller by two bytes per K and V value */
 static int precision_check(const char *path, const rl_qwen4_fixture *fx) {
@@ -1188,11 +1399,14 @@ static int suite(void) {
     with_verify.idx_top_k = 32u;
     rl_qwen4_fixture verify_fused = with_verify;   /* 512-column down rows: the fused expert write, as the real files */
     verify_fused.ffn = 512u;
+    rl_qwen4_fixture grow4 = with_verify;   /* dev88: the real files' pooled blocks and head size */
+    grow4.kpool = 4u; grow4.head_dim = 256u;
     const int rc2 = rc || verify_check(path, &with_verify, 64u, 1u) || verify_check(path, &verify_fused, 64u, 1u) ||
                     verify_check(path, &with_verify, 64u, 2u) || verify_check(path, &verify_fused, 64u, 2u) ||
                     mark_check(path, &fixture, 13u) || mark_check(path, &kpool4, 13u) ||
                     state_check(path, &fixture, 64u, 0, 21u) || state_check(path, &kpool4, 64u, 0, 21u) ||
-                    state_check(path, &with_verify, 64u, 1, 21u) || state_check(path, &with_mtp, 64u, 1, 13u);
+                    state_check(path, &with_verify, 64u, 1, 21u) || state_check(path, &with_mtp, 64u, 1, 13u) ||
+                    grow_check(path, &with_verify) || grow_check(path, &grow4) || grow_fail_check(path, &with_verify) || grow_fail_check(path, &grow4);
     rl_qwen4_fixture r4_64 = with_verify, r4_128 = with_verify;   /* state rows of 64 (the other checks') and of 128 (the real files') */
     r4_128.d_state = 128u;
     const int rc3 = rc2 || r4_check(path, &r4_64) || r4_check(path, &r4_128) || idx_check(path, &fixture) || idx_check(path, &head256) ||
