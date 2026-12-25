@@ -544,6 +544,13 @@ them.
 - **A `tests` package in the user site-packages hides the repository's `tests/` (dev88 F1, trap).** On the development
   Mac `python3 -m unittest tests.NAME` cannot import any test module; `PYTHONNOUSERSITE=1` does, and `make test` uses
   discover and is not affected.
+- Keeping the stream alive during a tool call by calling `sse_ping` from the capture branch alone is wrong: text writes
+  did not update `last_ms`, so a ping goes out at the start of every call that follows more than `ping_ms` of text
+  (1 ping instead of none in `test_no_ping_when_text_went_out_less_than_ping_ms_ago`, scratch build, 2026-12-25).
+  Every byte sent now updates it, in `sse_send`.
+- A shell block meant to be pasted must have no inline comments: interactive zsh, the macOS default, does not treat `#`
+  as a comment, and the Claude Code recipe's first block set no variable there (an apostrophe in a comment left a quote
+  open; `zsh -f -i`, 2026-12-25).
 
 ## Not reached, blocked or not attempted
 

@@ -134,7 +134,8 @@ chunk. With `stream_options: {"include_usage": true}` one more chunk follows it,
 before `data: [DONE]`. `stream_options` of any other shape is ignored.
 
 Tests, against the fake backend: the A4 block of `tests/test_native_server_clients.py`, and one more condition in the
-server's `--selftest`. The Qwen4 server's moved line is in no test: it needs a model.
+server's `--selftest`. The Qwen4 server's moved line is pinned only by a test that reads the source; no check on a model looks at
+`message_start`.
 
 ## A5. Model information and health
 
@@ -241,9 +242,9 @@ Not covered:
 
 Tests, against the fake backend: the A7 block of `tests/test_native_server_clients.py` (a client that leaves a request
 that is not streamed, one that leaves a tool call being written, one that leaves during the prefill, one that never
-reads). The Qwen4 server's part is **implemented, not tested**: it compiles, one test reads its source, and
-`scripts/dev/qwen4_server_check.py MODEL --ple TABLE --disconnect [--mtp]` is the check on a model, which has not been
-run.
+reads). On a model the Qwen4 server's part was checked with
+`scripts/dev/qwen4_server_check.py MODEL --ple TABLE --disconnect` (see "Checks on a model"). A resumed prefill with a
+`--batch` other than the default was not run on a model.
 
 ## A8. SDK suite and Claude Code
 
@@ -276,69 +277,47 @@ apostrophe of the first one left a quote open.
 
 Implemented: A1, A2, A3, A4, A5, A6, A7, A8. A1 to A7 are implemented and tested without a model on the core both
 servers share. The real servers' own lines (messages, the `max_tokens` rule, the count callbacks, the backend fields,
-the interrupted prefill) compile and are checked on a model only by the integrator's steps of the plan page. The
+the interrupted prefill) compile; which of them ran on a model is under "Checks on a model". The
 Qwen3-Next server says nothing while it reads a prompt and does not notice there that its client left. Images are not
 read. Claude Code's limit of about 600 s remains. Whether Claude Code compacts on the overflow message is open until the
 integrator's run. Nothing was measured on 24 GiB.
 
-Tested without a model, on the Apple M4 Max: the protocol tests above, all
-`tests/test_native_server*.py`, `make test`, the build of the two real servers, and on 2026-12-25 one
-`scripts/dev/local_ci.sh` at the A5 code commit (`LOCAL CI: PASS`; its sanitizer step runs the server tests against an
-ASan and UBSan build of the fake server, so all of A1 to A5 went through it). A6 had the same run at its code commit
-`7de01e5` on 2026-12-25 (`LOCAL CI: PASS`), A7 at `e6d8ee0` on 2026-12-25 (`LOCAL CI: PASS`), and A8 at `3842b64` on
-2026-12-25 (`LOCAL CI: PASS`). Not run: a real
-model, a real client, and so the Qwen4 server's part of A7 on a model.
-Nothing was measured.
+Tested without a model, on the Apple M4 Max 48 GiB, on 2026-12-25, on the branch after `main` was merged into it, at
+`482be81`: `ruff` (both CI lines), all `tests/test_native_server*.py`, `make test` (409 tests, `OK`, 15 skipped),
+`scripts/dev/local_ci.sh` (`LOCAL CI: PASS`), and the SDK suite (15 tests, `OK`, none skipped; openai 3.76.1,
+anthropic 2.25.0). Not run: an agent client (Claude Code, pi) against either server, so the integrator's step 3 of the
+plan page is open, and step 2's short chat with `max_tokens` 32000 at a context of 4096.
+
+## Checks on a model
+
+Apple M4 Max 48 GiB, 2026-12-25, binaries of `482be81`, one job at a time. Qwen4: ISTA-DASLab IQ3_S with the n-gram
+table of Unsloth's UD-Q4_K_XL. Qwen3-Next: Bartowski IQ2_XXS. These are pass or fail checks, not measurements.
+
+| Command | Result |
+| --- | --- |
+| `qwen4_server_check.py MODEL --ple TABLE --mtp` | `QWEN4 SERVER CHECK: YES (--mtp --mtp-depth 1)` |
+| `qwen4_server_check.py MODEL --ple TABLE --disconnect` | `QWEN4 DISCONNECT CHECK: YES`; worker free 1.0 s after the client left, the retry reused 2048 of 15400 tokens and answered as a cold server |
+| `... --disconnect --mtp --mtp-depth 2` | `YES`; worker free after 5.2 s (the check allows 6), 6144 of 15400 reused, same answer |
+| `... --state --mtp` | `QWEN4 STATE CHECK: YES (--mtp --mtp-depth 1)` |
+| `regress_m4.sh MODEL --quick` (Qwen3-Next) | `pass=57 fail=0 skip=1`; skipped `generate.mtp_greedy`, because the worktree has no `models/` folder with the MTP head |
+
+No `count_tokens` answer was compared on a model, and the `message_start` usage, the overflow message, `/v1/models`
+fields and the pings of the two real servers were not looked at there.
+
+## For the release
+
+Public sentences that become false once this is released (line numbers at this branch; `README.md` and `site/` are not
+edited here because pull requests of the owner are open on them):
+
+- `README.md` 196-197: "no images, no token counting; tried with one Claude Code task, not with an Anthropic SDK
+  client". Token counting exists. Images are still not read, but no longer refused: a line of text stands for them. The
+  Anthropic SDK ran against the server core with the fake backend, not against a model.
+- `site/index.html` 48 (structured data): "without images or token counting".
+- `site/index.html` 569-570: "without images or token counting (tried with one Claude Code task, on Qwen4)".
+- `docs/REDLITE_DEV86_SUBAGENT.md` 744-745: "no images, no token counting; tried with one Claude Code task only, no
+  Anthropic SDK client".
 
 ## Entries for shared files
 
-### CHANGELOG.md
-
-- Both native servers ping a streaming client while the model writes a tool call; the Qwen3-Next server now pings too
-  (every 10 s of silence).
-- Images, documents and unknown content blocks no longer fail a request on the native servers: the model reads a line
-  saying that they were left out. Bodies may have 32 MiB (8 before), `\u0000` in a string is read as U+FFFD, and a
-  refused request leaves a line in the server's log.
-- A prompt that does not fit now answers `prompt is too long: N tokens > M maximum`, the wording Claude Code's
-  documentation lists for compaction; `redlite-server` no longer refuses a request whose `max_tokens` goes past the
-  context: the answer stops at its end, as on the Qwen4 server; the Qwen4 server accepts the efforts minimal, medium
-  and max.
-- `/v1/messages` usage separates reused prompt tokens (`cache_read_input_tokens`) from new ones: `input_tokens` alone is
-  no longer the whole prompt; `stream_options.include_usage` is honoured.
-- `/v1/models` reports `context_length`, `max_completion_tokens` (the context) and `default_max_tokens`,
-  `GET /v1/models/ID` exists, `/health` reports version, model, context, queue length and whether a request runs (still
-  without a key).
-- `POST /v1/messages/count_tokens` on both native servers, with the server's own template and tokenizer.
-- A client that disconnects is noticed within 250 ms of generation on every path, and one that stops reading is dropped
-  after 30 s. The Qwen4 server stops reading a prompt when its client leaves, and the same request again goes on from
-  there.
-- `tests/test_native_server_sdk.py` runs the official OpenAI and Anthropic SDKs against the server core.
-
-### CLAUDE.md
-
-In the Commands block:
-
-```bash
-curl -s localhost:8080/health   # dev88: status, version, model, context, loaded, queued, running
-python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --disconnect [--mtp]   # dev88: a client leaves while its prompt is read, the retry reuses it
-bash scripts/dev/sdk_venv.sh   # dev88: .deps/venv-sdk with the pinned openai and anthropic SDKs (downloads them from PyPI)
-PYTHONPATH=. .deps/venv-sdk/bin/python -m unittest discover -s tests -p 'test_native_server_sdk.py' -v   # dev88: both SDKs against the server core (fake backend)
-```
-
-### docs/WHAT_DID_NOT_WORK.md
-
-- Keeping the stream alive during a tool call by calling `sse_ping` from the capture branch alone is wrong: text writes
-  did not update `last_ms`, so a ping goes out at the start of every call that follows more than `ping_ms` of text
-  (1 ping instead of none in `test_no_ping_when_text_went_out_less_than_ping_ms_ago`, scratch build, 2026-12-25).
-  Every byte sent now updates it, in `sse_send`.
-- A shell block meant to be pasted must have no inline comments: interactive zsh, the macOS default, does not treat `#`
-  as a comment, and the Claude Code recipe's first block set no variable there (an apostrophe in a comment left a quote
-  open; `zsh -f -i`, 2026-12-25).
-
-### docs/README.md
-
-One row in "Start here":
-
-| Document | What it covers |
-|---|---|
-| [REDLITE_DEV88_CLIENTS.md](REDLITE_DEV88_CLIENTS.md) | The native servers and agent clients (dev88): pings during tool calls, placeholders for images, the overflow error, usage, model information, token counting, disconnects, the official SDKs against the server core, the Claude Code recipe |
+Moved on 2026-12-25 into `CHANGELOG.md`, `CLAUDE.md`, `docs/WHAT_DID_NOT_WORK.md`, `docs/ROADMAP.md` and
+`docs/README.md`.
