@@ -11,6 +11,8 @@
 # of them then 6 decoded (the block choice drops blocks from position 2051 on). The CPU reference makes the second one
 # take about 20 minutes on the M4 Max. dev87: the 2545 ids twice more, in chunks of 1000 (the third chunk crosses position
 # 2051 and is split) and of 2048 (the server's default), about 20 minutes each.
+# dev88: with RL_QWEN4_GROW=N in the environment (the state grows in steps of N positions) the run fails when nothing grew
+# (1024 with --long).
 # These are Red Lite's own Metal kernels on a real model. On the M4 Max under macOS 27.0.1 such runs have panicked the
 # GPU driver (IOGPUFamily): run it with no other GPU work and nothing unsaved.
 # Needs: bash scripts/build_qwen4.sh
@@ -29,11 +31,15 @@ mkdir -p "$OUT"
 PLE=()
 if [[ -n "${REDLITE_QWEN4_PLE:-}" ]]; then PLE=(--ple "$REDLITE_QWEN4_PLE"); fi
 fail=0
+GROW="${RL_QWEN4_GROW:-0}"; grown=0   # dev88: with a small step the state must grow somewhere in the run
+if (( GROW > 0 )); then export RL_QWEN4_GROW_LOG=1; fi
+count_grows() { if (( GROW > 0 )); then grown=$(( grown + $(grep -c '^\[redlite-qwen4\] state grown' "$1") )); fi; }
 
 parity() {   # name, ids, extra arguments
   local name="$1" ids="$2"; shift 2
   "$BIN" metal-parity "$MODEL" --tokens "$ids" --cache-mib "$CACHE" --threads "$THREADS" ${PLE[@]+"${PLE[@]}"} "$@" > "$OUT/$name.log" 2>&1
   local rc=$? line
+  count_grows "$OUT/$name.log"
   line="$(grep '^metal-parity:' "$OUT/$name.log" | tail -1)"
   echo "qwen4.$name: ${line:-no result (exit $rc): $(tail -1 "$OUT/$name.log")}"
   grep -E '^(ms per token|expert cache)' "$OUT/$name.log" | sed 's/^/  /'
@@ -56,6 +62,7 @@ fi
 gen() {   # name, extra arguments: the answer on stdout, the run's own numbers in the log
   "$BIN" generate "$MODEL" --prompt "$PROMPT" --chat --max-tokens 32 --threads "$THREADS" ${PLE[@]+"${PLE[@]}"} "${@:2}" \
     > "$OUT/$1.txt" 2> "$OUT/$1.err" || { echo "qwen4.$1: generate failed: $(tail -1 "$OUT/$1.err")"; fail=1; }
+  count_grows "$OUT/$1.err"
   sed 's/^/  /' "$OUT/$1.err"
 }
 gen gen_cpu
@@ -73,6 +80,7 @@ if (( CACHE >= 17408 )); then
   verify() {   # name, ids, depth
     "$BIN" metal-parity "$MODEL" --tokens "$2" --verify --mtp-depth "$3" --cache-mib "$MTP_CACHE" --threads "$THREADS" ${PLE[@]+"${PLE[@]}"} > "$OUT/$1.log" 2>&1
     local rc=$? line
+    count_grows "$OUT/$1.log"
     line="$(grep '^MTP verify' "$OUT/$1.log" | tail -1)"
     echo "qwen4.$1: ${line:-no result (exit $rc): $(tail -1 "$OUT/$1.log")}"
     [[ $rc -eq 0 && "$line" == *": OK:"* ]] || fail=1
@@ -92,5 +100,9 @@ if (( CACHE >= 17408 )); then
   else
     echo "qwen4.metal_mtp2_greedy: DIFFERENT"; echo "  Metal         $(tr '\n' ' ' < "$OUT/gen_metal.txt")"; echo "  Metal depth 2 $(tr '\n' ' ' < "$OUT/gen_metal_mtp2.txt")"; fail=1
   fi
+fi
+if (( GROW > 0 )); then
+  if (( grown > 0 )); then echo "qwen4.state_grow: OK ($grown grows at RL_QWEN4_GROW=$GROW)"
+  else echo "qwen4.state_grow: NONE (nothing grew at RL_QWEN4_GROW=$GROW: use --long or a smaller step)"; fail=1; fi
 fi
 exit $fail
