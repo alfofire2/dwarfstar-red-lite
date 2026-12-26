@@ -10,7 +10,7 @@
  *                        [--mtp [--mtp-depth N] [--mtp-pmin P] [--mtp-pmin1 P]]
  *                        [--max-tokens N] [--temperature T] [--top-k K] [--top-p P] [--min-p M]
  *                        [--presence-penalty P] [--frequency-penalty F] [--queue N] [--no-reuse] [--threads N]
- *                        [--api-key-file FILE] [--state-dir DIR [--state-max-mib N]]
+ *                        [--api-key-file FILE] [--state-dir DIR [--state-max-mib N]] [--idle-unload S]
  *
  * One request at a time (the core's FIFO queue). The prompt is the request rendered with Qwen4's template; thinking is on
  * unless the request sets reasoning_effort "off"/"none" or chat_template_kwargs.enable_thinking false, and comes back as
@@ -92,6 +92,10 @@ typedef struct {
     rl_server_emit_fn emit;      /* the running request's: called with no bytes after each prefill chunk (rl_server_config.ping_ms) */
     void *sink;
     int32_t user_id;             /* the id of "user" (the first user turn is <|im_start|> user), -1 when the vocabulary has none */
+    /* dev88: what q4_load opens, again after each --idle-unload (m and info are NULL in between) */
+    const char *model, *ple;
+    uint32_t context, threads, cache_mib;
+    struct stat files[2];        /* model and ple as they were at start */
 } q4srv;
 
 /* dev87: the head rows of the next draft: history ++ u (the token being fed) ++ extra (the first draft, for the second) */
@@ -196,11 +200,13 @@ static void q4_state_store(q4srv *c, const uint32_t *ids, uint32_t n) {
     else fprintf(stderr, "[redlite-qwen4-server] state checkpoint at %u tokens not stored: %s\n", n, err[0] ? err : "write failed");
 }
 
-/* prefill ids[reused .. needed) from a start on the grid (0 or a restored checkpoint), with a chunk ending at each checkpoint
+/* prefill ids[reused .. needed) from the start, a restored checkpoint or the point an interrupted read reached, with a chunk ending at each checkpoint
  * position: where the first user turn starts, and the end, each rounded down to the grid (512 tokens, or the chunk when
  * smaller, so a system prompt shorter than a chunk of 2048 has one). With --state-dir the state is stored there. The cuts
- * depend on the ids, so a restored run and the run that stored ingest the same chunks. The first user turn is looked up only
- * with --state-dir (c->user_id); a server without it cuts near the end only. */
+ * depend on the ids, so a run restored from one of these checkpoints and the run that stored it ingest the same chunks. Not so
+ * after an idle unload: q4_unload stores at any position (the end of the history, the end of the last prompt), and the chunks
+ * after such a restore start there. The first user turn is looked up only with --state-dir (c->user_id); a server without it
+ * cuts near the end only. */
 static int prefill_stored(q4srv *c, const uint32_t *ids, uint32_t needed, uint32_t reused, char *error, size_t cap) {
     const uint32_t chunk = c->batch < 512u ? c->batch : 512u;
     uint32_t cps[2] = {0u, needed / chunk * chunk}, at = reused;
@@ -214,6 +220,63 @@ static int prefill_stored(q4srv *c, const uint32_t *ids, uint32_t needed, uint32
         if (c->states.dir) q4_state_store(c, ids, at);
     }
     return prefill(c, ids + at, needed - at, error, cap);
+}
+
+/* dev88: rl_server_backend.load, and the open at start: the model, then the Metal backend. 0 with error set and nothing open. */
+static int q4_load(void *user, char *error, size_t cap) {
+    q4srv *c = (q4srv *)user;
+    char why[400] = "";
+    const char *const paths[2] = {c->model, c->ple};
+    for (int i = 0; i < 2; ++i) {
+        struct stat st;
+        if (paths[i] && (stat(paths[i], &st) != 0 || st.st_size != c->files[i].st_size || st.st_mtime != c->files[i].st_mtime)) {
+            snprintf(error, cap, "a model file changed on disk since this server started: restart it");
+            return 0;
+        }
+    }
+    if (!rl_qwen4_open(c->model, c->ple, c->context, (int)c->threads, &c->m, why, sizeof(why))) { snprintf(error, cap, "Qwen4 open failed: %s", why); c->m = NULL; return 0; }
+    c->info = rl_qwen4_get_info(c->m);
+    int metal = 0;
+    if ((uint64_t)c->batch * c->info->top_k > 32768u) snprintf(error, cap, "--batch %u: at most %u (32768 / top-k)", c->batch, 32768u / c->info->top_k);
+    else if (!(metal = rl_qwen4_metal_open(c->m, c->cache_mib, why, sizeof(why)))) snprintf(error, cap, "Metal backend open failed: %s", why);
+    else {
+        rl_qwen4_metal_stats st;
+        rl_qwen4_metal_get_stats(c->m, &st);
+        if (!c->mtp || (st.mtp && st.verify && (c->depth != 2 || st.verify3))) {   /* drafts in use (never at start) do not go away in the middle */
+            c->history_len = c->mark_len = 0;
+            c->partial = 0;
+            return 1;
+        }
+        snprintf(error, cap, "the MTP block did not fit this time");
+    }
+    if (metal) rl_qwen4_metal_close(c->m);
+    rl_qwen4_close(c->m);
+    c->m = NULL;
+    c->info = NULL;
+    return 0;
+}
+
+/* dev88: rl_server_backend.unload: the session goes to --state-dir (its whole history, then the last prompt's end, the prefix
+ * an agent's next request extends: written last, so the trim keeps it longest), then the Metal state and the model close */
+static void q4_unload(void *user) {
+    q4srv *c = (q4srv *)user;
+    char err[256] = "";
+    if (c->states.dir && c->history_len && rl_qwen4_metal_position(c->m) == c->history_len) {
+        const uint32_t mark = c->mark_len < c->history_len ? c->mark_len : 0u;
+        /* two files over the limit: the trim after the mark's commit would delete the history just written */
+        if (!mark || !c->states.max_bytes || q4_state_bytes(c, c->history_len) + q4_state_bytes(c, mark) <= c->states.max_bytes)
+            q4_state_store(c, c->history, c->history_len);
+        if (mark && rl_qwen4_metal_rewind(c->m, err, sizeof(err))) {
+            if (c->mtp) memcpy(c->h_prev, c->mark_h, c->W * sizeof(float));
+            q4_state_store(c, c->history, mark);
+        }
+    }
+    rl_qwen4_metal_close(c->m);
+    rl_qwen4_close(c->m);
+    c->m = NULL;
+    c->info = NULL;
+    c->history_len = c->mark_len = 0;
+    c->partial = 0;
 }
 
 /* dev88: rl_server_backend.count_tokens: the template and the tokenizer only (it runs beside a generation, and with the model unloaded) */
@@ -441,6 +504,9 @@ static void usage(FILE *out) {
         "                      prompt; about 50 KiB per token) and restore the longest match when the in-memory state does not apply\n"
         "                      (a second conversation, a restart); DIR must exist\n"
         "  --state-max-mib N   size limit of --state-dir in MiB, least recently used first (default 8192)\n"
+        "  --idle-unload S     give the model's memory back after S seconds without a request (default 0 = never); the next request\n"
+        "                      loads it again first. With --state-dir the conversation is saved and restored, without it the next\n"
+        "                      turn reads its whole prompt again\n"
         "  --no-reuse          reset the state for every request\n"
         "  --threads N         CPU threads of the reference path (default: the library's)\n\n"
         "Endpoints: POST /v1/chat/completions and POST /v1/messages (Anthropic; stream true/false) and /v1/messages/count_tokens,\n"
@@ -501,6 +567,7 @@ int main(int argc, char **argv) {
         else if (strcmp(o, "--kv") == 0) { good = strcmp(v, "f16") == 0 || strcmp(v, "f32") == 0; if (good) setenv("RL_QWEN4_KV_F16", strcmp(v, "f16") == 0 ? "1" : "0", 1); }
         else if (strcmp(o, "--state-dir") == 0) state_dir = v;
         else if (strcmp(o, "--state-max-mib") == 0) good = parse_u32(v, &state_max_mib);
+        else if (strcmp(o, "--idle-unload") == 0) good = parse_u32(v, &scfg.idle_unload_s);
         else if (strcmp(o, "--context") == 0) good = parse_u32(v, &context) && context >= 64u;
         else if (strcmp(o, "--cache-mib") == 0) good = parse_u32(v, &cache_mib) && cache_mib > 0u;
         else if (strcmp(o, "--batch") == 0) good = parse_u32(v, &batch) && batch > 0u;
@@ -532,7 +599,18 @@ int main(int argc, char **argv) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
+    /* dev88: what can be refused without the model is refused before it loads: under launchd a server that ends is started again */
+    if (state_dir && *state_dir) {
+        struct stat sb;
+        if (stat(state_dir, &sb) != 0 || !S_ISDIR(sb.st_mode)) { fprintf(stderr, "--state-dir %s is not a directory\n", state_dir); return 1; }
+        if (!rl_statecache_dir_ok(state_dir)) {
+            fprintf(stderr, "--state-dir %s must be a directory of yours that group and others cannot write (chmod go-w): its files hold prompts and are loaded as state\n", state_dir);
+            return 1;
+        }
+    }
     const double t_open = now_ms();
+    scfg.listen_fd = rl_server_bind(&scfg, error, sizeof(error));   /* dev88: before the model too: a busy port fails at once */
+    if (scfg.listen_fd < 0) { fprintf(stderr, "server failed: %s\n", error); return 1; }
     rl_gguf_model g;
     if (!rl_gguf_model_open(model, &g, error, sizeof(error))) { fprintf(stderr, "model open failed: %s\n", error); return 1; }
     if (rl_server_tool_format(g.chat_template) != RL_TOOLS_QWEN4) {
@@ -549,11 +627,10 @@ int main(int argc, char **argv) {
     { static const char *const nm[4] = { "<|im_start|>", "<|im_end|>", "<think>", "</think>" };
       for (int i = 0; i < 4; ++i) c.special[i] = (uint32_t)rl_tokenizer_lookup(tk, nm[i]); }
     int rc = 1;
-    if (!rl_qwen4_open(model, ple, context, (int)threads, &c.m, error, sizeof(error))) { fprintf(stderr, "Qwen4 open failed: %s\n", error); goto done; }
-    c.info = rl_qwen4_get_info(c.m);
-    if ((uint64_t)batch * c.info->top_k > 32768u) { fprintf(stderr, "--batch %u: at most %u (32768 / top-k)\n", batch, 32768u / c.info->top_k); goto done; }
-    c.batch = batch;
-    if (!rl_qwen4_metal_open(c.m, cache_mib, error, sizeof(error))) { fprintf(stderr, "Metal backend open failed: %s\n", error); goto done; }
+    c.model = model; c.ple = ple; c.context = context; c.threads = threads; c.cache_mib = cache_mib; c.batch = batch;
+    if (stat(model, &c.files[0]) != 0) { fprintf(stderr, "cannot read %s: %s\n", model, strerror(errno)); goto done; }
+    if (ple && stat(ple, &c.files[1]) != 0) { fprintf(stderr, "cannot read %s: %s\n", ple, strerror(errno)); goto done; }
+    if (!q4_load(&c, error, sizeof(error))) { fprintf(stderr, "%s\n", error); goto done; }
     if (mtp) {
         rl_qwen4_metal_stats st;
         rl_qwen4_metal_get_stats(c.m, &st);
@@ -567,7 +644,7 @@ int main(int argc, char **argv) {
     }
     c.mtp = mtp;
     if (state_dir && *state_dir) {
-        struct stat sb, sb2;
+        struct stat sb2;
         c.states.dir = state_dir;
         c.states.max_bytes = (uint64_t)state_max_mib << 20;
         c.user_id = rl_tokenizer_lookup(tk, "user");
@@ -579,11 +656,6 @@ int main(int argc, char **argv) {
         rl_qwen4_metal_stats kvs;
         rl_qwen4_metal_get_stats(c.m, &kvs);
         c.model_tag = kvs.kv_f16 ? (t ^ 0x6631365f6b76ull) * 1099511628211ull : t;   /* half K/V: other files; float32 keeps its names */
-        if (stat(state_dir, &sb) != 0 || !S_ISDIR(sb.st_mode)) { fprintf(stderr, "--state-dir %s is not a directory\n", state_dir); goto done; }
-        if (!rl_statecache_dir_ok(state_dir)) {
-            fprintf(stderr, "--state-dir %s must be a directory of yours that group and others cannot write (chmod go-w): its files hold prompts and are loaded as state\n", state_dir);
-            goto done;
-        }
     }
     c.depth = (int)depth;
     c.pmin = pmin;
@@ -616,7 +688,7 @@ int main(int argc, char **argv) {
                 !mtp ? "" : depth == 2u ? ", MTP speculation at depth 2" : ", MTP speculation", reuse ? "" : ", no state reuse", st.kv_f16 ? ", K/V in half" : "");
     }
     {
-        rl_server_backend backend = {.ctx = &c, .model_id = "qwen4-35b-a3b", .generate = q4_generate, .count_tokens = q4_count_tokens, .tool_format = RL_TOOLS_QWEN4, .context = context, .version = REDLITE_VERSION};
+        rl_server_backend backend = {.ctx = &c, .model_id = "qwen4-35b-a3b", .generate = q4_generate, .count_tokens = q4_count_tokens, .load = q4_load, .unload = q4_unload, .tool_format = RL_TOOLS_QWEN4, .context = context, .version = REDLITE_VERSION};
         if (rl_server_run(&scfg, &backend, &g_stop, error, sizeof(error))) rc = 0;
         else fprintf(stderr, "server failed: %s\n", error);
     }

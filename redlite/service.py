@@ -5,6 +5,7 @@ line. The text of `launchctl print` is not an interface (man launchctl): only tw
 """
 from __future__ import annotations
 
+import errno
 import http.client
 import os
 from pathlib import Path
@@ -143,9 +144,14 @@ def open_without_key(host: str, port: int) -> str | None:
             "redlite service uninstall stops it")
 
 
+class PortError(Exception):
+    """The address cannot be taken, and no other server is the reason: waiting does not help."""
+
+
 def port_busy(host: str, port: int) -> str | None:
-    """Connect, then bind. A connect misses a socket that is bound and not yet listening: redlite-qwen4-server will
-    hold its port so once dev88 B1 lands (today it binds only after the model is loaded, and nothing shows it before).
+    """Why the port is taken by another server, None when it is free; PortError when this user or this Mac cannot
+    listen there at all. Connect, then bind. A connect misses a socket that is bound and not yet listening, or that listens and
+    does not accept yet: redlite-qwen4-server holds its port while it loads the model.
     On macOS a bind of one of 127.0.0.1 and 0.0.0.0 misses a listener on the other (both set SO_REUSEADDR), and `::`
     misses both."""
     for h in (_reach(host), *(["127.0.0.1"] if host == "::" else [])):
@@ -161,7 +167,10 @@ def port_busy(host: str, port: int) -> str | None:
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)   # a port in TIME_WAIT is free
                 s.bind(where)
         except OSError as e:
-            return f"cannot listen on {host}:{port}: {e.strerror or e} (a server there may still be loading its model)"
+            line = f"cannot listen on {host}:{port}: {e.strerror or e}"
+            if e.errno != errno.EADDRINUSE:
+                raise PortError(line) from None
+            return line + " (a server there may still be loading its model)"
     return None
 
 
@@ -289,7 +298,10 @@ def install(cmd: list[str], keep_awake: bool = False, dry_run: bool = False) -> 
 
         def free() -> bool:
             nonlocal busy
-            busy = port_busy(host, port)
+            try:
+                busy = port_busy(host, port)
+            except PortError as e:
+                busy = str(e)
             return busy is None
 
         if not _wait(free, 10):   # the job can leave launchd before its process has closed the port

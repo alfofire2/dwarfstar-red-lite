@@ -227,8 +227,19 @@ them.
 ## Correctness traps (found, fixed or guarded)
 
 - **A launchd `KeepAlive` job around a server that loads its model before it binds its port reloads the model for ever
-  on a taken port** (dev88, found by reading, never run). `redlite-qwen4-server` also checks `--state-dir` only after
-  the load. `redlite service install` refuses `--native` until the bind comes first (B1).
+  on a taken port** (dev88, found by reading, never run). `redlite-qwen4-server` also checked `--state-dir` only after
+  the load. `redlite service install` refused `--native` until both came before the load (B1).
+
+- **Closing a Qwen4 model did not give its memory back (dev88).** The first real-model run of `--idle-unload` (M4 Max
+  48 GiB, macOS 27.3.1, 2026-12-25, ISTA IQ3_S, context 131072) left 6.70, 19.56 and 26.05 GiB after three unloads; with
+  both causes fixed, 0.22 GiB after each. (1) macOS malloc keeps freed large blocks, and a later `calloc` clears them, so an
+  untouched `calloc` is free only the first time in a process: use `mmap` for large lazy zero pages. (2)
+  `buffer.contents` in ARC code on a thread without an autorelease pool retains the buffer until the thread ends: use
+  `q4m_host`. A test that opens a model once sees neither; an earlier check that had used large blocks hid (1), so the
+  footprint check of `redlite-qwen4-metal-test` runs first (`docs/REDLITE_DEV88_SERVICE.md`, B1).
+
+- **A bound on the footprint fails under AddressSanitizer (dev88, trap).** ASan itself keeps freed blocks, so the footprint
+  test above failed in `make sanitize` with nothing wrong in the product; there it runs its cycles without the bound.
 
 - **llama-server with a key file that holds no usable line serves without a key** (dev88, found in review). At the
   Qwen4 pin `--api-key-file` skips empty lines and `#` lines, and with no key left the middleware asks for none.

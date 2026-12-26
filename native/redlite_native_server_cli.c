@@ -496,6 +496,7 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--cpu") == 0) { use_cpu = 1; continue; }
         if (strcmp(argv[i], "--no-reuse") == 0) { reuse = 0; continue; }
         if (strcmp(argv[i], "--lookup") == 0) { lookup = 1; continue; }
+        if (strcmp(argv[i], "--idle-unload") == 0) { fprintf(stderr, "--idle-unload: redlite-server keeps its model loaded; redlite-qwen4-server has this option\n"); return 2; }
         if (i + 1 >= argc) { usage(stderr); return 2; }
         const char *v = argv[++i];
         uint32_t u = 0;

@@ -14,11 +14,14 @@
  * After a reset the Metal backend must reproduce its first run bit for bit.
  */
 
+#define _DARWIN_C_SOURCE 1   /* libproc.h */
 #include "redlite_native_qwen4_private.h"
 #include "redlite_native_qwen4_fixture.h"
 #include "redlite_native_engine_internal.h"
 
+#include <libproc.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -675,6 +678,123 @@ out:
     rl_qwen4_metal_close(m);
     rl_qwen4_close(m);
     return rc;
+}
+
+/* dev88: what redlite-qwen4-server --idle-unload does: the state saved, the Metal backend and then the model closed, both
+ * opened again in the same process, the state loaded, three times over. The logits of every chunk after a reload must be
+ * those of a session that was never closed, bit for bit. */
+static int cycle_check(const char *path, const rl_qwen4_fixture *fx) {
+    enum { FIRST = 13, NEXT = 5, CYCLES = 3 };
+    static float ref[CYCLES][VOCAB], lg[VOCAB];
+    char err[512] = "";
+    rl_qwen4 *m = NULL;
+    char *blob = NULL;
+    size_t blob_len = 0;
+    int rc = 1;
+    uint32_t toks[FIRST + CYCLES * NEXT];
+    for (uint32_t i = 0; i < FIRST + CYCLES * NEXT; ++i) toks[i] = test_token(i);
+    CHECK(rl_qwen4_fixture_write(path, "qwen4exp", fx, 0u), "cannot write %s", path);
+#define YFAIL(...) do { fprintf(stderr, "qwen4 metal test failed: reopen: " __VA_ARGS__); fprintf(stderr, "\n"); goto out; } while (0)
+#define OPEN() do { if (!rl_qwen4_open(path, NULL, STEPS, 4, &m, err, sizeof(err)) || !rl_qwen4_metal_open(m, 64u, err, sizeof(err))) YFAIL("open: %s", err); \
+        } while (0)
+#define CLOSE() do { rl_qwen4_metal_close(m); rl_qwen4_close(m); m = NULL; } while (0)
+    OPEN();
+    if (!rl_qwen4_metal_prefill(m, toks, FIRST, lg, NULL, err, sizeof(err))) YFAIL("reference: %s", err);
+    for (uint32_t k = 0; k < CYCLES; ++k)
+        if (!rl_qwen4_metal_prefill(m, toks + FIRST + k * NEXT, NEXT, ref[k], NULL, err, sizeof(err))) YFAIL("reference: %s", err);
+    CLOSE();
+    OPEN();
+    if (!rl_qwen4_metal_prefill(m, toks, FIRST, lg, NULL, err, sizeof(err))) YFAIL("prefill: %s", err);
+    for (uint32_t k = 0; k < CYCLES; ++k) {
+        const uint32_t at = FIRST + k * NEXT;
+        free(blob);
+        blob = NULL;
+        FILE *f = open_memstream(&blob, &blob_len);
+        if (!f) YFAIL("no memory stream");
+        int ok = rl_qwen4_metal_state_save(m, 0, f, err, sizeof(err));
+        fclose(f);
+        if (!ok) YFAIL("cycle %u, save: %s", k, err);
+        CLOSE();
+        OPEN();
+        f = fmemopen(blob, blob_len, "rb");
+        ok = f && rl_qwen4_metal_state_load(m, 0, f, blob_len, err, sizeof(err));
+        if (f) fclose(f);
+        if (!ok) YFAIL("cycle %u, load: %s", k, err);
+        if (rl_qwen4_metal_position(m) != at) YFAIL("cycle %u: position %u after the load, not %u", k, rl_qwen4_metal_position(m), at);
+        if (!rl_qwen4_metal_prefill(m, toks + at, NEXT, lg, NULL, err, sizeof(err))) YFAIL("cycle %u, prefill: %s", k, err);
+        if (memcmp(lg, ref[k], sizeof(lg)) != 0) YFAIL("cycle %u: the logits differ from the session that was never closed", k);
+    }
+#undef CLOSE
+#undef OPEN
+#undef YFAIL
+    printf("redlite-qwen4 Metal reopen test: OK (3 cycles of save, close, open and load, logits bit-identical)\n");
+    rc = 0;
+out:
+    free(blob);
+    rl_qwen4_metal_close(m);
+    rl_qwen4_close(m);
+    return rc;
+}
+
+/*
+ * dev88: a closed model leaves nothing behind. Four cycles of open, prefill, mark, rewind, save and close at a context of
+ * 65536 positions, on a thread without an autorelease pool as the server's worker is; after each close the process's
+ * footprint must come back to within 150 MiB of what the first cycle left (the pipelines). It did not twice over: the
+ * reference's K/V, freed blocks malloc kept and the next calloc cleared, and the state's buffers, autoreleased by
+ * `.contents` (226 and 305 MiB more after the second cycle). Runs first: blocks an earlier check left with malloc would be
+ * part of what the first cycle left. AddressSanitizer keeps freed blocks itself (63 and 110 MiB in two runs): there the
+ * cycles run without the bound.
+ */
+#if __has_feature(address_sanitizer)
+#define FOOTPRINT_MIB 1e9
+#else
+#define FOOTPRINT_MIB 150.0
+#endif
+static double footprint_mib(void) {
+    struct rusage_info_v4 r;
+    return proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&r) ? -1.0 : (double)r.ri_phys_footprint / 1048576.0;
+}
+
+static void *footprint_run(void *arg) {
+    const char *path = (const char *)arg;
+    static float lg[VOCAB];
+    char err[512] = "";
+    uint32_t toks[13];
+    for (uint32_t i = 0; i < 13; ++i) toks[i] = test_token(i);
+    double base = 0.0, worst = 0.0;
+    for (uint32_t k = 0; k < 4; ++k) {
+        rl_qwen4 *m = NULL;
+        char *blob = NULL;
+        size_t len = 0;
+        FILE *f = open_memstream(&blob, &len);
+        const int ok = f && rl_qwen4_open(path, NULL, 65536, 4, &m, err, sizeof(err)) && rl_qwen4_metal_open(m, 64u, err, sizeof(err)) &&
+            rl_qwen4_metal_prefill(m, toks, 13, lg, NULL, err, sizeof(err)) && rl_qwen4_metal_mark(m, err, sizeof(err)) &&
+            rl_qwen4_metal_step(m, 1u, lg, NULL, err, sizeof(err)) && rl_qwen4_metal_rewind(m, err, sizeof(err)) &&
+            rl_qwen4_metal_state_save(m, 0, f, err, sizeof(err));
+        if (f) fclose(f);
+        free(blob);
+        rl_qwen4_metal_close(m);
+        rl_qwen4_close(m);
+        if (!ok) { fprintf(stderr, "qwen4 metal test failed: footprint, cycle %u: %s\n", k, err); return NULL; }
+        if (!k) { usleep(1500000); base = footprint_mib(); continue; }   /* the driver gives the buffers back a moment later */
+        double left = footprint_mib() - base;
+        for (int i = 0; i < 100 && left > FOOTPRINT_MIB; ++i) { usleep(100000); left = footprint_mib() - base; }
+        if (base < 0.0 || left > FOOTPRINT_MIB) { fprintf(stderr, "qwen4 metal test failed: footprint, cycle %u: %.0f MiB stay after the close\n", k, left); return NULL; }
+        if (left > worst) worst = left;
+    }
+    printf("redlite-qwen4 Metal footprint test: OK (4 cycles at 65536 positions, at most %.0f MiB above the first after a close)\n", worst);
+    return arg;
+}
+
+static int footprint_check(void) {
+    char path[256];
+    pthread_t t;
+    void *ok = NULL;
+    CHECK(rl_qwen4_fixture_temp_path(path, sizeof(path)) && rl_qwen4_fixture_write(path, "qwen4exp", &fixture, 0u), "cannot write the fixture");
+    const int ran = pthread_create(&t, NULL, footprint_run, path) == 0 && pthread_join(t, &ok) == 0;
+    rl_qwen4_fixture_temp_remove(path);
+    CHECK(ran, "no thread");
+    return ok ? 0 : 1;
 }
 
 /*
@@ -1440,7 +1560,7 @@ static int suite(void) {
                     grow_check(path, &with_verify) || grow_check(path, &grow4) || grow_fail_check(path, &with_verify) || grow_fail_check(path, &grow4);
     rl_qwen4_fixture r4_64 = with_verify, r4_128 = with_verify;   /* state rows of 64 (the other checks') and of 128 (the real files') */
     r4_128.d_state = 128u;
-    const int rc3 = rc2 || r4_check(path, &r4_64) || r4_check(path, &r4_128) || idx_check(path, &fixture) || idx_check(path, &head256) ||
+    const int rc3 = rc2 || r4_check(path, &r4_64) || r4_check(path, &r4_128) || idx_check(path, &fixture) || idx_check(path, &head256) || cycle_check(path, &fixture) ||
                     spec_check(path, &verify_fused) || precision_check(path, &with_verify);
     const char *lp = getenv("RL_QWEN4_LONG_TEST");   /* another position for the long check, e.g. 262100 (about 1.1 GiB of K/V per backend) */
     const int rc4 = rc3 || sizes_check(path, &fixture) || long_check(path, &fixture, lp && atoi(lp) >= 2100 ? (uint32_t)atoi(lp) : 65500u);
@@ -1454,6 +1574,7 @@ int main(int argc, char **argv) {
         printf("wrote %s (vocabulary %d)\n", argv[2], VOCAB);
         return 0;
     }
+    if (footprint_check()) return 1;
     for (int half = 0; half < 2; ++half) {
         setenv("RL_QWEN4_KV_F16", half ? "1" : "0", 1);
         rl_kv_set_half(half);

@@ -117,8 +117,7 @@ and the hand tests are the owner's (`docs/REDLITE_DEV88_SERVICE.md`).
 
 - **`redlite service install | uninstall | status | restart | logs`:** `redlite serve --qwen4` as a login service
   (launchd). `redlite delegate` waits for a loaded service instead of starting a second server.
-- **No `--native` service yet:** `service install` refuses it until dev88 B1, because that server loads its model
-  before it takes its port. `--host localhost` is installed as `127.0.0.1`, `--host ::1` is refused, and so are
+- **`--host localhost` is installed as `127.0.0.1`**, `--host ::1` is refused, and so are
   `--hf-token`, `-hft` and `--api...` options other than `--api-key-file`.
 - **`uninstall` and `install` tell the truth about a job that stays loaded** (a failed `bootout`, a start that never
   answered, another server on the port); `delegate` names the options a running service overrides.
@@ -128,6 +127,29 @@ and the hand tests are the owner's (`docs/REDLITE_DEV88_SERVICE.md`).
   characters. With a key file that holds no usable line llama-server served without a key. `service install` refuses
   `--api-key`, and `service install` and `status` check that `/props` without a key answers 401.
 - **No subcommand takes `--api-key`:** it is refused before argparse can print the key in an error line.
+
+**Idle unload and one server per port (dev88 track B, B1 and B2).** The native Qwen4 server gives its memory back between
+uses, and the launcher and `redlite delegate` no longer start a second server or leave one behind
+(`docs/REDLITE_DEV88_SERVICE.md`). Checked with ISTA-DASLab IQ3_S on the M4 Max 48 GiB (macOS 27.3.1, 2026-12-25 and 26).
+
+- **`redlite-qwen4-server --idle-unload S`**, also through `redlite serve --qwen4 --native` and `redlite delegate --native`: the
+  model leaves memory after S seconds without a request and is loaded again for the next one; with `--state-dir` the
+  conversation is kept. `/health` says `"loaded":false` meanwhile. One run on a held-back GPU with the files in the file
+  cache: footprint 24.61 GiB loaded and 0.22 GiB unloaded, reloads of 2.6 to 2.8 s. A load that fits only by swapping is not
+  noticed, and weeks of such cycles are not measured. `--idle-unload` without `--qwen4` is now an error; it used to be ignored.
+- **The port and `--state-dir` before the model:** `redlite-qwen4-server` checks both before it loads, so a busy port or a bad
+  directory fails at once. `redlite serve --qwen4` looks at the port before it starts either engine (exit 2), and an address
+  that cannot be taken at all is named with its reason.
+- **The native server as a login service:** `redlite service install -- --qwen4 NAME --native ...` is no longer refused.
+  Tested with fakes and a dry run; it was never installed on a Mac.
+- **Default build with `--native`:** `redlite serve --qwen4 --native` without a name takes the first build on disk, ISTA IQ3_S
+  before the others: a Mac with both that file and UD-Q4_K_XL now runs ISTA IQ3_S (name `q4` for the old choice).
+- **Nothing left behind:** `kill` of `redlite serve` stops the engine too; an interrupted `redlite delegate` (exit 130 or 143)
+  stops pi, its commands and a server still loading. Two `delegate` calls start one server per port, and a port served by
+  another model is refused.
+- **Memory of a closed model:** a Qwen4 model closed and opened again in one process no longer leaves its attention state
+  in memory (6.4 GiB at 131072 positions).
+- **`redlite serve MODEL`** (llama.cpp) beyond loopback without a key prints the warning the other servers print.
 
 **Public text (dev88 track G).** Text and tests only; nothing was measured (`docs/REDLITE_DEV88_PUBLIC.md`).
 

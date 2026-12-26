@@ -29,7 +29,7 @@ Earlier releases: the CHANGELOG. Speeds by release against llama.cpp and MLX: FI
 Qwen4-35B-A3B (dev86, merged on 2026-12-20). Everything below was measured on the M4 Max 48 GiB only.
 
 - **Through the launcher:** `redlite serve --qwen4` runs a pinned llama.cpp with thinking, MTP and a 262,144-token
-  context; `redlite download qwen4*`, `redlite setup-pi --qwen4`, `--idle-unload`.
+  context; `redlite download qwen4*`, `redlite setup-pi --qwen4`, `--idle-unload` (since dev88 on the native server too).
 - **As a sub-agent:** `redlite delegate` hands one coding task to the local model through pi (loop guard, tool-call
   timeout, retries, `--review`); `redlite setup-claude-code` installs the skill with which Claude Code plans and
   reviews while Qwen4 writes ([REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md)).
