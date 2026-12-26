@@ -5,8 +5,8 @@
 #
 #   scripts/dev/gpu_job.sh CMD ARGS...     waits for the lock, runs CMD, releases it; exits with CMD's status
 #
-# To stop a job send TERM (or INT, HUP) to this script: it sends TERM to every process of the job and releases the lock
-# when they have ended. A KILL of this script leaves the job running, and the lock held until the job has ended.
+# To stop a job send TERM (or INT, HUP) to this script: it sends TERM to every process of the job and releases the
+# lock when they have ended. A KILL of this script leaves the job running, and the lock held until the job has ended.
 # Never remove or edit the lock by hand: a lock that is free while its job still runs is how two jobs end up on the
 # GPU together. A dead holder's lock is taken over by the next script that waits for it.
 #

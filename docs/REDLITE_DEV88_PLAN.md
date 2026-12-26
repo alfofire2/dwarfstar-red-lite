@@ -162,6 +162,8 @@ two and the owner decides the rest. Never stage `AGENTS.md`, `.claude/` or anyth
 lock waits for its turn, sometimes for an hour: start a locked command in the background with its output in a file
 under `$DEV88_OUT/<WP>/` and look at the file every few minutes. If a locked command fails with a GPU error, hangs
 for more than twice its expected time, or the machine shows a panic report, stop and report; do not retry.
+To stop a locked command send TERM to its `gpu_job.sh` (since 2026-12-26 that ends the whole job); never remove or
+edit the lock by hand. `gpu.lock.log` next to it says who took and released it.
 
 **Checks before handing a branch over.**
 

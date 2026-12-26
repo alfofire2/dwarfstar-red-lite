@@ -648,6 +648,22 @@ them.
   in one piece at the end, so the silence before "rows/rows2 vs CPU row dot" is that whole self-test.
 - **`RL_QWEN4_LONG_TEST=4100` fails, and nothing is wrong (2026-12-26).** From 4096 on the test expects block scores
   sized for 16384 positions, and a context of 4180 caps them (8,568,832 bytes). 2100 and 16500 pass. Not changed.
+- **The GPU job lock was lost twice in a day (dev88; the cause of the first loss is not established).** On the Apple
+  M4 Max 48 GiB (macOS 27.3.1) on 2026-12-26 a job ran while the owner file of `scripts/dev/gpu_job.sh` named another
+  one (one job's owner line at 14:36:05, another's at 14:36:23), and at 14:53 a job ran with no lock directory at all.
+  The script kept no record, so what took the first lock away cannot be said. An agent had also repaired the lock by
+  hand, which the lock's rules now forbid. Three weaknesses could be shown in the script. A signal went only to the
+  job's first process: when that was a shell its children lived on while the lock was released (`bash -c 'sleep 41;
+  echo never' &` and `kill -TERM $!`: the bash is gone, its sleep survives with parent 1). The exit of a job removed
+  the lock directory whoever held it by then, so one loss became two. The check for a dead owner read the owner and
+  removed the directory in two steps, and the lock could change hands between them (found by reading; the first two
+  were reproduced). Now the job is a process group of its own and the lock stays until that group is empty; the holder
+  is a file whose name carries its pid, and whoever cannot remove that file removes nothing; every take, release,
+  take-over and loss is a line in `gpu.lock.log`. Checked on that Mac the same day with short shell jobs: three storms
+  of 60 scripts with ten of them killed, no two jobs at once and the lock free at the end. Still open: a script that
+  stalls between making the directory and its pid file for as long as the others wait before they clear a lock without
+  a holder (four looks, 45 s at the default) ends up holding the lock together with the next one (reproduced with a
+  slowed `mkdir`), and a process that a job moves to a session of its own is not seen.
 
 ## Not reached, blocked or not attempted
 

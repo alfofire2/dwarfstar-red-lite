@@ -162,7 +162,7 @@ class GpuJobTests(unittest.TestCase):
         self.assertEqual(len(self.log_lines(f"LOST the lock; owner now: {owner.strip()}")), 1, self.text(self.log))
 
     def storm(self, bursts, kills):
-        """Bursts of scripts, `kills` of them killed (holders and waiting ones in turn) between and after the bursts."""
+        """Bursts of scripts, `kills` of them killed (holders and waiting ones in turn) as the bursts come."""
         scripts, killed = [], 0
         for i, size in enumerate(bursts):
             scripts += [self.overlap_job() for _ in range(size)]
