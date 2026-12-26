@@ -3,10 +3,11 @@
 #
 #   $GPU scripts/dev/xhard_run.sh native|llama RUN [redlite serve args...]
 #
-# Writes under REDLITE_EVAL_OUT (default .deps/eval): xhard_TAG.json (read by xhard_report.py), xhard_TAG.server.log and
-# transcripts/xhard_TAG/. Also REDLITE_EVAL_BUILD (ISTA-IQ3_S), REDLITE_EVAL_NAME, REDLITE_EVAL_PORT (8091),
+# Writes under REDLITE_EVAL_OUT (default .deps/eval): xhard_TAG.json (read by xhard_report.py), xhard_TAG.server.log,
+# xhard_TAG.gpu.jsonl (scripts/dev/gpu_clamp.sh before and after the run; a GPU held back before it stops the run,
+# exit 2, unless REDLITE_ANY_GPU=1) and transcripts/xhard_TAG/. Also REDLITE_EVAL_BUILD (ISTA-IQ3_S), REDLITE_EVAL_NAME, REDLITE_EVAL_PORT (8091),
 # REDLITE_EVAL_TASKS (all). Stop a run with `kill PID`, the pid of the start line. Exit: agent_eval.py's code (69: the
-# server stopped answering), 2 usage, busy port or existing result, 1 no server, 130 stopped by a signal.
+# server stopped answering), 2 usage, busy port, existing result or a held-back GPU, 1 no server, 130 stopped by a signal.
 set -o pipefail
 
 usage() { echo "usage: scripts/dev/xhard_run.sh native|llama RUN [redlite serve args...]" >&2; exit 2; }
@@ -80,6 +81,12 @@ trap finish EXIT
 trap 'exit 130' INT TERM
 
 mkdir -p "$OUT" || exit 1
+# a run on a GPU that macOS's thermal manager holds back is not a measurement (2026-12-25, docs/WHAT_DID_NOT_WORK.md)
+gpu=$OUT/xhard_$TAG.gpu.jsonl
+"$ROOT/scripts/dev/gpu_clamp.sh" 8 --json > "$gpu" 2>/dev/null
+if [ $? = 1 ] && [ -z "${REDLITE_ANY_GPU:-}" ]; then
+  echo "the GPU is held back, not starting (REDLITE_ANY_GPU=1 runs anyway): $(cat "$gpu")"; exit 2
+fi
 [ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ] || echo "warning: the checkout has changes"
 line start; started=1
 "$ROOT/bin/redlite" serve --qwen4 "$BUILD" --port "$PORT" --context 131072 $native "$@" >> "$log" 2>&1 &   # appended: an earlier try's log says why it lost its server
@@ -99,4 +106,5 @@ python3 "$ROOT/scripts/dev/agent_eval.py" --qwen4 --suite xhard --thinking high 
   --keep "$OUT/transcripts/xhard_$TAG" ${REDLITE_EVAL_TASKS:+--tasks "$REDLITE_EVAL_TASKS"} &
 ev=$!
 wait "$ev"; rc=$?; ev=
+"$ROOT/scripts/dev/gpu_clamp.sh" 8 --json >> "$gpu" 2>/dev/null   # and after: a run can lose the GPU on the way
 exit $rc
