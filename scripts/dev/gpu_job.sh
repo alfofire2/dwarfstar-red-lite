@@ -14,6 +14,8 @@
 # REDLITE_GPU_LOCK   the lock directory (default ~/.cache/redlite/gpu.lock); every job on the machine must use the same
 #     pid.PID, then pid.PID.GROUP   who holds the lock: PID is that gpu_job.sh, GROUP the process group of its job. The
 #               job's first process renames the file before it becomes the command. Only this file decides.
+#               Its content is the id of the running system: after a restart of the Mac the lock is nobody's, even if its
+#               pid is in use again.
 #     owner     "PID HH:MM:SS command", for people and for scripts that print it; nothing decides anything from it
 # REDLITE_GPU_LOCK.log   next to the directory, one line per event (wait, take, release, a take-over, LOST ...):
 #                    date and time, this script's pid, the event, the command
@@ -36,11 +38,12 @@ batt() { pmset -g batt 2>/dev/null | grep -o '[0-9]*%' | head -1 | tr -d '%'; }
 log() { echo "$(date '+%m-%d %H:%M:%S') $$ $*" >> "$L.log"; }
 alive() { kill -0 -- "$1" 2>/dev/null; }     # a pid, or -GROUP
 zombie() { case "$(ps -o stat= -p "$1" 2>/dev/null)" in Z*) return 0;; esac; return 1; }     # dead, not yet reaped
+boot=$(sysctl -n kern.bootsessionuuid 2>/dev/null || cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 
 empty=0; waited=""; orphan=""
 while :; do
   if mkdir "$L" 2>/dev/null; then
-    { : > "$L/pid.$$"; } 2>/dev/null || continue      # someone removed the directory under us
+    { echo "$boot" > "$L/pid.$$"; } 2>/dev/null || continue      # someone removed the directory under us
     # ... and may have made it again for themselves: everyone creates their file first and looks then, so of two
     # scripts in one directory at least one sees the other and steps back
     alone=1
@@ -62,8 +65,10 @@ while :; do
   else
     empty=0; p="${holder##*/pid.}"; group="${p#*.}"; p="${p%%.*}"
     [ "$group" = "$p" ] && group=""           # no job yet
-    if ! alive "$p" || zombie "$p"; then
-      if [ -n "$group" ] && alive "-$group"; then
+    was=$(cat "$holder" 2>/dev/null); restarted=""
+    [ -n "$was" ] && [ -n "$boot" ] && [ "$was" != "$boot" ] && restarted=1
+    if [ -n "$restarted" ] || ! alive "$p" || zombie "$p"; then
+      if [ -z "$restarted" ] && [ -n "$group" ] && alive "-$group"; then
         [ -n "$orphan" ] || log "holder $p is dead, its job (group $group) still runs: waiting for it, for: $cmdline"
         orphan=1
       elif rm "$holder" 2>/dev/null; then     # fails if the lock changed hands or P's job has just claimed it

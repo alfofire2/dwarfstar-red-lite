@@ -127,6 +127,14 @@ class GpuJobTests(unittest.TestCase):
         self.assertEqual(self.text(self.results).split(), ["FIRST", "RAN"])
         self.assertFalse(self.lock.exists())
 
+    def test_a_lock_from_before_a_restart_is_nobodys(self):
+        other = self.start("sleep", "60")       # it has the old holder's pid and its job's group
+        self.lock.mkdir()
+        (self.lock / f"pid.{other.pid}.{other.pid}").write_text("another boot\n")
+        self.assertEqual(self.overlap_job().wait(30), 0)
+        self.assertEqual(self.text(self.results).split(), ["RAN"])
+        self.assertIsNone(other.poll())
+
     def test_a_killed_holder_that_nobody_reaped_is_dead(self):
         first = self.job('echo FIRST >> "$RESULTS"; sleep 1')
         self.until(lambda: self.text(self.results), "the first job")
