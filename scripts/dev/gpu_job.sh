@@ -4,7 +4,7 @@
 # they spoil each other's timings; docs/WHAT_DID_NOT_WORK.md).
 #
 #   scripts/dev/gpu_job.sh CMD ARGS...     waits for the lock, runs CMD, releases it; exits with CMD's status
-#                                          (75: the lock was lost before CMD started, CMD did not run)
+#                                          (76: the lock was lost before CMD started, CMD did not run)
 #
 # To stop a job send TERM (or INT, HUP) to this script: it sends TERM to every process of the job and releases the
 # lock when they have ended. A KILL of this script leaves the job running, and the lock held until the job has ended.
@@ -114,7 +114,7 @@ command -v caffeinate >/dev/null 2>&1 && set -- caffeinate -is "$@"
 # The job claims the lock itself, so a KILL of this script at any moment leaves either a lock that names the job's group
 # or a job that never starts: the rename and the rm of a take-over cannot both succeed.
 set -m                                        # the job leads its own process group: its pid is the group
-/bin/bash -c 'mv "$1" "$1.$$" 2>/dev/null || exit 75; shift; exec "$@"' "$0" "$L/pid.$$" "$@" &
+/bin/bash -c 'mv "$1" "$1.$$" 2>/dev/null || exit 76; shift; exec "$@"' "$0" "$L/pid.$$" "$@" &
 jobgroup=$!
 set +m
 # Two ways to lose a TERM around the start: bash blocks in `wait` just after the signal came, and a job that is only just

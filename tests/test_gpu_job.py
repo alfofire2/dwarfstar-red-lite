@@ -187,7 +187,7 @@ class GpuJobTests(unittest.TestCase):
     def test_a_job_does_not_start_when_the_lock_was_taken_over(self):
         """The pid file goes away right before the job starts (in the battery check)."""
         script = self.job('echo RAN >> "$RESULTS"', pmset='rm "$REDLITE_GPU_LOCK"/pid.*')
-        self.assertEqual(script.wait(LONG), 75)
+        self.assertEqual(script.wait(LONG), 76)      # agent_eval.py has 69, 70 and 75
         self.assertEqual(self.text(self.results), "")
         self.assertEqual(len(self.log_lines("LOST the lock")), 1, self.text(self.log))
 
