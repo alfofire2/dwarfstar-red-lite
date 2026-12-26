@@ -40,7 +40,7 @@ fake `claude`, `pi` and server scripts and no model; E4 and E5 are runbooks that
 - Constants: report cap 2000 characters (first 1400, last 600); 5 last commands; time limit 1200 s per task; context
   131072; worker port 8091.
 - A run is stopped with `kill <pid of the runner script>` (the script prints it). Never signal `gpu_job.sh`: it
-  traps EXIT only, so it frees the lock while its job goes on.
+  traps EXIT only, so it frees the lock while its job goes on. (Fixed on 2026-12-26: a TERM to it now stops the job.)
 - Tests run on Linux too (the hosted Linux job runs `make test`): no `pmset`, no Metal, no real `claude` or `pi`.
 - Standard library only. `redlite delegate`'s flags and exit codes do not change.
 - Nothing about the planner's account (tokens of access, quota, identity) is written into any file of the repository.
@@ -296,6 +296,7 @@ done > $DEV88_OUT/E0/smoke.out 2>&1
 - `$MODEL` and llama.cpp are in the main checkout only; without `REDLITE_MODELS` a worktree's launcher finds nothing.
 - macOS `/bin/bash` is 3.2 and BSD `seq 1 0` prints `1 0`: hence the `while` loop.
 - `gpu_job.sh` traps EXIT only: signalling it frees the lock while the job goes on, and a second Metal job can start.
+  Fixed on 2026-12-26: the lock stays until the whole job has ended.
 
 **Result page:** section "E0": the command, what it writes, the smoke's date, commit and two lines of output.
 Entries for shared files: `CLAUDE.md` commands:
