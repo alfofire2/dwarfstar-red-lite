@@ -57,6 +57,19 @@ class ForegroundCallTests(unittest.TestCase):
         self.assertEqual(rc, 130)
         self.assertIs(signal.getsignal(signal.SIGINT), before)
 
+    def test_sigterm_reaches_the_native_child(self):
+        import signal
+        import sys
+        from redlite.runner import call_native_foreground
+        child = ("import os, signal, sys, time\n"
+                 "signal.signal(signal.SIGTERM, lambda *a: sys.exit(7))\n"
+                 "os.kill(os.getppid(), signal.SIGTERM)\n"
+                 "time.sleep(10)\n"
+                 "sys.exit(1)\n")
+        before = signal.getsignal(signal.SIGTERM)
+        self.assertEqual(call_native_foreground([sys.executable, "-c", child]), 7)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+
 
 if __name__ == "__main__":
     unittest.main()

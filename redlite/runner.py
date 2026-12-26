@@ -90,16 +90,27 @@ def engine_status() -> dict[str, bool]:
 
 
 def call_native_foreground(cmd: list[str]) -> int:
-    """Run a native binary that handles Ctrl-C itself (stop the answer / shut down cleanly).
+    """Run an engine that handles Ctrl-C itself (stop the answer / shut down cleanly).
 
     subprocess.call would turn the terminal's SIGINT into a KeyboardInterrupt here and kill
     the child, so the parent ignores SIGINT while the child runs with the default disposition.
+    dev88: SIGTERM goes on to the child (a `kill` of the launcher used to leave the engine running), and its exit code
+    is ours.
     """
+    proc = None
+
+    def terminate(*_):
+        if proc is None:
+            raise SystemExit(143)
+        proc.send_signal(signal.SIGTERM)   # only send: proc.wait() below holds the lock that poll() and wait() take
+
     previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    previous_term = signal.signal(signal.SIGTERM, terminate)
     try:
         proc = subprocess.Popen(cmd, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
         return proc.wait()
     finally:
+        signal.signal(signal.SIGTERM, previous_term)
         signal.signal(signal.SIGINT, previous)
 
 
@@ -257,7 +268,7 @@ def run_server(model: str, plan: Plan, host: str, port: int, extra: list[str] | 
     print("[redlite]", " ".join(_quote(x) for x in cmd))
     if dry_run:
         return 0
-    return subprocess.call(cmd)
+    return call_native_foreground(cmd)
 
 
 def qwen4_server_cmd(model: str, host: str, port: int, context: int, mtp: str | None = None,
