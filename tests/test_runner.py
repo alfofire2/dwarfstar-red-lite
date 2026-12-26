@@ -70,6 +70,35 @@ class ForegroundCallTests(unittest.TestCase):
         self.assertEqual(call_native_foreground([sys.executable, "-c", child]), 7)
         self.assertIs(signal.getsignal(signal.SIGTERM), before)
 
+    def test_sigterm_while_the_child_is_being_started(self):
+        import os
+        import signal
+        import subprocess
+        import sys
+        import time
+        from redlite.runner import call_native_foreground
+        real = subprocess.Popen
+
+        def popen(*args, **kw):   # the signal comes when the child exists and its Popen has not been returned yet
+            proc = real(*args, **kw)
+            self.addCleanup(lambda: proc.poll() is None and proc.kill())
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(0.05)
+            return proc
+        with patch("redlite.runner.subprocess.Popen", side_effect=popen):
+            rc = call_native_foreground([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.assertEqual(rc, -signal.SIGTERM)
+
+    @patch("redlite.runner.llama_server", return_value=Path("/x/llama-server"))
+    @patch("redlite.runner.call_native_foreground", return_value=7)
+    def test_run_server_forwards_signals_too(self, call, _exe):
+        from unittest.mock import Mock
+        from redlite.runner import run_server
+        plan = Mock(mode="metal-resident", context=2048, batch=1, ubatch=1, threads=1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(run_server("m.gguf", plan, "127.0.0.1", 8080), 7)
+        self.assertEqual(call.call_args.args[0][:3], ["/x/llama-server", "-m", "m.gguf"])
+
 
 if __name__ == "__main__":
     unittest.main()

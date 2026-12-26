@@ -95,19 +95,23 @@ def call_native_foreground(cmd: list[str]) -> int:
     subprocess.call would turn the terminal's SIGINT into a KeyboardInterrupt here and kill
     the child, so the parent ignores SIGINT while the child runs with the default disposition.
     dev88: SIGTERM goes on to the child (a `kill` of the launcher used to leave the engine running), and its exit code
-    is ours.
+    is ours. One that arrives while the child is being started is sent to it as soon as there is one.
     """
-    proc = None
+    proc, early = None, False
 
     def terminate(*_):
+        nonlocal early
         if proc is None:
-            raise SystemExit(143)
+            early = True
+            return
         proc.send_signal(signal.SIGTERM)   # only send: the proc.wait() below is interrupted while it holds Popen's lock
 
     previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
     previous_term = signal.signal(signal.SIGTERM, terminate)
     try:
         proc = subprocess.Popen(cmd, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        if early:
+            proc.send_signal(signal.SIGTERM)
         return proc.wait()
     finally:
         signal.signal(signal.SIGTERM, previous_term)
