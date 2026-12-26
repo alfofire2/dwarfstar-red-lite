@@ -176,11 +176,32 @@ class GpuJobTests(unittest.TestCase):
             """)
         self.waits_for(other, script)
 
+    def takeover_race(self, change):
+        """`change` (shell, in the lock directory) happens after the script has judged the holder's file to be a dead
+        one's and before it removes it: the fake cat reads the file, changes the lock, then answers with what it read."""
+        dead = self.start("true")
+        dead.wait(LONG)
+        self.lock.mkdir()
+        (self.lock / f"pid.{dead.pid}").touch()
+        return self.job('echo RAN >> "$RESULTS"', cat=f"""
+            text=$(/bin/cat "$@" 2>/dev/null)
+            if [ "${{1##*/}}" = pid.{dead.pid} ]; then cd "$REDLITE_GPU_LOCK" && {change.format(dead=dead.pid)}; fi
+            [ -n "$text" ] && echo "$text"
+            """)
+
+    def test_takeover_leaves_a_lock_that_changed_hands(self):
+        other = self.start("sleep", "60")
+        self.waits_for(other, self.takeover_race(f"rm pid.{{dead}} && : > pid.{other.pid}"))
+
+    def test_takeover_leaves_a_lock_that_the_dead_holders_job_has_just_claimed(self):
+        job = self.start("sleep", "60")         # leads its own group
+        self.waits_for(job, self.takeover_race(f"mv pid.{{dead}} pid.{{dead}}.{job.pid}"))
+
     def waits_for(self, other, script):
         """The script must wait while `other` holds the lock, and run its job (echo RAN) after it has died."""
         self.until(lambda: self.log_lines("wait for") or self.text(self.results), "the script to wait")
         self.assertEqual(self.text(self.results), "", self.text(self.log))
-        self.assertEqual([f.name for f in self.lock.glob("pid.*")], [f"pid.{other.pid}"])
+        self.assertEqual([f.suffix for f in self.lock.glob("pid.*")], [f".{other.pid}"])
         other.kill()
         other.wait(LONG)
         self.assertEqual(script.wait(LONG), 0)
