@@ -185,12 +185,14 @@ Both verdicts were seen on that Mac on 2026-12-26: held back at 08:30 (16.34 ms 
 P10 asked, fans at 0 rpm) and full at 10:15, thirteen minutes after a restart (11.59 ms per job, state P15, the
 fans asked to turn).
 
-**The GPU job lock holds (dev88).** Development tooling; tested without a GPU or a model (`tests/test_gpu_job.py`).
+**The GPU job lock follows the whole job (dev88).** Development tooling; tested without a GPU or a model (`tests/test_gpu_job.py`).
 
-- **`scripts/dev/gpu_job.sh` keeps the lock until every process of the job has ended.** A TERM, INT or HUP to it goes
-  to the job's whole process group, not only to its first process; what a job leaves running gets two seconds and a
-  TERM; the job of a killed script is waited for. The lock names its holder in a file (`pid.PID`), and a script
-  removes the lock only by removing that file first, so it cannot take away a lock that has changed hands. Waits,
+- **`scripts/dev/gpu_job.sh` keeps the lock until the job's process group is empty** (a process the job moves to its
+  own session is not seen). A TERM, INT or HUP to it goes to the job's whole process group, not only to its first
+  process; what a job leaves running gets two seconds and a TERM; the job of a killed script is waited for. The lock
+  names its holder and the job's group in a file name (`pid.PID.GROUP`), which the job itself writes before it starts,
+  and a script removes the lock only by removing that file first, so it cannot take away a lock that has changed
+  hands. A lock from before a restart of the Mac is taken over (tested with a made-up boot id, not a restart). Waits,
   takes, releases, take-overs and losses are logged next to the lock (`gpu.lock.log`). Written after a job ran twice
   without the lock on the M4 Max on 2026-12-26 (`docs/WHAT_DID_NOT_WORK.md`). A job started from a terminal now gets
   `/dev/null` as its input, and one started with any other input gets that input.
