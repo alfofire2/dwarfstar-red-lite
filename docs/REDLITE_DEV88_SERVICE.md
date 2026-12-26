@@ -2,7 +2,8 @@
 
 Status: B3 (the login service) and B4 (`setup-pi --base-url`) are implemented and tested without a model and without
 launchd. B1 (idle unload in `redlite-qwen4-server`, and its port taken before the model loads) is implemented and checked
-on a real model on the M4 Max 48 GiB. B2 is not done yet, and `service install` still refuses `--native`. No hand test has been run: nothing was installed on a Mac.
+on a real model on the M4 Max 48 GiB. B2 (the launcher and `redlite delegate`) is implemented and tested without a model.
+`service install` still refuses `--native`: no work package names who lifts that. No hand test has been run: nothing was installed on a Mac.
 
 The plan is [REDLITE_DEV88_PLAN_B_SERVICE.md](REDLITE_DEV88_PLAN_B_SERVICE.md).
 
@@ -221,14 +222,76 @@ bit-identical logits.
 Checked on the same Mac and model files after the change (2026-12-25 and 26): `qwen4_server_check.py --mtp --mtp-depth 2`
 YES, `--state --mtp` YES, `qwen4_metal_check.sh --long` with 18432 MiB, all fifteen lines OK.
 
-## B2. The launcher
+## B2. Launcher and delegate
 
-Not done yet.
+**Idle unload.** `redlite serve --qwen4 [NAME] --native --idle-unload S` and `redlite delegate --native --idle-unload S`
+(or `REDLITE_DELEGATE_IDLE_UNLOAD`) give the option to the native server; without `--native` llama-server gets
+`--sleep-idle-seconds`, as before. Without `--qwen4` the option is refused (exit 2): the Qwen3 servers keep their model,
+and until now it was ignored without a word. With `--native` and no `--state-dir`, `serve` prints one note: the
+conversation is lost at each unload and the next turn reads its whole prompt.
+
+**A busy port.** `serve --qwen4` looks at its port, the last `--port` of the command, also one inside `--engine-args`,
+before it starts the engine, and ends with exit 2 when somebody holds it. Both engines hold their port while they load,
+so a second `serve` during the first one's load is refused too, and so is one next to a login service. `--dry-run` does
+not look.
+
+**Which build.** `serve --qwen4 --native` without a name takes the first of these on disk, whatever the RAM:
+
+1. ISTA-DASLab IQ3_S, ISTA-DASLab IQ3_XXS, Swift IQ3_S (`qwen4-ista-iq3s`, `qwen4-ista-iq3xxs`, `qwen4-swift-iq3s`);
+2. what llama.cpp's default would be: UD-Q4_K_XL, else UD-Q6_K_XL, from 40 GiB of RAM, UD-IQ3_XXS below;
+3. Swift Q4_K_XL (`qwen4-swift-q4`);
+4. any other build in the folder.
+
+So a Mac with both files now runs ISTA IQ3_S with `--native`, where it ran UD-Q4_K_XL: the native defaults were measured
+on that file, and 18432 MiB hold all of its experts. The default without `--native` is unchanged.
+
+**Stopping.** SIGTERM to the launcher (`kill`) goes on to the engine, and the launcher ends with the engine's exit code;
+before, the engine stayed. A `delegate` that is interrupted stops pi and the commands pi runs. A server that `delegate`
+started is stopped when it does not answer in 600 s, or when `delegate` is interrupted while it loads: SIGTERM, 30 s,
+SIGKILL. One that answered is left running, as before.
+
+| `redlite delegate` ends with | When |
+| --- | --- |
+| 130 | Ctrl-C |
+| 143 | SIGTERM |
+| 1 | also when another server is on the port (`DELEGATE FAILED`) |
+
+The other exit codes are unchanged.
+
+**One server per port.** While `delegate` starts a server it holds a lock on `~/.cache/redlite/qwen4-server-PORT.lock`. A
+second `delegate` waits for that server and uses it. It also waits, and starts nothing, while any other program holds
+the port: a server started by hand may still be loading. The file stays there and means nothing by itself: the kernel
+frees the lock when its owner ends.
+
+**Whose server it is.** `delegate` asks before it uses a server on its port, without the key, and refuses a stranger with
+`port P is taken by another server (WHY): stop it or pass another --port`:
+
+| `GET /health` | `GET /v1/models` | What `delegate` does |
+| --- | --- | --- |
+| no connection, or no answer within 3 s | not asked | goes on: nobody there, or a server still loading |
+| names `qwen4-35b-a3b` | not asked | uses it |
+| names another model | not asked | refuses: `it serves MODEL` |
+| names no model (llama-server, an older Red Lite), or is not a 200 | lists `qwen4-35b-a3b` first | uses it |
+| the same | lists another model first | refuses: `it serves ID` |
+| the same | 200 without a model, or 404 | refuses: `it is not a Red Lite server` |
+| the same | 401, another status, no connection | goes on: it cannot be told, pi's request will say |
+
+**Tested** without a model: `tests/test_runner.py`, `tests/test_qwen4.py`, `tests/test_worker.py` (real signals to a
+real `redlite delegate` with a fake pi; the rest with mocks and a fake HTTP server). Tried by hand on the M4 Max
+48 GiB (macOS 27.3.1, 2026-12-26) with a script in place of llama-server and of pi: two `delegate` calls at once started
+one server and both finished; `serve` on that port ended with exit 2; `kill` of the launcher and of a `delegate` whose
+server was loading left no process. Not tried: any of this with a real model.
+
+**Known limits.**
+- A SIGTERM that reaches the launcher in the milliseconds between its start of the engine and the engine's process id
+  ends the launcher with 143 and can leave the engine.
+- A program on the port that holds it and never answers `/health` (or does not speak HTTP) is taken for a loading server:
+  `delegate` waits its whole 600 s, then fails. So does a port this user may not bind.
 
 ## Scope boundary
 
-- Implemented: `redlite service` (B3), `delegate` waiting for it, `setup-pi --base-url` with its recipe (B4), and
-  `redlite-qwen4-server --idle-unload` (B1), which no launcher passes on yet (B2).
+- Implemented: `redlite service` (B3), `delegate` waiting for it, `setup-pi --base-url` with its recipe (B4),
+  `redlite-qwen4-server --idle-unload` (B1), and the launcher and `delegate` around both engines (B2).
 - An independent review found the fourteen points above before any run against the real launchd; that run is still the
   owner's. What `launchctl print` writes was read for another job of this Mac (macOS 27.3), never for this service.
 - Tested without a model and without launchd: the plist, the order of the `launchctl` calls, the port check and the
@@ -260,3 +323,27 @@ B1, not moved yet:
     pool retains the buffer until the thread ends: use `q4m_host`. A test that opens a model once sees neither; an
     earlier check that had used large blocks hid (1), so the footprint check of `redlite-qwen4-metal-test` runs first.
 - docs/ROADMAP.md: nothing.
+
+B2, not moved yet:
+
+- CHANGELOG.md:
+  - (a) `redlite serve --qwen4 --native --idle-unload S` and `redlite delegate --native --idle-unload S`: the native server
+    unloads its model too. `--idle-unload` without `--qwen4` is now an error; it used to be ignored.
+  - (b) `redlite serve --qwen4` on a port in use fails at once, before the engine starts.
+  - (c) `redlite serve --qwen4 --native` without a name takes the first build on disk, ISTA IQ3_S before the others: a Mac with
+    both that file and UD-Q4_K_XL now runs ISTA IQ3_S (name `q4` for the old choice).
+  - (d) `kill` of `redlite serve` stops the engine too; an interrupted `redlite delegate` (exit 130 or 143) stops pi, its
+    commands and a server still loading; two `delegate` calls start one server per port, and a port served by another model
+    is refused.
+- README.md:
+  - "The server" (line 229), instead of "It uses whatever answers `/health` on its port (8080).": "It uses the server on its
+    port (8080) when that one serves Qwen4, and refuses any other."
+  - "It stays loaded" (line 235): after "the next request then loads it again (1.5 to 1.9 s with the files in the file
+    cache)" add "; the native server has the option too (`--native`; with `--state-dir` it keeps the conversation)".
+  - "Measured performance" (line 471): "`--idle-unload SECONDS` gives the memory back between uses" is now true of both servers.
+- site/index.html (line 603): "the llama.cpp one can also unload after `--idle-unload` seconds without a request" becomes
+  "with `--idle-unload` it leaves memory after that many seconds without a request and is loaded again for the next one".
+- CLAUDE.md, *Commands*:
+  - `redlite serve --qwen4 NAME --native --idle-unload S   # dev88: the native server unloads its model after S idle seconds (docs/REDLITE_DEV88_SERVICE.md)`
+  - `redlite serve --qwen4 --native   # dev88: without a name, the first build on disk (ISTA IQ3_S before the others)`
+- docs/WHAT_DID_NOT_WORK.md and docs/ROADMAP.md: nothing.
