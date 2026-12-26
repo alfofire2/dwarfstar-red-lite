@@ -78,6 +78,14 @@ class IdleUnloadTests(unittest.TestCase):
         self.assertIn("[redlite-server] model unloaded after 1 s without a request (1 since start)", log)
         self.assertRegex(log, r"\[redlite-server\] model loaded again in \d+ ms")
 
+    def test_not_before_the_idle_time(self):
+        srv = self.server("--idle-unload", "5")   # the last one counts
+        t0 = time.monotonic()                     # before the request: its end, where the idle time starts, comes later
+        self.echo(srv)
+        self.assertTrue(self.health(srv)["loaded"])
+        self.wait_unloaded(srv)
+        self.assertGreaterEqual(time.monotonic() - t0, 5.0)   # a slow machine only makes it longer
+
     def test_unloads_when_no_request_ever_came(self):
         self.wait_unloaded(self.server())
 
@@ -124,7 +132,7 @@ class IdleUnloadTests(unittest.TestCase):
         self.wait_unloaded(srv)   # true as soon as the unload starts
         t0 = time.monotonic()
         self.echo(srv)
-        self.assertGreater(time.monotonic() - t0, 2.5)   # the rest of the unload, then the load: about 4 s
+        self.assertGreater(time.monotonic() - t0, 1.9)   # the load alone, 2 s: how much of the unload is left at t0 depends on the machine
         log = self.log(srv)
         self.assertLess(log.index("[fake] unload 1"), log.index("[fake] load 1"))
 
@@ -167,10 +175,27 @@ class IdleUnloadTests(unittest.TestCase):
             self.assertEqual(srv.proc.wait(timeout=10), 0)
             self.assertIn("shut down cleanly", srv.proc.stderr.read())
 
-    def test_two_workers_are_refused(self):
-        out = subprocess.run([str(self.binary), "--port", "0", "--idle-unload", "1", "--workers", "2"], capture_output=True, text=True, timeout=10)
-        self.assertEqual((out.returncode, out.stdout), (1, ""))
-        self.assertIn("--idle-unload needs one worker", out.stderr)
+    def test_a_stop_during_the_unload_loads_nothing_for_a_waiting_request(self):
+        srv = self.server("--hold-unload")   # the unload ends when the server is told to stop
+        self.wait_unloaded(srv)
+        self.open(srv, CHAT, "hi")
+        deadline = time.monotonic() + 30
+        while self.health(srv)["queued"] != 1:
+            self.assertLess(time.monotonic(), deadline, "the request is not queued")
+            time.sleep(0.02)
+        log = self.log(srv)   # SIGINT
+        self.assertIn("[fake] unload 1", log)
+        self.assertNotIn("[fake] load ", log)
+        self.assertIn("shut down cleanly", log)
+
+    def test_two_workers_or_a_backend_that_cannot_unload_are_refused(self):
+        for extra, why in ((["--workers", "2"], "--idle-unload needs one worker"),
+                           (["--no-unload"], "this backend cannot unload its model")):
+            with self.subTest(extra=extra):
+                out = subprocess.run([str(self.binary), "--port", "0", "--idle-unload", "1", *extra], capture_output=True,
+                                     text=True, timeout=30)
+                self.assertEqual((out.returncode, out.stdout), (1, ""))
+                self.assertIn(why, out.stderr)
 
     def test_the_port_is_taken_before_the_model_loads(self):
         """--start-ms: the time between rl_server_bind and rl_server_run, where redlite-qwen4-server loads its model."""
