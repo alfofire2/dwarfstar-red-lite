@@ -58,7 +58,9 @@ Pages, one help string and the site builder, after release 0.11.0; nothing in th
 Python SDKs included). On a model, on the M4 Max 48 GiB on 2026-12-25: after the reviews, the Qwen4 server check (with
 one `count_tokens` answer equal to the usage of the same body), its disconnect check and the Qwen3-Next server check
 passed; before them, the Qwen4 state check, the disconnect check with two MTP drafts and the Qwen3-Next quick regression
-(57 of 57, one MTP check skipped). No agent client (Claude Code, pi) was run.
+(57 of 57, one MTP check skipped). Two agent clients each finished a small task on the Qwen4 server, one run each
+(pi 1.3.0 through `redlite delegate`, Claude Code 2.1.330 on `/v1/messages`): the routes work, which says nothing about
+quality or speed.
 
 - **Pings during tool calls:** both servers ping a streaming client while the model writes a tool call; `redlite-server`
   now pings too (after 10 s of silence while it writes a tool call or waits in the queue; not while it reads a prompt).
