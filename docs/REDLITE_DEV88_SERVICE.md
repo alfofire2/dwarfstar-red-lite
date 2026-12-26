@@ -297,6 +297,36 @@ server was loading left no process. With a real model: "Checks on the merged bra
 **Known limit.** A program on the port that holds it and never answers `/health` (or does not speak HTTP) is taken for a
 loading server: `delegate` waits its whole 600 s, then fails.
 
+## Checks on the merged branch
+
+2026-12-26, 03:15 to 03:34, Apple M4 Max 48 GiB, macOS 27.3.1, commit `09c2afc` (B1, B2, `main` and the changes after the
+two reviews; only this page changed after it). Correctness only: the times were taken on a held-back GPU and are not
+a speed claim. MODEL is ISTA-DASLab IQ3_S, part 1; TABLE the n-gram table of UD-Q4_K_XL. Every command ran through
+`scripts/dev/gpu_job.sh`.
+
+| Command | Last line |
+| --- | --- |
+| `scripts/dev/local_ci.sh` | `LOCAL CI: PASS` |
+| `python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --mtp --mtp-depth 2 --mtp-pmin1 0.7 --unload` | `QWEN4 UNLOAD CHECK: YES (--mtp --mtp-depth 2 --mtp-pmin1 0.7)` |
+| `python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --mtp --mtp-depth 2` | `QWEN4 SERVER CHECK: YES (--mtp --mtp-depth 2)` |
+| `python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --state --mtp` | `QWEN4 STATE CHECK: YES (--mtp --mtp-depth 1)` |
+| `REDLITE_QWEN4_PLE=TABLE REDLITE_QWEN4_CACHE_MIB=18432 scripts/dev/qwen4_metal_check.sh MODEL` | `qwen4.metal_mtp2_greedy: OK (--mtp --mtp-depth 2 writes the same text as the Metal decode)`; all ten `qwen4.` checks OK |
+| the launcher (a script outside the repository, below) | `LAUNCHER CHECK: YES` |
+| `redlite delegate` (a script outside the repository, below) | `DELEGATE CHECK: YES` |
+
+- **Unload:** footprint 24.61 GiB loaded, 0.22 GiB after each of three unloads; four reloads of 2565 to 2691 ms; first token
+  after a reload 3280 to 3766 ms.
+- **Metal:** without `--long`. The long form ran on B1's branch (15 of 15); the two runtime files it tests have not changed
+  since. A first call without `REDLITE_QWEN4_PLE` ended before any GPU work: this build has no part 2 beside it.
+- **Launcher:** `redlite serve --qwen4 ista-iq3s --native --idle-unload 20`; one greedy answer of 48 tokens; a second `serve`
+  on the port ended with exit 2 after 0.1 s; `"loaded":false` after 20 s; the same request gave the same text; SIGTERM to
+  the launcher ended it and the engine (exit 0, 0.1 s), and the port was free.
+- **Delegate:** `redlite delegate --native --idle-unload 30` with no server on the port started one, pi wrote the file asked
+  for, exit 0. Its server stayed up as designed and was stopped with SIGTERM. It was one trivial task, and nobody waited for
+  that server to unload.
+- **Login service:** `service install --dry-run --no-api-key -- --qwen4 ista-iq3s --native --idle-unload 900` printed a plist
+  that `plutil -lint` accepts, with `redlite-qwen4-server` as its program. Nothing was installed.
+
 ## Scope boundary
 
 - Implemented: `redlite service` (B3), `delegate` waiting for it, `setup-pi --base-url` with its recipe (B4),
@@ -311,7 +341,7 @@ loading server: `delegate` waits its whole 600 s, then fails.
   a synthetic GGUF (`redlite-qwen4-metal-test`). Measured on the M4 Max 48 GiB only: footprint, reload and first token, one
   run on a held-back GPU with a warm file cache.
 - Not noticed: a load that fits only by pushing the Mac into swap. The server does not look at free memory before it loads
-  the model again, so on a Mac that other programs have filled meanwhile it loads, and everything gets slow.
+  the model again and does not say so.
 - Not measured: many load and unload cycles, and a reload after macOS dropped the model from its file cache.
 - Not measured: Metal from a LaunchAgent with a locked screen. No speed number. Nothing for 24 GiB.
 
