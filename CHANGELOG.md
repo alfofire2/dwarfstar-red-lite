@@ -169,6 +169,8 @@ uses, and the launcher and `redlite delegate` no longer start a second server or
 
 - **README and site corrected:** false and stale statements (which models run, what CI checks, the regression count,
   the checked files, the launcher quick start and others) now match the records in the repository.
+- **Community files:** `SECURITY.md`, `CONTRIBUTING.md` and a hardware report form; `NOTICE.md` lists the IQ2_XXS grid
+  copied from ggml.
 - **Like for like:** headline speeds name their file, machine, release or date and llama.cpp commit; M4 Pro speeds are
   marked as dated observations of a machine that is no longer available.
 - **`tests/test_public_text.py`** fails when an old sentence comes back, a documented `redlite` command no longer parses
