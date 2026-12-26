@@ -614,15 +614,18 @@ them.
   sleeps and 43 dark wakes by 12:30. Fourteen seconds later the system went back to a dark wake with the job still
   running, slept, and was woken by the owner at 12:27:19; the state survived that. The assertion each job held did not
   help: `caffeinate -s` counts only on AC power, and this Mac's charger drops to battery for seconds many times an
-  hour. Whether the fans turned in that notification wake is not known. Not found: why the fans are not asked to turn
-  since, and what clears it short of the owner's sleep and wake or restart. Ruled out by test: page cache and memory
-  pressure, display on or off, task policy, Screen Sharing, the lid, low power mode, the 100 W adapter, the peak-power
-  manager. What stays: `scripts/dev/gpu_clamp.sh` reads those counters during a fixed GPU job of ten seconds (held
-  back: more than one state below what the boost controller asked) and `bench_m4.sh` and `xhard_run.sh` run it first;
-  a speed that is off by more than a tenth is checked against the GPU's state before the code; one sleep assertion
-  (`caffeinate -is`; `-i` holds on battery too) is held from the start of a session of jobs, before the first idle
-  sleep. An earlier line of this file ("that run's GPU was slow", dev87) and the `--cool 90` of `bench_m4.sh` (dense
-  GPU time times three after four runs, 2026-09-30) are probably the same manager at work.
+  hour. Whether the fans turned in that notification wake is not known. A restart cleared it (2026-12-26, 10:03, after
+  almost 22 hours; a night of rest had not): thirteen minutes later the same fixed job ran at P15 for all of its 30 s,
+  11.59 ms each against 16.34 two hours before, with no power zone and the fans asked to turn (targets 1350 and 1458
+  rpm). Not found: why the fans were not asked to turn in that state, and whether a sleep and wake by the owner would
+  have cleared it too. Ruled out by test: page cache and memory pressure, display on or off, task policy, Screen
+  Sharing, the lid, low power mode, the 100 W adapter, the peak-power manager. What stays: `scripts/dev/gpu_clamp.sh`
+  reads those counters during a fixed GPU job of ten seconds (held back: more than one state below what the boost
+  controller asked) and `bench_m4.sh` and `xhard_run.sh` run it first; a speed that is off by more than a tenth is
+  checked against the GPU's state before the code; one sleep assertion (`caffeinate -is`; `-i` holds on battery too)
+  is held from the start of a session of jobs, before the first idle sleep. An earlier line of this file ("that run's
+  GPU was slow", dev87) and the `--cool 90` of `bench_m4.sh` (dense GPU time times three after four runs, 2026-09-30)
+  are probably the same manager at work.
 - **A job limit four minutes above the job's own time (dev88, trap).** The hosted macOS job runs
   `scripts/dev/local_ci.sh` and, on `main`, packages the release. On GitHub's `macos-latest` runner the script took 56
   minutes at 55ebca0 (`make native` 30, `make sanitize` 19, `make test` 7; run 51897883563, 2026-12-26) and the whole

@@ -172,7 +172,9 @@ exit 0 when the GPU ran at what was asked, 1 when it ran more than one state bel
 `scripts/dev/xhard_run.sh` run it first and stop on a held-back GPU (`REDLITE_ANY_GPU=1` measures anyway);
 `xhard_run.sh` also writes its verdict before and after a run. Written after a day of timings on a GPU the thermal
 manager held at a third of its speed with the fans at 0 rpm (M4 Max, 2026-12-25, `docs/WHAT_DID_NOT_WORK.md`).
-Observed in the held-back state only: the verdict of a healthy GPU is still to be recorded.
+Both verdicts were seen on that Mac on 2026-12-26: held back at 08:30 (16.34 ms per job, mean state P6.7 against
+P10 asked, fans at 0 rpm) and full at 10:15, thirteen minutes after a restart (11.59 ms per job, state P15, the
+fans asked to turn).
 
 **Evidence tools (dev88 track E).** Tested with fake launchers, `pi` and `claude` scripts, without a model, except two
 things run on the Apple M4 Max 48 GiB: a smoke of `xhard_run.sh` (one task per engine) and one run of the ten tasks per
