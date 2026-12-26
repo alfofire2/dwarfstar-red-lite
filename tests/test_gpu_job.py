@@ -135,11 +135,11 @@ class GpuJobTests(unittest.TestCase):
         self.assertEqual(self.text(self.results).split(), ["RAN"])
         self.assertIsNone(other.poll())
 
-    def full_disk_job(self):
-        """A script that can create files but not write to them; returns once it has gone to sleep five times (or has ended)."""
+    def full_disk_job(self, stop=lambda: False):
+        """A script that can create files but not write to them; returns after five of its sleeps, or at stop()."""
         script = self.job('echo RAN >> "$RESULTS"', sleep=': > "$MARKER.sleep.$$"; exec /bin/sleep "$@"',
                           prefix=("bash", "-c", 'trap "" XFSZ; ulimit -f 0; exec "$@"', "full"))
-        self.until(lambda: script.poll() is not None or len(list(self.dir.glob("marker.sleep.*"))) >= 5,
+        self.until(lambda: stop() or len(list(self.dir.glob("marker.sleep.*"))) >= 5,
                    "five looks at the lock")
         return script
 
@@ -148,10 +148,17 @@ class GpuJobTests(unittest.TestCase):
         self.lock.mkdir()
         boot = subprocess.run("sysctl -n kern.bootsessionuuid 2>/dev/null || cat /proc/sys/kernel/random/boot_id",
                               shell=True, stdout=subprocess.PIPE, check=True).stdout
-        (self.lock / f"pid.{other.pid}").write_bytes(boot)
-        self.full_disk_job()
-        self.assertEqual([f.name for f in self.lock.glob("pid.*")], [f"pid.{other.pid}"])
+        held = self.lock / f"pid.{other.pid}"
+        held.write_bytes(boot)
+        self.full_disk_job(stop=lambda: not held.exists())
+        self.assertEqual([f.name for f in self.lock.glob("pid.*")], [held.name])
         self.assertEqual(self.text(self.results), "")
+
+    def test_a_script_that_cannot_write_its_own_file_does_not_hold_the_lock(self):
+        full = self.full_disk_job()
+        self.assertEqual(self.overlap_job().wait(30), 0)
+        self.assertEqual(self.text(self.results).split(), ["RAN"])
+        self.assertIsNone(full.poll())
 
     def test_a_killed_holder_that_nobody_reaped_is_dead(self):
         first = self.job('echo FIRST >> "$RESULTS"; sleep 1')

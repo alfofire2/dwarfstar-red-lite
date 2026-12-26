@@ -46,7 +46,10 @@ boot=$(sysctl -n kern.bootsessionuuid 2>/dev/null || cat /proc/sys/kernel/random
 empty=0; waited=""; orphan=""
 while :; do
   if mkdir "$L" 2>/dev/null; then
-    put "$L/pid.$$" "$boot" || continue      # someone removed the directory under us
+    if ! put "$L/pid.$$" "$boot"; then          # someone removed the directory under us, or the disk is full: leave
+      rm -f "$L/pid.$$"; rmdir "$L" 2>/dev/null       # nothing behind that this or another script would wait for
+      sleep "$POLL"; continue
+    fi
     # ... and may have made it again for themselves: everyone creates their file first and looks then, so of two
     # scripts in one directory at least one sees the other and steps back
     alone=1
