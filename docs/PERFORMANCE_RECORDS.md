@@ -19,8 +19,9 @@ observations; the project has not run release 0.10.0 or later on a 24 GiB Mac.
   tasks per run, and the two runs used different loop guards. On one build, effort `xhigh` and one round of self
   review wrote 1.4 to 1.7 times the tokens of `high` in more than twice the time and passed no more tasks. Over
   seven runs on four builds `low` passed 59 of 70 tasks against `high`'s 67 of 80, with 0.83 times the tokens; two
-  runs of one build differed more than the efforts did, so `high` stays the default. `--idle-unload SECONDS` gives the memory back between uses
-  ([FINDINGS, section 11](FINDINGS.md#11-qwen4-as-a-local-sub-agent)).
+  runs of one build differed more than the efforts did, so `high` stays the default. `--idle-unload SECONDS` gives the memory back between uses, with either server
+  ([FINDINGS, section 11](FINDINGS.md#11-qwen4-as-a-local-sub-agent); clients, memory and idle unload after
+  0.11.0: [section 12](FINDINGS.md#12-the-local-server-in-daily-use)).
 
 **Method.** Greedy decode of 256 tokens after a short chat prompt; prefill of the first
 N ids of `tests/fixtures/long_context_prompt.txt`; `scripts/dev/bench_m4.sh --reps 3

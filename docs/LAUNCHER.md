@@ -177,7 +177,7 @@ redlite sweep MODEL.gguf --contexts 2048,4096,8192
 ```
 
 `redlite --help` lists the rest: `gpu-limit`, `setup-pi`, `serve --native` and `serve --qwen4`, `delegate`,
-`setup-claude-code`; every subcommand takes `--help`.
+`setup-claude-code`, `service`; every subcommand takes `--help`.
 
 ### Override the execution path
 
