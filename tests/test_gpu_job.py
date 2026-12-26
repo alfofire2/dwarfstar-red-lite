@@ -63,10 +63,10 @@ class GpuJobTests(unittest.TestCase):
         self.procs.append(p)
         return p
 
-    def job(self, snippet, **fakes):
+    def job(self, snippet, prefix=(), **fakes):
         """Start gpu_job.sh with a shell snippet as its job (it finds its files in the environment).
 
-        fakes: name="shell text" puts a command of that name in front of PATH for this script."""
+        prefix: a command that runs the script; fakes: name="shell text" puts a command of that name in front of PATH for this script."""
         env = dict(os.environ, REDLITE_GPU_LOCK=str(self.lock), REDLITE_GPU_POLL=self.poll, REDLITE_GPU_BATT_LOW="0",
                    MARKER=str(self.marker), RESULTS=str(self.results), JOBPIDS=str(self.groups))
         for name, body in fakes.items():
@@ -75,7 +75,7 @@ class GpuJobTests(unittest.TestCase):
             fake.write_text(f"#!/bin/bash\n{body}\n")
             fake.chmod(0o755)
             env["PATH"] = f"{fake.parent}:{os.environ['PATH']}"
-        p = subprocess.Popen([str(SCRIPT), "bash", "-c", 'echo $$ >> "$JOBPIDS"; ' + snippet], env=env,
+        p = subprocess.Popen([*prefix, str(SCRIPT), "bash", "-c", 'echo $$ >> "$JOBPIDS"; ' + snippet], env=env,
                              start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
         self.procs.append(p)
@@ -130,10 +130,28 @@ class GpuJobTests(unittest.TestCase):
     def test_a_lock_from_before_a_restart_is_nobodys(self):
         other = self.start("sleep", "60")       # it has the old holder's pid and its job's group
         self.lock.mkdir()
-        (self.lock / f"pid.{other.pid}.{other.pid}").write_text("another boot\n")
+        (self.lock / f"pid.{other.pid}.{other.pid}").write_text("00000000-0000-4000-8000-000000000000\n")
         self.assertEqual(self.overlap_job().wait(30), 0)
         self.assertEqual(self.text(self.results).split(), ["RAN"])
         self.assertIsNone(other.poll())
+
+    def full_disk_job(self):
+        """A script that can create files but not write to them; returns once it has gone to sleep five times (or has ended)."""
+        script = self.job('echo RAN >> "$RESULTS"', sleep=': > "$MARKER.sleep.$$"; exec /bin/sleep "$@"',
+                          prefix=("bash", "-c", 'trap "" XFSZ; ulimit -f 0; exec "$@"', "full"))
+        self.until(lambda: script.poll() is not None or len(list(self.dir.glob("marker.sleep.*"))) >= 5,
+                   "five looks at the lock")
+        return script
+
+    def test_a_waiter_on_a_full_disk_leaves_a_live_lock(self):
+        other = self.start("sleep", "60")
+        self.lock.mkdir()
+        boot = subprocess.run("sysctl -n kern.bootsessionuuid 2>/dev/null || cat /proc/sys/kernel/random/boot_id",
+                              shell=True, stdout=subprocess.PIPE, check=True).stdout
+        (self.lock / f"pid.{other.pid}").write_bytes(boot)
+        self.full_disk_job()
+        self.assertEqual([f.name for f in self.lock.glob("pid.*")], [f"pid.{other.pid}"])
+        self.assertEqual(self.text(self.results), "")
 
     def test_a_killed_holder_that_nobody_reaped_is_dead(self):
         first = self.job('echo FIRST >> "$RESULTS"; sleep 1')

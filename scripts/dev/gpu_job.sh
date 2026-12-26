@@ -35,7 +35,10 @@ LOW="${REDLITE_GPU_BATT_LOW:-35}"; OK="${REDLITE_GPU_BATT_OK:-55}"; POLL="${REDL
 cmdline="$*"; cmdline="${cmdline//$'\n'/ }"
 mkdir -p "$(dirname "$L")"
 batt() { pmset -g batt 2>/dev/null | grep -o '[0-9]*%' | head -1 | tr -d '%'; }
-log() { echo "$(date '+%m-%d %H:%M:%S') $$ $*" >> "$L.log"; }
+# Every write to a file is done in a subshell: when it fails (disk full), bash 3.2 keeps the text in its output buffer and
+# the next $(...) of the same shell would return it.
+put() { ( echo "$2" > "$1" ) 2>/dev/null; }
+log() { ( echo "$(date '+%m-%d %H:%M:%S') $$ $*" >> "$L.log" ) 2>/dev/null; }
 alive() { kill -0 -- "$1" 2>/dev/null; }     # a pid, or -GROUP
 zombie() { case "$(ps -o stat= -p "$1" 2>/dev/null)" in Z*) return 0;; esac; return 1; }     # dead, not yet reaped
 boot=$(sysctl -n kern.bootsessionuuid 2>/dev/null || cat /proc/sys/kernel/random/boot_id 2>/dev/null)
@@ -43,7 +46,7 @@ boot=$(sysctl -n kern.bootsessionuuid 2>/dev/null || cat /proc/sys/kernel/random
 empty=0; waited=""; orphan=""
 while :; do
   if mkdir "$L" 2>/dev/null; then
-    { echo "$boot" > "$L/pid.$$"; } 2>/dev/null || continue      # someone removed the directory under us
+    put "$L/pid.$$" "$boot" || continue      # someone removed the directory under us
     # ... and may have made it again for themselves: everyone creates their file first and looks then, so of two
     # scripts in one directory at least one sees the other and steps back
     alone=1
@@ -66,7 +69,7 @@ while :; do
     empty=0; p="${holder##*/pid.}"; group="${p#*.}"; p="${p%%.*}"
     [ "$group" = "$p" ] && group=""           # no job yet
     was=$(cat "$holder" 2>/dev/null); restarted=""
-    [ -n "$was" ] && [ -n "$boot" ] && [ "$was" != "$boot" ] && restarted=1
+    [[ "$was" =~ ^[0-9A-Fa-f-]{36}$ ]] && [ -n "$boot" ] && [ "$was" != "$boot" ] && restarted=1
     if [ -n "$restarted" ] || ! alive "$p" || zombie "$p"; then
       if [ -z "$restarted" ] && [ -n "$group" ] && alive "-$group"; then
         [ -n "$orphan" ] || log "holder $p is dead, its job (group $group) still runs: waiting for it, for: $cmdline"
@@ -98,10 +101,10 @@ trap 'stop=1; [ -n "$jobgroup" ] && kill -TERM -- "-$jobgroup" 2>/dev/null' TERM
 log "take $cmdline"
 b=$(batt)
 if [ -n "$b" ] && [ "$b" -lt "$LOW" ]; then
-  echo "$$ $(date +%H:%M:%S) waiting for the battery ($b %) before: $*" > "$L/owner"
+  put "$L/owner" "$$ $(date +%H:%M:%S) waiting for the battery ($b %) before: $*"
   while b=$(batt); [ -z "$stop" ] && [ -n "$b" ] && [ "$b" -lt "$OK" ]; do sleep 60; done
 fi
-echo "$$ $(date +%H:%M:%S) $*" > "$L/owner"
+put "$L/owner" "$$ $(date +%H:%M:%S) $*"
 [ -t 0 ] && exec < /dev/null
 [ -n "$stop" ] && exit 143                    # stopped before the job started
 command -v caffeinate >/dev/null 2>&1 && set -- caffeinate -is "$@"
