@@ -102,7 +102,7 @@ def call_native_foreground(cmd: list[str]) -> int:
     def terminate(*_):
         if proc is None:
             raise SystemExit(143)
-        proc.send_signal(signal.SIGTERM)   # only send: proc.wait() below holds the lock that poll() and wait() take
+        proc.send_signal(signal.SIGTERM)   # only send: the proc.wait() below is interrupted while it holds Popen's lock
 
     previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
     previous_term = signal.signal(signal.SIGTERM, terminate)
@@ -295,7 +295,8 @@ def qwen4_server_cmd(model: str, host: str, port: int, context: int, mtp: str | 
 def qwen4_native_server_cmd(model: str, host: str, port: int, context: int, ple: str | None = None,
                             cache_mib: int = 18432, mtp: bool = True, batch: int | None = None,
                             extra: list[str] | None = None, api_key_file: str | None = None,
-                            state_dir: str | None = None, kv: str | None = None) -> list[str]:
+                            state_dir: str | None = None, kv: str | None = None,
+                            idle_unload: int | None = None) -> list[str]:
     """dev86: redlite-qwen4-server, the native Qwen4 runtime behind the OpenAI server core (no llama.cpp). Sampling
     defaults are the llama-server command's (Qwen's thinking-mode values); --mtp is the file's own MTP block, which
     the server drops with a note when the cache cannot hold every expert. dev87: two drafts per pass while the block
@@ -316,6 +317,8 @@ def qwen4_native_server_cmd(model: str, host: str, port: int, context: int, ple:
         cmd += ["--state-dir", state_dir]
     if kv:   # dev87: K and V of the state in f32 (default) or f16
         cmd += ["--kv", kv]
+    if idle_unload:   # dev88: the model leaves memory after this many idle seconds; the next request loads it again
+        cmd += ["--idle-unload", str(idle_unload)]
     return cmd + (extra or [])
 
 

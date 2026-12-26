@@ -18,7 +18,7 @@ from .model_catalog import VARIANTS, resolve_variant
 from .planner import (NATIVE_WORKING_SET_FRACTION, QWEN4_DIR, QWEN4_MTP_FILE, native_defaults, native_mtp_max_context,
                       native_plan_context, plan_for,
                       qwen4_context, qwen4_models, qwen4_table, resolve_qwen4_model, select_coder_model,
-                      select_native_model, select_qwen4_model)
+                      select_native_model, select_qwen4_model, select_qwen4_native_model)
 from .runner import (QWEN4_LLAMA_ENV, QWEN4_MODEL_ID, ROOT, engine_status, qwen4_native_server_cmd, qwen4_server_cmd,
                      run_bench, run_completion, run_native_chat, run_native_server, run_qwen4_server, run_server)
 from .telemetry import snapshot
@@ -751,7 +751,12 @@ def qwen4_model_arg(name: str) -> Path:
 def _serve_qwen4(args) -> int:
     """dev86: Qwen4-35B-A3B through the llama.cpp of scripts/bootstrap_qwen4.sh, or with --native through
     redlite-qwen4-server (the native runtime, no third-party engine)."""
-    return run_qwen4_server(_qwen4_cmd(args), args.dry_run)
+    from . import service
+    cmd = _qwen4_cmd(args)
+    # dev88: both engines hold their port while they load, so a second server is refused before it reads the model
+    if not args.dry_run and (busy := service.port_busy(*service.address(cmd))):
+        _die(busy)
+    return run_qwen4_server(cmd, args.dry_run)
 
 
 def _qwen4_cmd(args) -> list[str]:
@@ -762,7 +767,11 @@ def _qwen4_cmd(args) -> list[str]:
     model = qwen4_model_arg(args.model) if args.model else None
     hw = detect(model.parent if model else NATIVE_MODELS_DIR)
     _require_apple(hw)
-    model = model or select_qwen4_model(NATIVE_MODELS_DIR, hw.ram_bytes)
+    native = getattr(args, "native", False)
+    model = model or (select_qwen4_native_model if native else select_qwen4_model)(NATIVE_MODELS_DIR, hw.ram_bytes)
+    if model is None and native:
+        _die(f"No Qwen4 model found in {NATIVE_MODELS_DIR / QWEN4_DIR}. Download one: redlite download qwen4-ista-iq3s, "
+             "and redlite download qwen4-table")
     if model is None or not model.is_file():
         present = qwen4_models(NATIVE_MODELS_DIR)
         if present:   # the default is an Unsloth build; an ISTA-DASLab or Swift one is served only by name
@@ -786,8 +795,9 @@ def _qwen4_cmd(args) -> list[str]:
         if not Path(state_dir).is_dir():
             _die(f"--state-dir {args.state_dir}: not a directory")
     if getattr(args, "native", False):
-        if args.idle_unload:
-            _die("--idle-unload is a llama-server option; the native Qwen4 server keeps the model loaded")
+        if args.idle_unload and not state_dir and "--state-dir" not in args.extra:
+            print("[redlite] note: without --state-dir the conversation is lost at each unload and the next turn reads "
+                  "its whole prompt")
         big = hw.ram_bytes / GIB >= 40
         context = args.context or qwen4_native_context(hw.ram_bytes)
         cache = args.cache_mib or (QWEN4_NATIVE_CACHE_MIB if big else 4096)
@@ -807,7 +817,8 @@ def _qwen4_cmd(args) -> list[str]:
                  "key is the file's first line; clients send it as Authorization: Bearer KEY), or keep --host 127.0.0.1")
         try:
             return qwen4_native_server_cmd(str(model), args.host, args.port, context, str(ple) if ple else None,
-                                           cache, mtp_on, args.batch, args.extra, key, state_dir, args.kv)
+                                           cache, mtp_on, args.batch, args.extra, key, state_dir, args.kv,
+                                           args.idle_unload)
         except FileNotFoundError:
             _die("redlite-qwen4-server not found in .deps/redmetal or on PATH. In a checkout: make native (or bash "
                  "scripts/build_qwen4_server.sh)")
@@ -962,6 +973,8 @@ def cmd_delegate(args) -> int:
 
 
 def cmd_serve(args) -> int:
+    if args.idle_unload and not args.qwen4:   # dev88: it used to be ignored without a word
+        _die("--idle-unload needs --qwen4: the Qwen3 servers keep their model loaded")
     if args.state_dir and not (getattr(args, "qwen4", False) and args.native):
         _die("--state-dir is an option of the native Qwen4 server: redlite serve --qwen4 --native --state-dir DIR")
     if getattr(args, "qwen4", False):

@@ -144,8 +144,8 @@ def open_without_key(host: str, port: int) -> str | None:
 
 
 def port_busy(host: str, port: int) -> str | None:
-    """Connect, then bind. A connect misses a socket that is bound and not yet listening: redlite-qwen4-server will
-    hold its port so once dev88 B1 lands (today it binds only after the model is loaded, and nothing shows it before).
+    """Connect, then bind. A connect misses a socket that is bound and not yet listening, or that listens and
+    does not accept yet: redlite-qwen4-server holds its port while it loads the model.
     On macOS a bind of one of 127.0.0.1 and 0.0.0.0 misses a listener on the other (both set SO_REUSEADDR), and `::`
     misses both."""
     for h in (_reach(host), *(["127.0.0.1"] if host == "::" else [])):
