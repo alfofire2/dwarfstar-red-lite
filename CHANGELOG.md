@@ -106,6 +106,9 @@ published and no release was made with the script (`docs/REDLITE_DEV88_RELEASE.m
   hosted CI pass.
 - **Hosted CI:** pushes run only on `main` (pull requests as before), `main` runs are not cancelled, the three tests
   that were skipped run, the macOS job packages the release on `main`.
+- **The hosted macOS job may take 90 minutes (60 before):** it takes 50 to 58 on GitHub's runner, and three runs of
+  two pull requests without native changes were cancelled at the limit on 2026-12-26
+  (`docs/WHAT_DID_NOT_WORK.md`). The job was not made shorter.
 - **`main`'s macOS job was red at 1fc2525:** two tests waited 30 s for a fake server that Python's `HTTPServer` binds
   slowly on GitHub's macOS runner (it looks up the name of its address). The tests' fake servers bind without the
   lookup (`tests/quick_http.py`): `make test` on that runner went from 411 s to 188 s and passes.
