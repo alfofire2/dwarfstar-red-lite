@@ -200,11 +200,13 @@ static void q4_state_store(q4srv *c, const uint32_t *ids, uint32_t n) {
     else fprintf(stderr, "[redlite-qwen4-server] state checkpoint at %u tokens not stored: %s\n", n, err[0] ? err : "write failed");
 }
 
-/* prefill ids[reused .. needed) from a start on the grid (0 or a restored checkpoint), with a chunk ending at each checkpoint
+/* prefill ids[reused .. needed) from the start, a restored checkpoint or the point an interrupted read reached, with a chunk ending at each checkpoint
  * position: where the first user turn starts, and the end, each rounded down to the grid (512 tokens, or the chunk when
  * smaller, so a system prompt shorter than a chunk of 2048 has one). With --state-dir the state is stored there. The cuts
- * depend on the ids, so a restored run and the run that stored ingest the same chunks. The first user turn is looked up only
- * with --state-dir (c->user_id); a server without it cuts near the end only. */
+ * depend on the ids, so a run restored from one of these checkpoints and the run that stored it ingest the same chunks. Not so
+ * after an idle unload: q4_unload stores at any position (the end of the history, the end of the last prompt), and the chunks
+ * after such a restore start there. The first user turn is looked up only with --state-dir (c->user_id); a server without it
+ * cuts near the end only. */
 static int prefill_stored(q4srv *c, const uint32_t *ids, uint32_t needed, uint32_t reused, char *error, size_t cap) {
     const uint32_t chunk = c->batch < 512u ? c->batch : 512u;
     uint32_t cps[2] = {0u, needed / chunk * chunk}, at = reused;
@@ -597,6 +599,15 @@ int main(int argc, char **argv) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
+    /* dev88: what can be refused without the model is refused before it loads: under launchd a server that ends is started again */
+    if (state_dir && *state_dir) {
+        struct stat sb;
+        if (stat(state_dir, &sb) != 0 || !S_ISDIR(sb.st_mode)) { fprintf(stderr, "--state-dir %s is not a directory\n", state_dir); return 1; }
+        if (!rl_statecache_dir_ok(state_dir)) {
+            fprintf(stderr, "--state-dir %s must be a directory of yours that group and others cannot write (chmod go-w): its files hold prompts and are loaded as state\n", state_dir);
+            return 1;
+        }
+    }
     const double t_open = now_ms();
     scfg.listen_fd = rl_server_bind(&scfg, error, sizeof(error));   /* dev88: before the model too: a busy port fails at once */
     if (scfg.listen_fd < 0) { fprintf(stderr, "server failed: %s\n", error); return 1; }
@@ -633,7 +644,7 @@ int main(int argc, char **argv) {
     }
     c.mtp = mtp;
     if (state_dir && *state_dir) {
-        struct stat sb, sb2;
+        struct stat sb2;
         c.states.dir = state_dir;
         c.states.max_bytes = (uint64_t)state_max_mib << 20;
         c.user_id = rl_tokenizer_lookup(tk, "user");
@@ -645,11 +656,6 @@ int main(int argc, char **argv) {
         rl_qwen4_metal_stats kvs;
         rl_qwen4_metal_get_stats(c.m, &kvs);
         c.model_tag = kvs.kv_f16 ? (t ^ 0x6631365f6b76ull) * 1099511628211ull : t;   /* half K/V: other files; float32 keeps its names */
-        if (stat(state_dir, &sb) != 0 || !S_ISDIR(sb.st_mode)) { fprintf(stderr, "--state-dir %s is not a directory\n", state_dir); goto done; }
-        if (!rl_statecache_dir_ok(state_dir)) {
-            fprintf(stderr, "--state-dir %s must be a directory of yours that group and others cannot write (chmod go-w): its files hold prompts and are loaded as state\n", state_dir);
-            goto done;
-        }
     }
     c.depth = (int)depth;
     c.pmin = pmin;

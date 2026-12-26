@@ -755,8 +755,13 @@ def _serve_qwen4(args) -> int:
     from . import service
     cmd = _qwen4_cmd(args)
     # dev88: both engines hold their port while they load, so a second server is refused before it reads the model
-    if not args.dry_run and (busy := service.port_busy(*service.address(cmd))):
-        _die(busy)
+    if not args.dry_run:
+        try:
+            busy = service.port_busy(*service.address(cmd))
+        except service.PortError as e:
+            busy = str(e)
+        if busy:
+            _die(busy)
     return run_qwen4_server(cmd, args.dry_run)
 
 
@@ -890,11 +895,7 @@ def cmd_service(args) -> int:
     serve = build_parser().parse_args(["serve", *rest])
     if not serve.qwen4:
         _die("redlite service runs redlite serve --qwen4: put its options after --, for example redlite service install "
-             "-- --qwen4 ista-iq3s --api-key-file FILE")
-    if serve.native:   # until dev88 B1: it loads the model, then takes its port
-        _die("redlite service does not install --native yet: that server loads its model before it takes its port, so "
-             "under launchd a taken port or a bad --state-dir would reload the model every minute (waits for dev88 B1).\n"
-             "Until then: install without --native, or run redlite serve --qwen4 NAME --native by hand")
+             "-- --qwen4 ista-iq3s --native --api-key-file FILE")
     if serve.dry_run:
         _die("--dry-run goes before --: redlite service install --dry-run -- --qwen4 NAME ...")
     for value in serve.extra:
@@ -910,7 +911,10 @@ def cmd_service(args) -> int:
                  "Mac reaches)")
         if not _loopback(host):
             _die("--no-api-key is accepted only with a loopback --host")
-    return service.install(cmd, args.keep_awake, args.dry_run)
+    try:
+        return service.install(cmd, args.keep_awake, args.dry_run)
+    except service.PortError as e:
+        _die(str(e))
 
 
 DELEGATE_EPILOG = """\
@@ -1003,6 +1007,7 @@ def cmd_serve(args) -> int:
         _die("--api-key-file: the ssd-cpu engine (oversized-moe) has no API key option")
     if plan.status == "CRITICAL" and not args.quiet_warning:
         print("[redlite] warning: CRITICAL resident margin; server concurrency should remain 1 on 24 GiB.")
+    _warn_open_host(_open_host(args.host, key, args.extra, ("--api-key-file", "--api-key")))
     return run_server(args.model, plan, args.host, args.port, [*args.extra, *(["--api-key-file", key] if key else [])],
                       args.dry_run)
 
@@ -1270,7 +1275,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--no-api-key", action="store_true", help="install without --api-key-file (loopback --host only)")
     a.add_argument("--dry-run", action="store_true", help="print the plist and the launchctl commands, change nothing")
     a.add_argument("serve_args", nargs=argparse.REMAINDER, metavar="-- SERVE ARGS",
-                   help="what one would type after redlite serve, --qwen4 included (--native not until dev88 B1)")
+                   help="what one would type after redlite serve, --qwen4 included")
     for name, text in (("uninstall", "stop the server and remove the LaunchAgent"), ("restart", "start it again")):
         actions.add_parser(name, help=text).add_argument("--dry-run", action="store_true",
                                                          help="print the commands, change nothing")

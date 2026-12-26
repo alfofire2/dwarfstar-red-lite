@@ -1,4 +1,5 @@
 """dev86: Qwen4-35B-A3B in the launcher (model-free: file selection, the llama-server command, pi's provider)."""
+import errno
 import io
 import os
 import socket
@@ -289,6 +290,21 @@ class Qwen4Tests(unittest.TestCase):
                 run.assert_not_called()
             self.assertEqual(cli.main(argv + port + ["--dry-run"]), 0)   # a dry run does not look at the port
             run.assert_called_once()
+
+    def test_an_address_serve_cannot_take_stops_it_with_the_reason(self):
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(cli, "detect", return_value=mock.Mock(is_apple_silicon=True, ram_bytes=48 * GIB)), \
+                mock.patch.object(runner, "_first_existing", side_effect=lambda paths: paths[0]), \
+                mock.patch.object(cli, "run_qwen4_server", side_effect=AssertionError("started")), \
+                mock.patch.object(socket, "create_connection", side_effect=ConnectionRefusedError), \
+                mock.patch.object(socket.socket, "bind", side_effect=OSError(errno.EACCES, "Permission denied")), \
+                mock.patch("sys.stdout", new_callable=io.StringIO), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            model = Path(d) / "m.gguf"
+            model.write_bytes(b"x")
+            with self.assertRaises(SystemExit) as stop:
+                cli.main(["serve", "--qwen4", str(model), "--native", "--port", "81"])
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn("cannot listen on 127.0.0.1:81: Permission denied\n", err.getvalue())
 
     def test_native_takes_the_first_build_on_disk(self):
         ista = "ISTA-IQ3_S/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf"

@@ -237,6 +237,7 @@ def ensure_server(port: int, context: int | None, wait: int = SERVER_WAIT, build
                   idle_unload: int | None = None, native: bool = False, state_dir: str | None = None,
                   api_key_file: str | None = None) -> bool:
     """Starts `redlite serve --qwen4` detached when nothing answers on the port; its log goes to the state folder.
+    Raises service.PortError when the port cannot be taken at all: waiting would not help.
     Returns False when the server has not answered after `wait` seconds (it is stopped then) or has exited (its log
     says why). dev88: a server another caller is starting, or that still loads on the port, is waited for.
     A login service loaded for the port (`redlite service`) is waited for instead: a second server would load the
@@ -569,10 +570,14 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
 
     if refused := stranger():
         return refused
-    if not (server_ok(port) or (start_server and ensure_server(
+    from . import service
+    try:
+        up = server_ok(port) or (start_server and ensure_server(
             port, context, build=build, idle_unload=idle_unload, native=native, state_dir=state_dir,
-            api_key_file=api_key_file))):
-        from . import service
+            api_key_file=api_key_file))
+    except service.PortError as e:
+        return {"ok": False, "error": str(e)}
+    if not up:
         if start_server and service.serves(port):   # waited for, none started: a second one would load the model twice
             return {"ok": False, "error": f"no Qwen4 server on port {port}: the login service did not answer: see "
                                           f"`redlite service status` and `redlite service logs` ({service.log_path()})"}

@@ -1,4 +1,5 @@
 """dev86: `redlite delegate` (redlite/worker.py) without a model, a server or pi: the pieces that read and report."""
+import errno
 import fcntl
 import http.server
 import io
@@ -600,6 +601,31 @@ class StartedServerTests(unittest.TestCase):
             self.assertTrue(worker.ensure_server(8099, 1024))
         self.assertIn("port 8099", err.getvalue())
 
+    def test_the_wait_for_somebody_elses_server_ends(self):
+        from redlite import service
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(worker, "STATE_DIR", Path(d)), \
+                mock.patch.object(worker, "server_ok", return_value=False), \
+                mock.patch.object(service, "port_busy", return_value="in use"), \
+                mock.patch.object(worker.subprocess, "Popen", side_effect=AssertionError("a second server")), \
+                mock.patch.object(worker.time, "monotonic", side_effect=[0, 3, 6]), \
+                mock.patch.object(worker.time, "sleep", side_effect=[None, AssertionError("still waiting")]) as sleep, \
+                mock.patch("sys.stderr", new_callable=io.StringIO):
+            self.assertFalse(worker.ensure_server(8099, 1024, wait=5))
+            sleep.assert_called_once_with(2)   # it waited, then gave up
+
+    def test_a_port_nobody_can_take_is_not_waited_for(self):
+        from redlite import service
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(worker, "STATE_DIR", Path(d)), \
+                mock.patch.object(worker.shutil, "which", return_value="/x/pi"), \
+                mock.patch.object(worker, "server_ok", return_value=False), \
+                mock.patch.object(worker, "foreign_server", return_value=None), \
+                mock.patch.object(service.socket.socket, "bind", side_effect=OSError(errno.EACCES, "Permission denied")), \
+                mock.patch.object(service.socket, "create_connection", side_effect=ConnectionRefusedError), \
+                mock.patch.object(worker.subprocess, "Popen", side_effect=AssertionError("a server")), \
+                mock.patch.object(worker.time, "sleep", side_effect=AssertionError("waited")):
+            r = worker.delegate("x", Path(d), port=81, context=1024)
+        self.assertEqual(r, {"ok": False, "error": "cannot listen on 127.0.0.1:81: Permission denied"})
+
     def test_a_server_that_never_answers_is_stopped(self):
         for waits, signals in (([0], [signal.SIGTERM]), ([subprocess.TimeoutExpired("x", 30), 0], [signal.SIGTERM, signal.SIGKILL])):
             proc = mock.Mock(pid=4242, returncode=None, poll=lambda: None, wait=mock.Mock(side_effect=waits))
@@ -815,6 +841,18 @@ class ForeignServerTests(unittest.TestCase):
                 r = worker.delegate("task", Path(d), port=port, timeout=60, log_dir=Path(d) / "logs")
         self.assertFalse(r["ok"])
         self.assertIn(f"port {port} is taken by another server (it serves other): stop it or pass another --port", r["error"])
+
+    def test_a_stranger_is_looked_for_before_and_after_the_wait(self):
+        for answers, waited in ((["it serves other"], 0), ([None, "it serves other"], 1)):
+            with self.subTest(answers=answers), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(worker.shutil, "which", return_value="/x/pi"), \
+                    mock.patch.object(worker, "server_ok", return_value=False), \
+                    mock.patch.object(worker, "foreign_server", side_effect=answers), \
+                    mock.patch.object(worker, "ensure_server", return_value=True) as ensure, \
+                    mock.patch.object(worker, "run_pi", side_effect=AssertionError("pi was started")):
+                r = worker.delegate("x", Path(d), port=8099)
+            self.assertIn("port 8099 is taken by another server (it serves other)", r["error"])
+            self.assertEqual(ensure.call_count, waited)
 
 
 class StoppedDelegateTests(unittest.TestCase):

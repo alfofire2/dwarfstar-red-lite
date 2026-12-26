@@ -24,4 +24,6 @@ xcrun --sdk "${REDLITE_SDK:-macosx}" clang "${QWEN4_METAL_FLAGS[@]}" -mcpu="${RE
 # (192.0.2.1 is a documentation address no machine has: the bind fails)
 out="$("$OUT/redlite-qwen4-server" /nonexistent --host 192.0.2.1 2>&1 || true)"
 [[ "$out" == *"cannot listen on 192.0.2.1:8080"* ]] || { echo "redlite-qwen4-server opens the model before the port: $out"; exit 1; }
+out="$("$OUT/redlite-qwen4-server" /nonexistent --state-dir /nonexistent 2>&1 || true)"
+[[ "$out" == *"--state-dir /nonexistent is not a directory"* ]] || { echo "redlite-qwen4-server opens the model before it checks --state-dir: $out"; exit 1; }
 echo "Built $OUT/redlite-qwen4-server"
