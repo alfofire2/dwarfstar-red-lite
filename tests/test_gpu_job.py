@@ -1,0 +1,192 @@
+"""scripts/dev/gpu_job.sh: one job at a time, whatever happens to the scripts (no model, no GPU, no real lock)."""
+import os
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "dev" / "gpu_job.sh"
+LONG = 120      # seconds; hosted runners are slow, no wait here needs more than a few on a development Mac
+
+
+def group_alive(group):
+    try:
+        os.killpg(group, 0)
+        return True
+    except (ProcessLookupError, PermissionError):     # macOS: EPERM when only zombies are left
+        return False
+
+
+class GpuJobTests(unittest.TestCase):
+    poll = "0.2"
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="gpu-job-test-"))
+        self.lock = self.dir / "gpu.lock"
+        self.log = self.dir / "gpu.lock.log"
+        self.results = self.dir / "results"
+        self.groups = self.dir / "groups"       # the first process of every job writes its pid here: its group
+        self.marker = self.dir / "marker"
+        self.procs = []
+        self.addCleanup(self.clean)
+
+    def clean(self):
+        for p in self.procs:                    # each one leads its own group
+            if p.poll() is None or group_alive(p.pid):
+                self.kill_group(p.pid)
+            p.wait()
+        for group in self.job_groups():
+            self.kill_group(group)
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    @staticmethod
+    def kill_group(group):
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    def job_groups(self):
+        return [int(x) for x in self.text(self.groups).split()]
+
+    @staticmethod
+    def text(path):
+        return path.read_text() if path.exists() else ""
+
+    def start(self, *cmd):
+        p = subprocess.Popen(cmd, start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs.append(p)
+        return p
+
+    def job(self, snippet):
+        """Start gpu_job.sh with a shell snippet as its job (it finds its files in the environment)."""
+        env = dict(os.environ, REDLITE_GPU_LOCK=str(self.lock), REDLITE_GPU_POLL=self.poll, REDLITE_GPU_BATT_LOW="0",
+                   MARKER=str(self.marker), RESULTS=str(self.results), JOBPIDS=str(self.groups))
+        p = subprocess.Popen([str(SCRIPT), "bash", "-c", 'echo $$ >> "$JOBPIDS"; ' + snippet], env=env,
+                             start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        self.procs.append(p)
+        return p
+
+    def overlap_job(self):
+        return self.job('if mkdir "$MARKER" 2>/dev/null; then sleep 0.1; echo RAN >> "$RESULTS"; rmdir "$MARKER"; '
+                        'else echo OVERLAP >> "$RESULTS"; fi')
+
+    def until(self, condition, what):
+        end = time.monotonic() + LONG
+        while not condition():
+            if time.monotonic() > end:
+                self.fail(f"timed out waiting for {what}; log:\n{self.text(self.log)}")
+            time.sleep(0.01)
+
+    def log_lines(self, word):
+        return [line for line in self.text(self.log).splitlines() if f" {word}" in line]
+
+    def test_one_job_at_a_time(self):
+        jobs = [self.overlap_job() for _ in range(12)]
+        self.assertEqual([p.wait(LONG) for p in jobs], [0] * 12)
+        self.assertEqual(self.text(self.results).split(), ["RAN"] * 12)
+        self.assertFalse(self.lock.exists())
+        self.assertEqual(len(self.log_lines("take ")), 12, self.text(self.log))
+        self.assertEqual(len(self.log_lines("release ")), 12, self.text(self.log))
+
+    def test_exit_status_passes_through(self):
+        self.assertEqual(self.job("exit 7").wait(LONG), 7)
+        self.assertFalse(self.lock.exists())
+
+    def test_takes_over_from_a_dead_holder(self):
+        dead = self.start("true")
+        dead.wait(LONG)
+        self.lock.mkdir()
+        (self.lock / f"pid.{dead.pid}").touch()
+        (self.lock / "owner").write_text(f"{dead.pid} 00:00:00 a job that died\n")
+        self.assertEqual(self.overlap_job().wait(LONG), 0)
+        self.assertEqual(self.text(self.results).split(), ["RAN"])
+        self.assertEqual(len(self.log_lines(f"took over from dead holder {dead.pid}")), 1, self.text(self.log))
+        self.assertFalse(self.lock.exists())
+
+    def test_waits_for_the_job_of_a_killed_wrapper(self):
+        first = self.job('mkdir "$MARKER"; sleep 3; echo FIRST >> "$RESULTS"; rmdir "$MARKER"')
+        self.until(self.marker.exists, "the first job")
+        time.sleep(0.3)                         # the script writes the job's group right after the start
+        first.kill()                            # the wrapper alone
+        first.wait(LONG)
+        self.assertEqual(self.overlap_job().wait(LONG), 0)
+        self.assertEqual(self.text(self.results).split(), ["FIRST", "RAN"])
+        self.assertFalse(self.lock.exists())
+
+    def test_term_stops_the_whole_job(self):
+        script = self.job('sleep 60 & echo up >> "$RESULTS"; sleep 60')
+        self.until(lambda: self.text(self.results), "the job")
+        group = os.getpgid(self.job_groups()[0])
+        time.sleep(0.3)
+        begin = time.monotonic()
+        script.terminate()
+        self.until(lambda: not self.lock.exists(), "the release")
+        self.assertFalse(group_alive(group), "the lock was free while a process of the job was alive")
+        self.assertNotEqual(script.wait(LONG), 0)
+        self.assertLess(time.monotonic() - begin, 30)
+
+    def test_waits_for_what_the_job_left_running(self):
+        begin = time.monotonic()
+        script = self.job('sleep 60 & echo $! >> "$RESULTS"; exit 0')
+        self.until(lambda: self.text(self.results).endswith("\n"), "the job")
+        left = int(self.text(self.results))
+        self.until(lambda: not self.lock.exists(), "the release")
+        with self.assertRaises(ProcessLookupError, msg="the lock was free while the sleep was alive"):
+            os.kill(left, 0)
+        self.assertEqual(script.wait(LONG), 0)
+        self.assertGreater(time.monotonic() - begin, 1.9)
+        self.assertLess(time.monotonic() - begin, 40)
+        lines = self.log_lines("left running")
+        self.assertEqual(len(lines), 1, self.text(self.log))
+        if shutil.which("pgrep"):
+            self.assertIn(f"{left} sleep", lines[0])
+
+    def test_exit_does_not_remove_another_holders_lock(self):
+        script = self.job('echo up >> "$RESULTS"; sleep 2')
+        self.until(lambda: self.text(self.results), "the job")
+        time.sleep(0.3)
+        other = self.start("sleep", "60")
+        owner = f"{other.pid} 00:00:00 another job\n"
+        (self.lock / f"pid.{script.pid}").unlink(missing_ok=True)
+        (self.lock / f"pid.{other.pid}").touch()
+        (self.lock / "owner").write_text(owner)
+        self.assertEqual(script.wait(LONG), 0)
+        self.assertEqual(sorted(p.name for p in self.lock.glob("*")), ["owner", f"pid.{other.pid}"])
+        self.assertEqual((self.lock / "owner").read_text(), owner)
+        self.assertEqual(len(self.log_lines(f"LOST the lock; owner now: {owner.strip()}")), 1, self.text(self.log))
+
+    def storm(self, bursts, kills):
+        """Bursts of scripts, `kills` of them killed (holders and waiting ones in turn) between and after the bursts."""
+        scripts, killed = [], 0
+        for i, size in enumerate(bursts):
+            scripts += [self.overlap_job() for _ in range(size)]
+            for _ in range(kills * (i + 1) // len(bursts) - killed):
+                time.sleep(0.15)
+                alive = {p.pid: p for p in scripts if p.poll() is None}
+                holders = [int(f.name[4:]) for f in self.lock.glob("pid.*")]
+                pick = [h for h in holders if h in alive] if killed % 2 == 0 else \
+                       [p for p in alive if p not in holders]
+                alive[(pick or list(alive))[-1]].kill()
+                killed += 1
+        for p in scripts:
+            p.wait(LONG)
+        self.assertEqual(self.overlap_job().wait(LONG), 0)      # the lock can be taken again, whoever died last
+        ran = self.text(self.results).split()
+        self.assertNotIn("OVERLAP", ran)
+        self.assertGreaterEqual(len(ran), sum(bursts) - kills + 1)
+        self.assertFalse(self.lock.exists())
+        self.assertGreaterEqual(len(self.job_groups()), len(ran))
+        self.assertEqual([g for g in self.job_groups() if group_alive(g)], [])
+
+    def test_storm(self):
+        self.storm((6, 5, 5), 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

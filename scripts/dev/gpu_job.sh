@@ -5,35 +5,108 @@
 #
 #   scripts/dev/gpu_job.sh CMD ARGS...     waits for the lock, runs CMD, releases it; exits with CMD's status
 #
+# To stop a job send TERM (or INT, HUP) to this script: it sends TERM to every process of the job and releases the lock
+# when they have ended. A KILL of this script leaves the job running, and the lock held until the job has ended.
+# Never remove or edit the lock by hand: a lock that is free while its job still runs is how two jobs end up on the
+# GPU together. A dead holder's lock is taken over by the next script that waits for it.
+#
 # REDLITE_GPU_LOCK   the lock directory (default ~/.cache/redlite/gpu.lock); every job on the machine must use the same
+#     pid.PID   who holds the lock: PID is that gpu_job.sh, the content is the process group of its job (empty until
+#               the job has started). Only this file decides.
+#     owner     "PID HH:MM:SS command", for people and for scripts that print it; nothing decides anything from it
+# REDLITE_GPU_LOCK.log   next to the directory, one line per event (wait, take, release, a take-over, LOST ...):
+#                    date and time, this script's pid, the event, the command
+# REDLITE_GPU_POLL   seconds between two looks at a lock that is held (default 15; fractions allowed)
 # REDLITE_GPU_BATT_LOW / REDLITE_GPU_BATT_OK   on battery-backed Macs a charger can give less than generation draws
 #                    (dev87: a 100 W charger gave about 85 W of the 100 to 105 W needed): below LOW percent (default 35)
 #                    the job waits, holding the lock, until the battery is back at OK percent (default 55)
 # The job runs under `caffeinate -is`, so the Mac does not idle-sleep while a job holds the lock.
-# A TERM, INT or HUP sent to this script goes on to the job, and the lock is released only when the job has ended:
-# a lock that is free while its job still runs is how two jobs end up on the GPU together.
+# The job is a process group of its own, and the lock stays until that group is empty: what the job left running gets
+# 2 seconds, then a TERM. A process the job moved to another group or session is not seen.
+# The job is not the terminal's foreground group, so it cannot read the terminal: when stdin is one, the job gets
+# /dev/null; any other stdin is passed on.
 set -u
 if [ $# -eq 0 ]; then echo "usage: scripts/dev/gpu_job.sh CMD ARGS..." >&2; exit 2; fi
 L="${REDLITE_GPU_LOCK:-$HOME/.cache/redlite/gpu.lock}"
-LOW="${REDLITE_GPU_BATT_LOW:-35}"; OK="${REDLITE_GPU_BATT_OK:-55}"
+LOW="${REDLITE_GPU_BATT_LOW:-35}"; OK="${REDLITE_GPU_BATT_OK:-55}"; POLL="${REDLITE_GPU_POLL:-15}"
+cmdline="$*"; cmdline="${cmdline//$'\n'/ }"
 mkdir -p "$(dirname "$L")"
 batt() { pmset -g batt 2>/dev/null | grep -o '[0-9]*%' | head -1 | tr -d '%'; }
-while ! mkdir "$L" 2>/dev/null; do
-  p=$(cut -d' ' -f1 "$L/owner" 2>/dev/null)
-  if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then rm -rf "$L"; continue; fi   # the owner died
-  sleep 15
+log() { echo "$(date '+%m-%d %H:%M:%S') $$ $*" >> "$L.log"; }
+alive() { kill -0 -- "$1" 2>/dev/null; }     # a pid, or -GROUP
+
+empty=0; waited=""; orphan=""
+while :; do
+  if mkdir "$L" 2>/dev/null; then
+    { : > "$L/pid.$$"; } 2>/dev/null && break
+    continue                                  # someone removed the directory under us
+  fi
+  holder=""
+  for f in "$L"/pid.*; do [ -e "$f" ] && holder="$f"; done
+  if [ -z "$holder" ]; then
+    # a holder that died between its first two steps, or one being born this instant
+    empty=$((empty + 1))
+    if [ "$empty" -ge 4 ]; then
+      empty=0
+      rm -f "$L/owner"
+      if rmdir "$L" 2>/dev/null; then log "removed a lock without a holder, for: $cmdline"; continue; fi
+    fi
+  else
+    empty=0; p="${holder##*/pid.}"
+    if ! alive "$p"; then
+      group=$(cat "$holder" 2>/dev/null)      # read after its writer died: final
+      if [ -n "$group" ] && alive "-$group"; then
+        [ -n "$orphan" ] || log "holder $p is dead, its job (group $group) still runs: waiting for it, for: $cmdline"
+        orphan=1
+      elif rm "$holder" 2>/dev/null; then     # only while the lock is still P's: its name carries the pid
+        rm -f "$L/owner"; rmdir "$L" 2>/dev/null
+        log "took over from dead holder $p, for: $cmdline"
+        continue
+      fi
+    fi
+  fi
+  [ -n "$waited" ] || log "wait for: $(cat "$L/owner" 2>/dev/null) | $cmdline"
+  waited=1
+  sleep "$POLL"
 done
-child=""
-trap 'rm -rf "$L"' EXIT
-trap '[ -n "$child" ] && kill -TERM "$child" 2>/dev/null' TERM INT HUP
+
+jobgroup=""; stop=""; t0=$SECONDS
+release() {
+  local rc=$?
+  if rm "$L/pid.$$" 2>/dev/null; then
+    rm -f "$L/owner"; rmdir "$L" 2>/dev/null
+    log "release (exit $rc, held $((SECONDS - t0)) s) $cmdline"
+  else
+    log "LOST the lock; owner now: $(cat "$L/owner" 2>/dev/null) | $cmdline"
+  fi
+}
+trap release EXIT
+trap 'stop=1; [ -n "$jobgroup" ] && kill -TERM -- "-$jobgroup" 2>/dev/null' TERM INT HUP
+log "take $cmdline"
 b=$(batt)
 if [ -n "$b" ] && [ "$b" -lt "$LOW" ]; then
   echo "$$ $(date +%H:%M:%S) waiting for the battery ($b %) before: $*" > "$L/owner"
-  while b=$(batt); [ -n "$b" ] && [ "$b" -lt "$OK" ]; do sleep 60; done
+  while b=$(batt); [ -z "$stop" ] && [ -n "$b" ] && [ "$b" -lt "$OK" ]; do sleep 60; done
 fi
 echo "$$ $(date +%H:%M:%S) $*" > "$L/owner"
+[ -t 0 ] && exec < /dev/null
+[ -n "$stop" ] && exit 143                    # stopped before the job started
+set -m                                        # the job leads its own process group
 if command -v caffeinate >/dev/null 2>&1; then caffeinate -is "$@" & else "$@" & fi
-child=$!
-wait "$child"; rc=$?
-while kill -0 "$child" 2>/dev/null; do wait "$child"; rc=$?; done   # a signal ended the wait, not the job
+jobgroup=$!
+set +m
+[ -e "$L/pid.$$" ] && echo "$jobgroup" > "$L/pid.$$"
+[ -n "$stop" ] && kill -TERM -- "-$jobgroup" 2>/dev/null      # the signal came before jobgroup was set
+wait "$jobgroup"; rc=$?
+while alive "$jobgroup"; do sleep 1; wait "$jobgroup"; rc=$?; done   # a signal ended the wait, not the job
+n=0
+while alive "-$jobgroup"; do                  # the job's first process has ended: the lock waits for the others
+  n=$((n + 1))
+  if [ "$n" -le 20 ]; then sleep 0.1; continue; fi
+  if [ "$n" -eq 21 ]; then
+    log "left running, sending TERM: $(pgrep -fl -g "$jobgroup" 2>/dev/null | tr '\n' ';') by: $cmdline"
+    kill -TERM -- "-$jobgroup" 2>/dev/null
+  fi
+  sleep 0.5
+done
 exit $rc
