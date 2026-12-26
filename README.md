@@ -193,14 +193,16 @@ measured on an M4 Max 48 GiB. Nothing was measured on 24 GiB, and nothing can be
   (`redlite-qwen4-server`): no third-party engine, a 131,072-token context on a Mac of 40 GiB or more (65,536
   below; from 0.11.0, 65,536 everywhere before), the same reasoning and tool calls (its chat template renders
   llama.cpp's text and control tokens on 10 conversations). From 0.11.0 this native server also answers the
-  Anthropic Messages API (`POST /v1/messages`): no images, no token counting; tried with one Claude Code task, not
-  with an Anthropic SDK client.
+  Anthropic Messages API (`POST /v1/messages`). After 0.11.0 (on `main`, in no release yet) it also counts tokens and
+  replaces an image, which it cannot read, with a line of text; pi and Claude Code each finished small tasks on it, the
+  two official Python SDKs were run on its server code with a fake model only.
 - **What to download on a 48 GiB Mac.** For llama.cpp: `redlite download qwen4` (Unsloth's UD-Q4_K_XL, both parts,
   36.2 GB) and `redlite download qwen4-mtp` (the MTP head, 2.0 GB). For `--native`: `redlite download qwen4-ista-iq3s`
   (ISTA-DASLab's IQ3_S, 16.6 GB, the file the native runtime is measured on). That build comes without its n-gram
   table and borrows the one of any other build in `models/qwen4/` (the `qwen4` download has one), or take
-  `redlite download qwen4-table` (11.5 GB). Without a name `serve --qwen4` picks UD-Q4_K_XL; any other build is
-  served by name. The other builds and how they compare: `docs/REDLITE_DEV86_SUBAGENT.md`, section 3.
+  `redlite download qwen4-table` (11.5 GB). Without a name `serve --qwen4` picks UD-Q4_K_XL (with `--native`,
+  after 0.11.0, ISTA IQ3_S when it is there); any other build is served by name. The other builds and how they
+  compare: `docs/REDLITE_DEV86_SUBAGENT.md`, section 3.
 - **Installed copy or checkout.** Homebrew and the release tarball carry the launcher, `redlite-qwen4`,
   `redlite-qwen4-server` and the `redlite-worker` skill, but not Qwen4's llama.cpp. An installed copy serves with
   `--native`, or sets `REDLITE_QWEN4_LLAMA_SERVER` to a llama-server built at the commit `scripts/bootstrap_qwen4.sh`
@@ -235,8 +237,11 @@ model's own summary, the files it changed and the run's numbers.
 - **It stays loaded.** A server `delegate` started keeps running after the task, with the model in memory (24.6 GiB
   resident for ISTA IQ3_S, 28.5 for UD-Q4_K_XL at a 65536 context), until you stop it or, with `--idle-unload
   SECONDS`, until it has had no request for that long; the next request then loads it again (1.5 to 1.9 s with the
-  files in the file cache, llama.cpp). The native server has the option too (`--native`; with `--state-dir` it keeps the
-  conversation).
+  files in the file cache, llama.cpp). After 0.11.0 the native server has the option too (`--native`; with `--state-dir`
+  it keeps the conversation): 24.6 GiB loaded, 0.2 unloaded (ISTA IQ3_S, M4 Max 48 GiB, 2026-12-25).
+- **One server per port, or a login service** (after 0.11.0). `serve --qwen4` refuses a busy port before it loads the
+  model. `redlite service install -- --qwen4 NAME [--native] --api-key-file FILE` starts the server at login; it is
+  tested with fakes and a dry run and was never installed on a Mac (`docs/REDLITE_DEV88_SERVICE.md`).
 - **Stop a server** with Ctrl-C in its terminal. One in the background, as `delegate` starts it:
   `kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)`. With the login service installed, `redlite service uninstall` stops it;
   a `kill` lasts until the next login or `redlite delegate`.
@@ -250,7 +255,8 @@ model's own summary, the files it changed and the run's numbers.
   key at request time; `delegate` never opens the file (`docs/REDLITE_DEV86_SUBAGENT.md`, section 2).
 - **Exit codes:** 0 done, 124 time limit, 125 loop guard, 126 a hung tool call, 123 an answer cut at the output
   limit, 1 nothing could start (pi missing,
-  no server); `redlite delegate --help` lists every option.
+  no server) or another server holds the port, 130 or 143 interrupted (after 0.11.0);
+  `redlite delegate --help` lists every option.
 
 **Measured on the M4 Max 48 GiB:**
 - **llama.cpp at 3a4d304, Unsloth's UD-Q4_K_XL with the MTP head:** 106 tok/s decode, 880 to 915 tok/s prompt ingestion, a
@@ -277,7 +283,9 @@ model's own summary, the files it changed and the run's numbers.
   the table back (`docs/REDLITE_DEV87_TABLE.md`). Context 131072: the server peaks at 26.2 GiB (22.8 at
   65536, 26.0 before an unused copy of the state was removed), a 128K-token prompt is read in 173 to 235 s and
   three codes hidden in it are found; Metal matches the CPU reference from a state copied at positions 65,500 and
-  131,000 (`docs/REDLITE_DEV87_DECODE.md`, `docs/REDLITE_DEV87_CONTEXT.md`). After a 109K-token prompt the answer
+  131,000 (`docs/REDLITE_DEV87_DECODE.md`, `docs/REDLITE_DEV87_CONTEXT.md`). After 0.11.0 a 21.6K-token prompt peaks
+  at 26.0 GiB (median of three, 2026-12-25), or 21.2 with the opt-in `RL_QWEN4_GROW=16384`, whose speed is not settled
+  (`docs/REDLITE_DEV88_MEMORY.md`). After a 109K-token prompt the answer
   is written at 80.8 tok/s with two drafts (77.7 before a decode step's block scores moved to a matrix kernel; no
   change after 29K tokens; `docs/REDLITE_DEV87_INDEXER.md`). With the opt-in `--kv f16` (K/V stored
   as half, not parity-exact, no faster) a 254K-token prompt at context 262144 peaks at 27.4 GiB and the three codes
@@ -470,7 +478,8 @@ In short:
   review wrote 1.4 to 1.7 times the tokens of `high` in more than twice the time and passed no more tasks. Over
   seven runs on four builds `low` passed 59 of 70 tasks against `high`'s 67 of 80, with 0.83 times the tokens; two
   runs of one build differed more than the efforts did, so `high` stays the default. `--idle-unload SECONDS` gives the memory back between uses, with either server
-  ([FINDINGS, section 11](docs/FINDINGS.md#11-qwen4-as-a-local-sub-agent)).
+  ([FINDINGS, section 11](docs/FINDINGS.md#11-qwen4-as-a-local-sub-agent); clients, memory and idle unload after
+  0.11.0: [section 12](docs/FINDINGS.md#12-the-local-server-in-daily-use)).
 - Why, and what did not work: [docs/FINDINGS.md](docs/FINDINGS.md). The charts are drawn from
   `benchmarks/charts.json` by `scripts/dev/make_charts.py`.
 
@@ -572,6 +581,8 @@ Records of the earlier rows: `benchmarks/m4max-48gb-native-dev19.json` (dev19–
 - **One or two sequences.** By default the server runs one request at a time (others wait in a FIFO queue) and
   keeps the state of the last conversation only: a request that extends it exactly reuses it, any other request
   resets the engine. With every expert resident, `--parallel 2` serves two at once (dev56).
+- **Not for an untrusted network.** A few slow connections can keep the native servers from answering anyone else
+  (`docs/REDLITE_DEV88_CLIENTS.md`, "Known limits").
 - **Tested only on Apple M4 chips** (M4 Max 48 GiB, and M4 Pro 24 GiB† until 2026-12-20, when that test machine
   stopped being available; no new 24 GiB numbers since). The release binaries are built for M1 and
   later, and the Metal kernels compile on any Apple GPU, but M1, M2 and M3 have never run them.
@@ -776,7 +787,7 @@ redlite sweep MODEL.gguf --contexts 2048,4096,8192
 ```
 
 `redlite --help` lists the rest: `gpu-limit`, `setup-pi`, `serve --native` and `serve --qwen4`, `delegate`,
-`setup-claude-code`; every subcommand takes `--help`.
+`setup-claude-code`, `service`; every subcommand takes `--help`.
 
 ### Override the execution path
 
