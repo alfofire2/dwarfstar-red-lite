@@ -372,6 +372,21 @@ def select_qwen4_model(models_dir: str | Path, ram_bytes: int) -> Path | None:
     return next((f for f in (qwen4_file(models_dir, q) for q in order) if f.is_file()), None)
 
 
+def select_qwen4_native_model(models_dir: str | Path, ram_bytes: int) -> Path | None:
+    """dev88: the Qwen4 file `redlite serve --qwen4 --native` uses without a name, whatever the RAM: an ISTA-DASLab
+    build first (the native defaults were measured on its IQ3_S and hold every expert of it), then llama.cpp's
+    default, then Swift's Q4, then whatever is in the folder."""
+    from .model_catalog import VARIANTS
+
+    def first(*keys: str) -> Path | None:
+        files = (Path(models_dir) / VARIANTS[k].subdir / VARIANTS[k].filename for k in keys)
+        return next((f for f in files if f.is_file()), None)
+
+    return (first("qwen4_ista_iq3s", "qwen4_ista_iq3xxs", "qwen4_swift_ista_iq3s")
+            or select_qwen4_model(models_dir, ram_bytes) or first("qwen4_swift_q4")
+            or next(iter(qwen4_models(models_dir)), None))
+
+
 def qwen4_table(model: str | Path, models_dir: str | Path) -> Path | None:
     """dev86: the file to pass as --ple, or None when llama.cpp finds the n-gram table by itself.
 

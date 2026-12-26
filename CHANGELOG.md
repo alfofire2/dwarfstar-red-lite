@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+**Memory (dev88).** The memory of the Qwen4 native runtime's context (`docs/REDLITE_DEV88_MEMORY.md`), measured on the
+M4 Max 48 GiB on 2026-12-25 with ISTA-DASLab IQ3_S at context 131072.
+
+- **A state that grows, opt-in:** `redlite-qwen4-server` and `redlite-qwen4` can take memory for the context in use
+  (`RL_QWEN4_GROW=16384`; unset, the whole context at open, as before). A 21,579-token prompt peaks at 21.25 GiB instead
+  of 26.02, outputs bit-identical. It is not the default: a full context peaks about 0.3 GiB higher while the state grows
+  for the last time, and two of the plan's limits were missed (26.468 GiB against 26.4 with MTP; 0.323 GiB above the
+  whole-context run without it, 0.1 allowed). Its cost in speed is not settled.
+- **Four memory fixes, Qwen4 Metal:** the indexer's block scores are sized from the positions in use; an MTP input buffer
+  replaced by a longer one is released; the attention partials of a context above 131072 take no more than at 131072; the
+  copy to the CPU reference waits for the MTP block's steps in flight.
+- **Two tools:** `scripts/dev/qwen4_ctx_mem.py` repeats the memory measurements of the Qwen4 server's context, and
+  `scripts/dev/metal_buffer_probe.m` measures what a shared Metal buffer costs.
+
+**Tokenizer (dev88).**
+
+- **One very long word no longer holds a server for minutes.** The BPE merge loop rescanned the whole word for every
+  merge. Words of 64 symbols or more are now merged with a heap, the same merges in O(n log n): on the Apple M4 Max /
+  48 GiB (2026-12-25, one run each, other jobs running) a 200,000-letter word took 0.22 s against 664 s. The ids are
+  the same as the scan's and as llama.cpp's on what was checked. `RL_TOK_HEAP_MIN=N` moves the threshold
+  (`docs/REDLITE_DEV88_TOKENIZER.md`, check `scripts/dev/tokenizer_bpe_check.py`).
+
 Pages, one help string and the site builder, after release 0.11.0; nothing in the runtimes changed.
 
 - **The project site describes release 0.11.0.** The landing page's Qwen4 section and its two Qwen4 answers (the visible
@@ -31,6 +53,50 @@ Pages, one help string and the site builder, after release 0.11.0; nothing in th
   Anthropic endpoint was tried with one Claude Code task and not with an Anthropic SDK client, which the release
   notes left out.
 
+**Clients of the native servers (dev88 track A).** `redlite-server` and `redlite-qwen4-server` for agent clients
+(`docs/REDLITE_DEV88_CLIENTS.md`). Tested without a model, on the server core both share (fake backend; the two official
+Python SDKs included). On a model, on the M4 Max 48 GiB on 2026-12-25: after the reviews, the Qwen4 server check (with
+one `count_tokens` answer equal to the usage of the same body), its disconnect check and the Qwen3-Next server check
+passed; before them, the Qwen4 state check, the disconnect check with two MTP drafts and the Qwen3-Next quick regression
+(57 of 57, one MTP check skipped). Two agent clients each finished a small task on the Qwen4 server, one run each
+(pi 1.3.0 through `redlite delegate`, Claude Code 2.1.330 on `/v1/messages`): the routes work, which says nothing about
+quality or speed.
+
+- **Pings during tool calls:** both servers ping a streaming client while the model writes a tool call; `redlite-server`
+  now pings too (after 10 s of silence while it writes a tool call or waits in the queue; not while it reads a prompt).
+- **Images and documents:** they and unknown content blocks no longer fail a request: the model reads a line saying that
+  they were left out. Bodies may have 32 MiB (8 before), `\u0000` in a string of a request is read as U+FFFD, and a
+  refused request leaves a line in the server's log.
+- **Overflow and efforts:** a prompt that does not fit answers `prompt is too long: N tokens > M maximum`, the wording
+  Claude Code's documentation lists for compaction; `redlite-server` no longer refuses a request whose `max_tokens` goes
+  past the context (the answer stops at its end, as on the Qwen4 server); the Qwen4 server accepts the efforts minimal,
+  medium and max.
+- **Usage:** `/v1/messages` separates reused prompt tokens (`cache_read_input_tokens`) from new ones, so `input_tokens`
+  alone is no longer the whole prompt; `stream_options.include_usage` is honoured.
+- **Model information:** `/v1/models` reports `context_length`, `max_completion_tokens` (the context) and
+  `default_max_tokens`, `GET /v1/models/ID` exists, `/health` reports version, model, context, queue length and whether a
+  request runs (still without a key).
+- **`POST /v1/messages/count_tokens`** on both native servers, with the server's own template and tokenizer, on the
+  reader thread of its request (so up to 8 at once; a rendered prompt over 8 bytes per token of the context, and over
+  1 MiB, is a 413).
+- **A server without a key beyond loopback:** `redlite serve --native` and `redlite serve --qwen4` (llama-server) now
+  print a warning on stderr and start as before; `serve --qwen4 --native` still refuses.
+- **Clients that leave:** a client that disconnects is noticed within 250 ms of generation on every path, and one that
+  stops reading is dropped after 30 s. Behaviour change: a client that shuts down only its sending side and waits for
+  the answer now gets none, because TCP does not tell that from a client that exited. The Qwen4 server stops reading a prompt when its client leaves, and the same
+  request again goes on from there.
+- **Bounds on a request:** requests are read on up to 8 threads of their own, so a slow client no longer holds
+  `/health` or other requests; a further connection waits in the listen backlog, and gets a 503 after 1 s without a free
+  reader. The headers must arrive within 10 s; a body must keep arriving at 16 KiB per second and may fall behind by
+  10 s (at worst 34 minutes for 32 MiB, with a valid key only); the body of a refused request is read for 1 s without a valid key, and otherwise while it keeps coming
+  (at most 5 s of silence, 30 s in all). Before, one byte per second held the server and Ctrl-C did nothing. At most
+  1,000,000 JSON values per body; refusal lines in the log are cut and limited; `Expect: 100-continue` is answered.
+  Eight slow connections still occupy every reader until their deadlines, and the server is still not meant for an
+  untrusted network.
+- **`tests/test_native_server_sdk.py`** runs the official OpenAI and Anthropic SDKs against the server core.
+- **`redlite serve --qwen4 NAME --native`** asks for a key also when `--host` beyond loopback comes through
+  `--engine-args`.
+
 **Release tools and CI (dev88 track F).** Tested without a model; on GitHub the new `ci.yml` passed on `main` and a dry
 run of `bottle.yml` built a bottle of 0.11.0 and poured it on three macOS images without developer tools; no bottle was
 published and no release was made with the script (`docs/REDLITE_DEV88_RELEASE.md`).
@@ -53,8 +119,7 @@ and the hand tests are the owner's (`docs/REDLITE_DEV88_SERVICE.md`).
 
 - **`redlite service install | uninstall | status | restart | logs`:** `redlite serve --qwen4` as a login service
   (launchd). `redlite delegate` waits for a loaded service instead of starting a second server.
-- **No `--native` service yet:** `service install` refuses it until dev88 B1, because that server loads its model
-  before it takes its port. `--host localhost` is installed as `127.0.0.1`, `--host ::1` is refused, and so are
+- **`--host localhost` is installed as `127.0.0.1`**, `--host ::1` is refused, and so are
   `--hf-token`, `-hft` and `--api...` options other than `--api-key-file`.
 - **`uninstall` and `install` tell the truth about a job that stays loaded** (a failed `bootout`, a start that never
   answered, another server on the port); `delegate` names the options a running service overrides.
@@ -64,6 +129,29 @@ and the hand tests are the owner's (`docs/REDLITE_DEV88_SERVICE.md`).
   characters. With a key file that holds no usable line llama-server served without a key. `service install` refuses
   `--api-key`, and `service install` and `status` check that `/props` without a key answers 401.
 - **No subcommand takes `--api-key`:** it is refused before argparse can print the key in an error line.
+
+**Idle unload and one server per port (dev88 track B, B1 and B2).** The native Qwen4 server gives its memory back between
+uses, and the launcher and `redlite delegate` no longer start a second server or leave one behind
+(`docs/REDLITE_DEV88_SERVICE.md`). Checked with ISTA-DASLab IQ3_S on the M4 Max 48 GiB (macOS 27.3.1, 2026-12-25 and 26).
+
+- **`redlite-qwen4-server --idle-unload S`**, also through `redlite serve --qwen4 --native` and `redlite delegate --native`: the
+  model leaves memory after S seconds without a request and is loaded again for the next one; with `--state-dir` the
+  conversation is kept. `/health` says `"loaded":false` meanwhile. One run on a held-back GPU with the files in the file
+  cache: footprint 24.61 GiB loaded and 0.22 GiB unloaded, reloads of 2.6 to 2.8 s. A load that fits only by swapping is not
+  noticed, and weeks of such cycles are not measured. `--idle-unload` without `--qwen4` is now an error; it used to be ignored.
+- **The port and `--state-dir` before the model:** `redlite-qwen4-server` checks both before it loads, so a busy port or a bad
+  directory fails at once. `redlite serve --qwen4` looks at the port before it starts either engine (exit 2), and an address
+  that cannot be taken at all is named with its reason.
+- **The native server as a login service:** `redlite service install -- --qwen4 NAME --native ...` is no longer refused.
+  Tested with fakes and a dry run; it was never installed on a Mac.
+- **Default build with `--native`:** `redlite serve --qwen4 --native` without a name takes the first build on disk, ISTA IQ3_S
+  before the others: a Mac with both that file and UD-Q4_K_XL now runs ISTA IQ3_S (name `q4` for the old choice).
+- **Nothing left behind:** `kill` of `redlite serve` stops the engine too; an interrupted `redlite delegate` (exit 130 or 143)
+  stops pi, its commands and a server still loading. Two `delegate` calls start one server per port, and a port served by
+  another model is refused.
+- **Memory of a closed model:** a Qwen4 model closed and opened again in one process no longer leaves its attention state
+  in memory (6.4 GiB at 131072 positions).
+- **`redlite serve MODEL`** (llama.cpp) beyond loopback without a key prints the warning the other servers print.
 
 **Public text (dev88 track G).** Text, one image and tests; nothing was measured (`docs/REDLITE_DEV88_PUBLIC.md`).
 

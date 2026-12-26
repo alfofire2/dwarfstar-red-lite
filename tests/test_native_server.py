@@ -47,6 +47,30 @@ class FakeServer:
             raise RuntimeError(f"server did not start: {line!r} {self.proc.stderr.read()}")
         self.port = int(m.group(1))
 
+    def busy(self) -> int | None:
+        """Generations queued or running, or None when /health does not answer (no free reader)."""
+        try:
+            resp, data = self.request("GET", "/health")
+        except (OSError, http.client.HTTPException):
+            return None
+        health = json.loads(data)
+        return health["queued"] + health["running"] if resp.status == 200 else None
+
+    def send_queued(self, send) -> None:
+        """send() a generation request and wait until the server has queued or started it: requests are read in
+        parallel, so only then is one sent later sure to run after it. Gives up after 2 s."""
+        before = self.busy()
+        send()
+        deadline = time.monotonic() + 2
+        while before is not None and time.monotonic() < deadline:
+            now = self.busy()
+            if now is None:
+                break
+            if now > before:
+                return
+            time.sleep(0.01)
+        time.sleep(0.05)
+
     def request(self, method: str, path: str, body=None, raw: bytes | None = None, headers: dict | None = None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         payload = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
@@ -124,7 +148,7 @@ class NativeServerProtocolTests(unittest.TestCase):
     def test_health_and_models(self):
         resp, data = self.server.request("GET", "/health")
         self.assertEqual(resp.status, 200)
-        self.assertEqual(json.loads(data), {"status": "ok"})
+        self.assertEqual(json.loads(data)["status"], "ok")
         resp, data = self.server.request("GET", "/v1/models")
         self.assertEqual(resp.status, 200)
         models = json.loads(data)
@@ -502,7 +526,9 @@ class NativeServerApiKeyTests(unittest.TestCase):
 
     def test_health_needs_no_key_and_models_does(self):
         resp, data = self.server.request("GET", "/health")
-        self.assertEqual((resp.status, json.loads(data)), (200, {"status": "ok"}))
+        self.assertEqual((resp.status, json.loads(data)["status"]), (200, "ok"))
+        for secret in (KEY, "/"):   # no key and no file path
+            self.assertNotIn(secret, data.decode())
         self.assertEqual(self.server.request("GET", "/v1/health")[0].status, 200)
         self.assert_refused(*self.server.request("POST", "/health", raw=b"{}"))
         self.assert_refused(*self.server.request("GET", "/v1/models"))

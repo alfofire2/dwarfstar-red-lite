@@ -128,7 +128,7 @@ request is an observation, not a benchmark, and throughput is not claimed here.
   the accept loop.
 - **The server is not hardened for untrusted networks.**
   - It binds 127.0.0.1 by default.
-  - Robustness measures: bounded headers (64 KiB) and bodies (8 MiB), a 30 s receive
+  - Robustness measures: bounded headers (64 KiB) and bodies (8 MiB; 32 MiB since dev88), a 30 s receive
     timeout, and a JSON nesting limit of 64.
   - There is no TLS, no authentication and no rate limiting.
 - **Other limits:**

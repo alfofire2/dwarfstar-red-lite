@@ -29,7 +29,7 @@ Earlier releases: the CHANGELOG. Speeds by release against llama.cpp and MLX: FI
 Qwen4-35B-A3B (dev86, merged on 2026-12-20). Everything below was measured on the M4 Max 48 GiB only.
 
 - **Through the launcher:** `redlite serve --qwen4` runs a pinned llama.cpp with thinking, MTP and a 262,144-token
-  context; `redlite download qwen4*`, `redlite setup-pi --qwen4`, `--idle-unload`.
+  context; `redlite download qwen4*`, `redlite setup-pi --qwen4`, `--idle-unload` (since dev88 on the native server too).
 - **As a sub-agent:** `redlite delegate` hands one coding task to the local model through pi (loop guard, tool-call
   timeout, retries, `--review`); `redlite setup-claude-code` installs the skill with which Claude Code plans and
   reviews while Qwen4 writes ([REDLITE_DEV86_SUBAGENT.md](REDLITE_DEV86_SUBAGENT.md)).
@@ -83,12 +83,17 @@ llama.cpp stays the default engine of `redlite serve --qwen4`.
 
 1. **Two drafts as fast as llama.cpp's.** The extra rows of the verify pass cost too much: three kernel attempts
    were measured and not kept ([REDLITE_DEV87_VERIFY.md](REDLITE_DEV87_VERIFY.md)).
-2. **A 262144 context as a default.** Half K/V fits it in 48 GiB but fails the strict parity check; a state that
-   grows with the used context is a memory candidate, not built.
+2. **A 262144 context as a default.** Half K/V fits it in 48 GiB but fails the strict parity check. A state that
+   grows with the used context is built and opt-in (`RL_QWEN4_GROW=16384`, dev88). Whether it becomes the default is
+   open: it waits for the speed pairs on a Mac at its normal speed, and means about 0.3 GiB more at the peak of a full
+   context for 4.77 GiB less at 21,579 tokens ([REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md), "Memory").
 3. **The supervised evaluation with a planner:** the xhard suite with Claude Code planning and reviewing (`--driver
    claude`). It ran on three tasks only; its full run was invalid (the planner's account hit its usage limit).
 4. **More agent-suite runs per configuration** before any claim of a gain or a loss between two of them.
-5. **The Anthropic endpoint with an SDK client** (one Claude Code task ran through it), images and token counting.
+5. **Ctrl-C while a write is blocked** on a client that stopped reading: the server waits up to the 30 s write timeout
+   (29.1 s measured on the fake server), so launchd would kill it after its own exit timeout.
+6. **The Anthropic endpoint with an agent client** (two Claude Code tasks ran through it, one of them with five
+   compactions; [REDLITE_DEV88_CLIENTS.md](REDLITE_DEV88_CLIENTS.md)) and images.
 
 Also open on Qwen3-Next: faster first ingestion of long prompts (24 minutes at 256K on the M4 Max at 0.9.1; three
 rewrites of the prefill attention since then were measured and not kept, `WHAT_DID_NOT_WORK.md`).

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="870" height="262" viewBox="0 0 870 262">
+<style>.bg{fill:#ffffff}text{font-family:-apple-system,Helvetica,Arial,sans-serif;fill:#24292f}.t{font-size:15px;font-weight:600}.n{font-size:11px;fill:#57606a}.l{font-size:12px}.v{font-size:12px;font-weight:600}.g{stroke:#d0d7de}@media (prefers-color-scheme:dark){.bg{fill:#0d1117}text{fill:#e6edf3}.n{fill:#8d96a0}.g{stroke:#30363d}}</style>
+<rect class="bg" width="870" height="262"/>
+<text class="t" x="10" y="24">Memory of the native Qwen4 server at context 131072 (M4 Max 48 GiB)</text>
+<rect x="230" y="38" width="12" height="12" fill="#d64545"/><text class="l" x="247" y="48">whole context</text>
+<rect x="340" y="38" width="12" height="12" fill="#3b7dd8"/><text class="l" x="357" y="48">growing</text>
+<text class="l" x="222" y="98" text-anchor="end">21,579 tokens, one draft</text>
+<rect x="230" y="76" width="470.0" height="15" rx="2" fill="#d64545"/><text class="v" x="705.0" y="88">26.02</text>
+<rect x="230" y="94" width="383.8" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="618.8" y="106">21.25</text>
+<text class="l" x="222" y="144" text-anchor="end">128,421 tokens, no draft</text>
+<rect x="230" y="122" width="457.4" height="15" rx="2" fill="#d64545"/><text class="v" x="692.4" y="134">25.32</text>
+<rect x="230" y="140" width="463.2" height="15" rx="2" fill="#3b7dd8"/><text class="v" x="698.2" y="152">25.64</text>
+<text class="n" x="10" y="207">GiB, highest process footprint. ISTA-DASLab IQ3_S, every expert resident, K/V in float32, 2026-12-25, macOS 27.3.1, dev88</text>
+<text class="n" x="10" y="222">code after its memory fixes. Whole context: the default. Growing: opt-in, RL_QWEN4_GROW=16384. The short prompt is a median</text>
+<text class="n" x="10" y="237">of three runs, the long one a single run; the long prompt with a draft has no whole-context run. The footprint leaves out</text>
+<text class="n" x="10" y="252">about 3 GiB (an estimate) of mapped dense weights. Nothing measured on 24 GiB.</text>
+</svg>
