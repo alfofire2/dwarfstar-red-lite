@@ -218,6 +218,9 @@ Tested without a model: `tests/test_native_server_idle.py` (the echo backend: un
 `/health`, the port), and a session saved, closed, opened and loaded three times in `redlite-qwen4-metal-test` with
 bit-identical logits.
 
+Checked on the same Mac and model files after the change (2026-12-25 and 26): `qwen4_server_check.py --mtp --mtp-depth 2`
+YES, `--state --mtp` YES, `qwen4_metal_check.sh --long` with 18432 MiB, all fifteen lines OK.
+
 ## B2. The launcher
 
 Not done yet.
