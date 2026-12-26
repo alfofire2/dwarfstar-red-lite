@@ -32,7 +32,7 @@ found no server, started its own and fixed a failing test file in 13 s, five tes
 
 **What newcomers trip on.**
 - **A server `delegate` started stays up** with the model loaded (24.6 GiB resident for ISTA IQ3_S, 28.5 for
-  UD-Q4_K_XL, section 3) until you stop it or, with `--idle-unload SECONDS` (llama.cpp only, refused with `--native`),
+  UD-Q4_K_XL, section 3) until you stop it or, with `--idle-unload SECONDS` (both servers),
   until it has been idle that long.
   Stop it with `kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)`; its log is `~/.cache/redlite/qwen4-server-8080.log`.
   With the login service installed (`redlite service`, [REDLITE_DEV88_SERVICE.md](REDLITE_DEV88_SERVICE.md)),
@@ -41,11 +41,12 @@ found no server, started its own and fixed a failing test file in 13 s, five tes
 - **An installed copy has no Qwen4 llama.cpp,** and the server `delegate` starts is the llama.cpp one unless told
   otherwise: it exits at once (`DELEGATE FAILED` with the log path). Pass `--native` to `delegate`, or set `REDLITE_QWEN4_LLAMA_SERVER` to a llama-server built at the commit
   `scripts/bootstrap_qwen4.sh` pins.
-- **Without a name** `serve --qwen4` and the server `delegate` starts use UD-Q4_K_XL; with only an ISTA-DASLab or
-  Swift build on disk, pass its name (`serve --qwen4 ista-iq3s`, `delegate --build ista-iq3s`).
+- **Without a name** `serve --qwen4` uses UD-Q4_K_XL (with only an ISTA-DASLab or Swift build on disk, pass its name:
+  `serve --qwen4 ista-iq3s`, `delegate --build ista-iq3s`), and with `--native` the first build on disk, ISTA IQ3_S
+  before the others. The server `delegate` starts follows the same rule.
 - **A server started with `--api-key-file`** needs the same `--api-key-file` on `delegate` (section 2).
-- **Anything that answers `/health` on the port is used,** a Qwen3 server included: `curl -s localhost:8080/v1/models`
-  must list `qwen4-35b-a3b`.
+- **`delegate` uses a server on its port only when it serves `qwen4-35b-a3b`,** and refuses any other by name (`port 8080
+  is taken by another server (it serves ...)`): stop that one or pass another `--port`.
 
 ## Status
 
@@ -119,7 +120,8 @@ running. pi runs with a provider written to a temporary directory, without exten
 stopped the run. 126: a tool call hung and did not return after its command was killed. 123: the model's last answer
 reached the output limit before it finished (dev87; it was `DELEGATE DONE` before). Any other code is pi's own
 exit code, or 1 when no run could start (pi missing, no server); the report then begins `DELEGATE FAILED`. A stop
-leaves the files the model changed in place.
+leaves the files the model changed in place. 130 after Ctrl-C and 143 after SIGTERM: no report; pi, the commands it
+runs and a server that was still loading for this call were stopped (dev88).
 
 **The report** is short and written for the planner that reads it:
 
@@ -154,8 +156,8 @@ was left to say why.
 `redlite delegate --native` (or `REDLITE_DELEGATE_NATIVE=1`) makes a server this command starts
 `redlite serve --qwen4 [BUILD] --native`, with that server's default context (131,072 on a Mac of 40 GiB or more, 65,536
 below) unless `--context` says otherwise. `--state-dir DIR`
-is passed on to it and is an error without `--native`; `--idle-unload` (or `REDLITE_DELEGATE_IDLE_UNLOAD`) is an
-error with it. A server already running on the port is used as it is; pass `--context N` when it
+is passed on to it and is an error without `--native`; `--idle-unload` (or `REDLITE_DELEGATE_IDLE_UNLOAD`) is passed on
+too (dev88). A server already running on the port is used as it is; pass `--context N` when it
 runs with less than 131072, so that pi is told the right window.
 
 `--api-key-file FILE` checks that the file exists, as `serve` does, gives pi the command `!head -n 1 FILE` (as
@@ -625,6 +627,11 @@ here, which keeps it the slowest of the three on code.
 redlite serve --qwen4 --port 8080 --idle-unload 600     # the model leaves memory after 10 minutes without a request
 ```
 
+The native server has the option too (dev88; `serve --qwen4 --native --idle-unload SECONDS`). With `--state-dir DIR` it
+saves the conversation before it unloads and restores it for the next turn; without it the next turn reads everything
+again. Its numbers, and what is not measured about repeated load cycles, are in
+[REDLITE_DEV88_SERVICE.md](REDLITE_DEV88_SERVICE.md), B1. The rest of this section is about llama-server.
+
 `--idle-unload SECONDS` passes `--sleep-idle-seconds SECONDS` to llama-server (not passed by default). Measured with
 that llama-server option set to 45 s through `--engine-args`, before the launcher had the option, on the M4 Max at a
 131072 context with MTP, 12:32 to 12:36 on the 100 W charger, by a small script: two requests of an 8-token
@@ -753,7 +760,7 @@ first-draft gate (`--mtp-depth 2 --mtp-pmin1 0.7`; one draft before; the same id
 --mtp-pmin1 0` restores one draft and `--context 65536` the old window; `--cache-mib`, `--batch` (2048 prompt tokens per
 chunk, 512 before) and `--no-mtp` change the others. `--state-dir DIR` keeps session state on disk
 ([REDLITE_DEV87_STATE.md](REDLITE_DEV87_STATE.md)); `--kv f16` is opt-in and not parity-exact (the default is float32).
-`--idle-unload` is refused (the native server keeps the model loaded). `--engine-args` passes the rest to
+`--idle-unload SECONDS` works here too (dev88, section 9). `--engine-args` passes the rest to
 `redlite-qwen4-server`, which takes only its own options (`redlite-qwen4-server --help`): the request defaults
 `--max-tokens`, `--temperature`, `--top-k`, `--top-p`, `--min-p`, `--presence-penalty` and `--frequency-penalty`;
 `--mtp`, `--mtp-depth`, `--mtp-pmin`, `--mtp-pmin1`, `--state-dir`, `--state-max-mib`, `--kv`, `--queue`, `--no-reuse`,
@@ -841,7 +848,7 @@ behind it); the native server is the choice when the run should not depend on a 
 - Section 10's six night runs used one charger whose reading fell from 100 W to 70 W while the battery drained; their
   wall time and GPU energy from SWIFT-Q4_K_XL r1 on may be power-limited, and against section 8's `high` runs they
   mix effort and power level. Only their pass counts and tokens written compare with `high`.
-- `--idle-unload` is tested by its command line only (`tests/test_qwen4.py`). The measurement of section 9 used the
+- With llama-server, `--idle-unload` is tested by its command line only (`tests/test_qwen4.py`). The measurement of section 9 used the
   same llama-server option through `--engine-args`, with the model files in the file cache; a reload from the SSD,
   the cost of a dropped KV cache and a sleeping server found by `redlite delegate` are not measured.
 - `redlite delegate --build` and `--idle-unload` are tested by the command line of the server they start

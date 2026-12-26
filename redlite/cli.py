@@ -918,8 +918,9 @@ When nothing answers /health on the port, it starts
   redlite serve --qwen4 [BUILD] --port P --context N [--idle-unload S]
 (llama.cpp; with --native: redlite serve --qwen4 [BUILD] ... --native
 [--state-dir DIR]) detached, logs to ~/.cache/redlite/qwen4-server-P.log
-and leaves it running after the task. A server started with --api-key-file
-needs the same --api-key-file here. A login service (redlite service) loaded
+and leaves it running after the task. A server on the port that serves another
+model is refused; one that is still loading is waited for. A server started
+with --api-key-file needs the same --api-key-file here. A login service (redlite service) loaded
 for the port is waited for instead, and no second server is started.
 
 exit codes:
@@ -1226,8 +1227,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "user turn and at the end of a prompt) and restore the longest match for a new conversation or after "
                         "a restart; DIR must exist")
     s.add_argument("--idle-unload", type=_idle_seconds, default=None, metavar="SECONDS",
-                   help="--qwen4 without --native: unload the model after SECONDS without a request (llama-server "
-                        "--sleep-idle-seconds); the next request loads it again")
+                   help="--qwen4: unload the model after SECONDS without a request; the next request loads it again "
+                        "(llama-server --sleep-idle-seconds, or the native server's --idle-unload)")
     s.add_argument("--cache-mib", type=int, default=None,
                    help="--native: routed-expert cache in MiB (default: the model's full-residency cache when RAM >= 40 GiB "
                         "and it fits, otherwise 4096; --qwen4 --native: 18432 from 40 GiB, otherwise 4096)")
