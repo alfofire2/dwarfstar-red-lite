@@ -127,6 +127,13 @@ class GpuJobTests(unittest.TestCase):
         self.assertEqual(self.text(self.results).split(), ["FIRST", "RAN"])
         self.assertFalse(self.lock.exists())
 
+    def test_a_killed_holder_that_nobody_reaped_is_dead(self):
+        first = self.job('echo FIRST >> "$RESULTS"; sleep 1')
+        self.until(lambda: self.text(self.results), "the first job")
+        os.kill(first.pid, signal.SIGKILL)      # no wait(): it stays a zombie
+        self.assertEqual(self.overlap_job().wait(30), 0)
+        self.assertEqual(self.text(self.results).split(), ["FIRST", "RAN"])
+
     def test_a_job_never_runs_unnamed_when_its_wrapper_is_killed_at_the_start(self):
         started = 0
         for i in range(40):

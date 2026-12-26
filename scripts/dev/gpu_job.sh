@@ -35,6 +35,7 @@ mkdir -p "$(dirname "$L")"
 batt() { pmset -g batt 2>/dev/null | grep -o '[0-9]*%' | head -1 | tr -d '%'; }
 log() { echo "$(date '+%m-%d %H:%M:%S') $$ $*" >> "$L.log"; }
 alive() { kill -0 -- "$1" 2>/dev/null; }     # a pid, or -GROUP
+zombie() { case "$(ps -o stat= -p "$1" 2>/dev/null)" in Z*) return 0;; esac; return 1; }     # dead, not yet reaped
 
 empty=0; waited=""; orphan=""
 while :; do
@@ -61,7 +62,7 @@ while :; do
   else
     empty=0; p="${holder##*/pid.}"; group="${p#*.}"; p="${p%%.*}"
     [ "$group" = "$p" ] && group=""           # no job yet
-    if ! alive "$p"; then
+    if ! alive "$p" || zombie "$p"; then
       if [ -n "$group" ] && alive "-$group"; then
         [ -n "$orphan" ] || log "holder $p is dead, its job (group $group) still runs: waiting for it, for: $cmdline"
         orphan=1
