@@ -76,6 +76,7 @@ struct rl_tokenizer {
     int32_t eos, bos, endoftext, im_end;
     uint16_t letter_flags; /* what a letter run is made of: letters (qwen2), letters and combining marks (qwen4) */
     int ignore_merges;     /* qwen4: a pre-tokenized word that is itself a token is not split */
+    long heap_min;         /* dev88: words of this many symbols or more are merged by merge_heap() */
 };
 
 static uint32_t utf8_encode(uint32_t cp, char *out) {
@@ -154,6 +155,12 @@ rl_tokenizer *rl_tokenizer_create(const rl_gguf_model *model, char *error, size_
     t->model = model;
     t->letter_flags = qwen4 ? (uint16_t)(FLAG_LETTER | FLAG_ACCENT) : (uint16_t)FLAG_LETTER;
     t->ignore_merges = qwen4;
+    {   /* dev88: RL_TOK_HEAP_MIN=N is the A/B switch of the two merge loops (2: the heap for every word, huge: the scan) */
+        const char *env = getenv("RL_TOK_HEAP_MIN");
+        char *end = NULL;
+        const long v = env ? strtol(env, &end, 10) : 0;
+        t->heap_min = v > 0 && !*end ? v : 64;
+    }
     t->vocab = model->vocab_count;
     t->eos = model->eos_id; t->bos = model->bos_id; t->endoftext = -1; t->im_end = -1;
     if (!strmap_init(&t->token_ids, t->vocab) || !strmap_init(&t->merge_ranks, model->merge_count ? model->merge_count : 1u)) {
@@ -282,6 +289,61 @@ static int32_t merge_rank(const rl_tokenizer *t, const symbol *l, const symbol *
     return strmap_get(&t->merge_ranks, scratch, l->n + r->n + 1u);
 }
 
+/* dev88: the merges of the scan in bpe_word() in O(n log n): a min-heap of adjacent pairs ordered by (rank, left).
+ * Symbols never move in syms[], so a smaller left is further left. An entry is stale when either length changed: a
+ * symbol only grows when it absorbs its right neighbour and becomes 0 when it is absorbed. */
+typedef struct { int32_t rank; int32_t left; uint16_t ln, rn; } merge_entry;
+
+static int entry_less(const merge_entry *a, const merge_entry *b) {
+    return a->rank < b->rank || (a->rank == b->rank && a->left < b->left);
+}
+
+/* adds the pair that starts at symbol left to the heap, if it has a rank */
+static void heap_push(const rl_tokenizer *t, const symbol *syms, int left, char *scratch, size_t scratch_cap, merge_entry *heap, size_t *size) {
+    if (left < 0 || syms[left].next < 0) return;
+    const symbol *l = &syms[left], *r = &syms[l->next];
+    if (l->n > UINT16_MAX || r->n > UINT16_MAX) return;   /* unreachable: merge_rank() refuses pairs above its scratch */
+    const int32_t rank = merge_rank(t, l, r, scratch, scratch_cap);
+    if (rank < 0) return;
+    const merge_entry e = { rank, left, (uint16_t)l->n, (uint16_t)r->n };
+    size_t i = (*size)++;
+    for (; i && entry_less(&e, &heap[(i - 1u) / 2u]); i = (i - 1u) / 2u) heap[i] = heap[(i - 1u) / 2u];
+    heap[i] = e;
+}
+
+static merge_entry heap_pop(merge_entry *heap, size_t *size) {
+    const merge_entry top = heap[0], last = heap[--*size];
+    size_t i = 0;
+    for (size_t c = 1; c < *size; i = c, c = 2u * c + 1u) {
+        if (c + 1u < *size && entry_less(&heap[c + 1u], &heap[c])) ++c;
+        if (!entry_less(&heap[c], &last)) break;
+        heap[i] = heap[c];
+    }
+    heap[i] = last;
+    return top;
+}
+
+static int merge_heap(const rl_tokenizer *t, symbol *syms, int count, char *scratch, size_t scratch_cap) {
+    /* at most count - 1 pairs at the start and two more per merge */
+    merge_entry *heap = (merge_entry *)malloc(3u * (size_t)count * sizeof(merge_entry));
+    if (!heap) return 0;
+    size_t size = 0;
+    for (int i = 0; i < count; ++i) heap_push(t, syms, i, scratch, scratch_cap, heap, &size);
+    while (size) {
+        const merge_entry e = heap_pop(heap, &size);
+        symbol *l = &syms[e.left];
+        if (l->n != e.ln || l->next == -1 || syms[l->next].n != e.rn) continue;   /* stale */
+        symbol *r = &syms[l->next];
+        l->n += r->n; r->n = 0;
+        l->next = r->next;
+        if (r->next >= 0) syms[r->next].prev = e.left;
+        heap_push(t, syms, l->prev, scratch, scratch_cap, heap, &size);
+        heap_push(t, syms, e.left, scratch, scratch_cap, heap, &size);
+    }
+    free(heap);
+    return 1;
+}
+
 static int32_t bpe_word(const rl_tokenizer *t, const char *word, size_t len, uint32_t *out, size_t out_cap, size_t *out_count) {
     if (!len) return 1;
     if (t->ignore_merges) {
@@ -300,7 +362,9 @@ static int32_t bpe_word(const rl_tokenizer *t, const char *word, size_t len, uin
         off += cl; count++;
     }
     char scratch[1024];
-    for (;;) {
+    const int heap = count >= t->heap_min;   /* dev88: the same merges, see merge_heap() */
+    if (heap && !merge_heap(t, syms, count, scratch, sizeof(scratch))) { free(syms); return 0; }
+    while (!heap) {
         int best_left = -1; int32_t best_rank = 0x7fffffff;
         for (int i = 0; i != -1; i = syms[i].next) {
             const int j = syms[i].next;

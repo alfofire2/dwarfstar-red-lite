@@ -150,8 +150,9 @@ empty configuration directory:
 
 So the ping is needed above 300 s of silence, and Claude Code keeps a limit of about 600 s whatever the server sends. A
 streaming request that waits in the queue behind another one gets the headers and the same pings (tested with the echo
-backend only, not with pi or Claude Code). A client that disconnects during the prefill does not stop it: its retry finds
-the state.
+backend only, not with pi or Claude Code). A client that disconnected during the prefill did not stop it, and an identical
+retry started over; since dev88 the prefill stops at the next chunk and the retry goes on from there
+([REDLITE_DEV88_CLIENTS.md](REDLITE_DEV88_CLIENTS.md)).
 
 ## After the merge
 

@@ -640,6 +640,19 @@ static int text_selftest(char *summary, size_t cap) {
     rl_tokenizer *tk2 = rl_tokenizer_create(&g, err, sizeof(err));
     ok = tk2 && ids_are(tk2, "abc", 1, IDS(14, 9)) && ids_are(tk2, "e\xCC\x81" "a", 1, IDS(10, 11, 12, 7)) && ids_are(tk2, "!!\xCC\x81", 1, IDS(13, 17, 12));
     rl_tokenizer_destroy(tk2);
+    /* dev88: a word of 64 symbols or more is merged by the heap loop: the same merges, leftmost first */
+    {
+        char word[81];
+        uint32_t want[54];
+        for (uint32_t i = 0; i < 80u; ++i) word[i] = i % 2u ? 'b' : 'a';
+        word[80] = '\0';
+        for (uint32_t i = 0; i < 40u; ++i) want[i] = 14u;
+        ok = ok && ids_are(tk, word, 1, want, 40u);
+        for (uint32_t i = 0; i < 81u - 1u; ++i) word[i] = i % 3u == 2u ? 'b' : 'a';   /* "aab" x 26 + "aa" */
+        for (uint32_t i = 0; i < 54u; ++i) want[i] = i % 2u ? 14u : 7u;
+        want[52] = want[53] = 7u;
+        ok = ok && ids_are(tk, word, 1, want, 54u);
+    }
     memcpy(g.tokenizer_pre, "qwen9", 5u);
     rl_tokenizer *tk9 = rl_tokenizer_create(&g, err, sizeof(err));
     ok = ok && !tk9;

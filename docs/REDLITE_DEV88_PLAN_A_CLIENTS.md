@@ -1594,8 +1594,10 @@ if __name__ == "__main__":
   - section 4, "Mapped": images, documents and unknown blocks become a line of text; `minimal` and `max` efforts; `usage`
     has the four fields; `message_start` carries the prompt's count when it is known; `GET /v1/models` in Anthropic form;
   - "Not mapped": remove images, documents and `count_tokens`;
-  - the Claude Code recipe: keep the paragraph and add the new variables of the table above as a shell block, one per line with
-    its reason, the first being `export CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072   # the server's context_length`, and "checked
+  - the Claude Code recipe: keep the paragraph and add the new variables of the table above as a shell block of bare
+    `export NAME=value` lines, the reason of each in a list below it, never as a comment in the block (interactive zsh,
+    the macOS default, does not treat `#` as a comment: an apostrophe in one leaves a quote open and no variable is set),
+    the first line being `export CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072` (the server's context_length), and "checked
     against Claude Code's documentation on 2026-12-24" with the links;
   - "Scope boundary", the last bullet (116 and 117, "The Anthropic endpoint is in the native servers only ... sub-agents
     queue.") becomes: "The Anthropic endpoint described here is the native servers' own. The pinned llama-server behind

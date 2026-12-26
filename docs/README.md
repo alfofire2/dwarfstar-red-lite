@@ -19,6 +19,9 @@ records stay) or the M4 Max 48 GiB (development machine). "Tested synthetically"
 | [LAUNCHER.md](LAUNCHER.md) | The tool list, the llama.cpp-based launcher and the command list |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Tests, the local CI and the release tarball |
 | [FINDINGS.md](FINDINGS.md) | **Read first.** What we learned, with charts: where a token's time goes, speed by release vs llama.cpp, exact MTP speculation, 24 GiB cache options, long context, correctness, a better 2-bit file, coding agents |
+| [REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md) | The memory of the Qwen4 context (dev88): what a shared Metal buffer costs, four fixes, a state that grows with the context in use (opt-in) and why it is not the default |
+| [REDLITE_DEV88_SERVICE.md](REDLITE_DEV88_SERVICE.md) | An always-on local endpoint (dev88): the login service, the idle unload of the native Qwen4 server and what it measured on the M4 Max, one server per port in `serve` and `delegate`, key file checks, the hand tests still to run |
+| [REDLITE_DEV88_CLIENTS.md](REDLITE_DEV88_CLIENTS.md) | The native servers and agent clients (dev88): pings during tool calls, placeholders for images, the overflow error, usage, model information, token counting, disconnects, the official SDKs against the server core, the Claude Code recipe |
 | [REDLITE_DEV87_PROMPT.md](REDLITE_DEV87_PROMPT.md) | Qwen4 prompt reading (0.11.0): four DeltaNet state rows per SIMD group (+5 %, not bit-identical to the one-row kernel) and the server's chunks of 2048 with a crossing chunk split (+27 % on a long prompt), on the M4 Max |
 | [REDLITE_DEV87_STATE.md](REDLITE_DEV87_STATE.md) | The native Qwen4 server's session state on disk (0.11.0): what a checkpoint holds, the file, when it is written, bytes per token, the checks on the M4 Max |
 | [REDLITE_DEV87_MTP.md](REDLITE_DEV87_MTP.md) | Qwen4 MTP after a read of DwarfStar (0.11.0): the draft scores a prefix of the output head, the same ids, +2.7 % |

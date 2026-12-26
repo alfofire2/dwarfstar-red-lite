@@ -55,7 +55,8 @@ RL_QWEN4_STATE_SG=0|1 / RL_QWEN4_ROWS_WIDE=0 ...   # dev86/dev87 A/B: Qwen4 Delt
 RL_QWEN4_GEMM=0 / RL_QWEN4_ATTN_FA=0 / RL_QWEN4_PAR_ROUTER=0 ...   # dev86 A/B: Qwen4 prefill products of 20+ tokens (dev87: RL_QWEN4_GEMM_MIN=N, 32 before) on the batched row kernels (default float32 dequant + MPS GEMM) / prefill attention on the naive kernels (default attn_fa_b2 while every token attends every position) / chunk router on one thread (default GCD threads)
 RL_QWEN4_FFN_FUSE=0 ...   # dev86 A/B: Qwen4 decode FFN one dispatch per product (default: router + scalar gate, shared gate + up + SiLU, expert down + sum + hyper-connection write fused; redmetal_topk_down_hc)
 RL_QWEN4_MTP_DRAFT_ROWS=0|N ...   # dev87 A/B: the MTP draft's output head over the first 98304 rows while the last 32 ids stay under that (default; two ids past it, or none of <|im_start|>/<|im_end|>/<think>/</think> aside, use the full head), 0 = always the full head, N = always N rows; verify rows and the trunk's head stay full
-RL_QWEN4_ATTN_SPLIT=0 ...   # dev87 A/B: a prefill chunk that crosses the indexer's top-k (position 2051) whole over its cell rows (default: its first tokens on attn_fa_b2, the rest on q4_attn_gsplit_gb); the server's default chunk is 2048 (--batch), checkpoints of --state-dir stay on a 512-token grid
+RL_QWEN4_ATTN_SPLIT=0 ...   # dev87 A/B: a prefill chunk that crosses the indexer's top-k (position 2051) whole over its cell rows (default: its first tokens on attn_fa_b2, the rest on q4_attn_gsplit_gb); the server's default chunk is 2048 (--batch), checkpoints of --state-dir stay on a 512-token grid (but those of an --idle-unload)
+RL_QWEN4_GROW=0|N ...   # dev88 opt-in: the Qwen4 Metal state for the whole context at open (default) / grown in steps of N positions (16384 measured, bit-identical; docs/REDLITE_DEV88_MEMORY.md); RL_QWEN4_GROW_LOG=1 prints each grow, RL_QWEN4_GROW_MAX=N and RL_QWEN4_GROW_FAIL=K make one fail (tests); with a small N qwen4_metal_check.sh --long (1024) and qwen4_server_check.py (128, --state 1024) fail unless the state grew
 RL_QWEN4_IDX_MM=0 / RL_QWEN4_IDX_M1=0 ...   # dev87 A/B: a prefill chunk's block scores past the indexer's top-k on the scalar q4_idx_score (default q4_idx_score_mm: 32 query rows by 32 blocks on simdgroup matrices) / the same for a decode step, a one-token chunk and the MTP verify rows (default q4_idx_score_m1: one token by 32 blocks; docs/REDLITE_DEV87_INDEXER.md)
 .deps/redmetal/redlite-qwen4 metal-parity MODEL --tokens @FILE --state-from P [--mtp | --batch N | --verify]   # dev87: the first P ids through the Metal prefill, its state copied into the CPU reference (rl_qwen4_metal_to_cpu), then the comparison (docs/REDLITE_DEV87_CONTEXT.md; `parity --state-from P --ref DUMP` against a llama.cpp dump made with `logits --prefix-batch 512 --dump-from P`: argmax and KL only mean something there, the strict set check fails after any batched prefix); --tokens takes any number of ids and @FILE; a context above qwen4exp.context_length is refused
 RL_QWEN4_LONG_TEST=262100 .deps/redmetal/redlite-qwen4-metal-test   # dev87: the model-free parity from a long position at another position (default 65500)
@@ -68,6 +69,8 @@ RL_QWEN4_GPU_SELECT=0 / RL_QWEN4_ATTN_GATHER=0 / RL_QWEN4_PREFILL_GATHER=0 ...  
 .deps/redmetal/redlite-qwen4 tokenize MODEL --text "..." | --file F [--no-special] [--chat]   # dev86: native Qwen4 tokenizer, ids as the oracle prints them
 .deps/redmetal/redlite-qwen4 generate MODEL --prompt "..." [--chat] [--metal [--batch N] [--mtp [--mtp-depth 2 [--mtp-pmin P]] | --mtp-measure]] [--max-tokens N] [--cache-mib N]   # dev86: greedy text on the CPU reference (--metal: the Metal path; full residency of ISTA IQ3_S needs --cache-mib 17408; --mtp: depth-1 speculation, the same ids, 18432; --mtp-depth 2: a second draft while the block's probability of each is >= P (0.9), the same ids, opt-in (PLAN section 10; RL_QWEN4_MTP_TRACE=FILE writes p1 p2 rows kept per pass), RL_QWEN4_MTP_FILL=0 steps the block over the prompt one position at a time; --mtp-measure: MTP drafts at depth 1 and 2 counted, never used, 18432)
 scripts/dev/qwen4_tokenizer_check.sh MODEL   # dev86: native tokenizer vs llama.cpp at the Qwen4 pin, 71 lines in three modes (REDLITE_QWEN4_PLE=FILE for a build without its part 2)
+RL_TOK_HEAP_MIN=N ...   # dev88 A/B (docs/REDLITE_DEV88_TOKENIZER.md): words of N symbols or more are BPE-merged by a heap in O(n log n) (default 64; 2 = every word, a huge value = the scan for every word); the same ids
+python3 scripts/dev/tokenizer_bpe_check.py MODEL [--qwen4] [--bin DIR] [--big]   # dev88: the two BPE merge loops give the same ids (CPU only; --qwen4 for a Qwen4 file, else redlite-engine tokenize)
 bash scripts/build_qwen4_server.sh   # dev86: redlite-qwen4-server, the OpenAI server core on the Qwen4 Metal runtime (in make native)
 .deps/redmetal/redlite-qwen4-server MODEL --ple TABLE [--port P] [--context N] [--cache-mib N] [--mtp [--mtp-depth 2 [--mtp-pmin P]]]   # dev86: Qwen4 template, reasoning_content, tool calls, prefix reuse and a state mark (rewind to the last prompt)
 redlite-qwen4-server MODEL ... --state-dir DIR [--state-max-mib N]   # dev87: (a checkpoint above N is not written) chunk-aligned checkpoints of the whole state (50.7 KiB per token with --mtp) at the first user turn and the end of a prompt; the longest match is restored when the live state and the mark do not apply (redlite serve --qwen4 --native --state-dir DIR)
@@ -78,14 +81,22 @@ python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE [--mtp [--mtp-depth 
 python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --state [--mtp]   # dev87: --state-dir checks (A, B, A on one server; a restart; a new question on the same system prompt and tools; restored text == cold), docs/REDLITE_DEV87_STATE.md
 python3 scripts/dev/qwen4_mtp_depth_bench.py MODEL --ple TABLE --out DIR [--only TEXT] [--bin DIR]   # dev87: MTP depth 1 vs depth 2 in the native server on eight kinds of request (code, prose, Italian, an agent turn, JSON, thinking), alternated servers, same answers required (about 25 minutes)
 python3 scripts/dev/qwen4_segment_ids_check.py MODEL   # dev87: the server core's Qwen4 prompt ids vs Qwen's own encoder on three chats (CPU only; request text is never parsed for control tokens, docs/REDLITE_DEV87_SERVER.md)
+python3 scripts/dev/qwen4_ctx_mem.py --model MODEL --ple TABLE --context 131072 --tokens 20000 --tag T --out DIR   # dev88: footprint of redlite-qwen4-server over one needle prompt and a second turn, with a guard; run it through scripts/dev/gpu_job.sh (docs/REDLITE_DEV88_MEMORY.md)
+scripts/dev/gpu_job.sh ./metal_buffer_probe [MiB]   # dev88: what a shared Metal buffer costs; build command in the first line of scripts/dev/metal_buffer_probe.m
+curl -s localhost:8080/health   # dev88: status, version, model, context, loaded, queued, running (both native servers)
+redlite-qwen4-server MODEL ... --idle-unload S   # dev88: the model leaves memory after S seconds without a request and is loaded again for the next; with --state-dir the conversation is kept (docs/REDLITE_DEV88_SERVICE.md)
+python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --unload [--mtp ...]   # dev88: three idle unload cycles (six model loads, never in a loop), footprint, same answers
+python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --disconnect [--mtp]   # dev88: a client leaves while its prompt is read, the retry reuses it
+bash scripts/dev/sdk_venv.sh   # dev88: .deps/venv-sdk with the pinned openai and anthropic SDKs (downloads them from PyPI)
+PYTHONPATH=. .deps/venv-sdk/bin/python -m unittest discover -s tests -p 'test_native_server_sdk.py' -v   # dev88: both SDKs against the server core (fake backend)
 redlite serve [--native | --qwen4 [--native]] --api-key-file FILE   # every request but GET /health needs "Authorization: Bearer KEY" (KEY: FILE's first line); required for --qwen4 --native beyond loopback; redlite-server and redlite-qwen4-server take --api-key-file themselves
 redlite setup-pi [--qwen4] [--host H] [--api-key-file FILE]   # pi provider; with a key file its apiKey is "!head -n 1 FILE" (the key never enters models.json)
 redlite setup-pi [--qwen4] --base-url URL [--api-key-file FILE]   # dev88: pi on another machine, e.g. through Tailscale Serve (docs/REDLITE_DEV86_SUBAGENT.md)
-redlite service install [--keep-awake] [--no-api-key] [--dry-run] -- --qwen4 NAME --api-key-file FILE   # dev88: a LaunchAgent; uninstall, status, restart, logs (no --native until B1 makes the native server take its port before it loads the model)
-redlite serve --qwen4 NAME [--idle-unload S]   # dev86: a Qwen4 build by path, alias or folder (ista-iq3s, swift-q4, ISTA-IQ3_S); a build without its n-gram table borrows one (--ple); --idle-unload: llama-server --sleep-idle-seconds S
+redlite service install [--keep-awake] [--no-api-key] [--dry-run] -- --qwen4 NAME [--native] --api-key-file FILE   # dev88: a LaunchAgent; uninstall, status, restart, logs (never installed on a Mac yet: only dry runs and fakes)
+redlite serve --qwen4 [NAME] [--native] [--idle-unload S]   # dev86: a Qwen4 build by path, alias or folder (ista-iq3s, swift-q4, ISTA-IQ3_S); a build without its n-gram table borrows one (--ple); --idle-unload: llama-server --sleep-idle-seconds S, dev88: with --native the server's own; no NAME with --native: the first build on disk, ISTA IQ3_S before the others; a busy port is exit 2 before the engine starts
 redlite download qwen4-ista-iq3s | qwen4-ista-iq3xxs | qwen4-swift-iq3s | qwen4-swift-q4 | qwen4-table   # dev86: part 1 of ISTA-DASLab's / Swift's builds, or the n-gram table alone (11.52 GB)
 redlite delegate --cwd DIR [--session NAME] [--review N] "TASK"   # dev86: one task for the local Qwen4 through pi; exit 0, 124 time limit, 125 loop, 126 hung tool call, 123 answer cut at the output limit (dev87) (docs/REDLITE_DEV86_SUBAGENT.md)
-redlite delegate [--build NAME] [--idle-unload S] ...   # dev86: build and idle unload of a server delegate starts itself (REDLITE_DELEGATE_BUILD, REDLITE_DELEGATE_IDLE_UNLOAD; default build, never unloads)
+redlite delegate [--build NAME] [--idle-unload S] ...   # dev86: build and idle unload (dev88: with --native too) of a server delegate starts itself (REDLITE_DELEGATE_BUILD, REDLITE_DELEGATE_IDLE_UNLOAD; default build, never unloads)
 redlite delegate --native [--state-dir DIR] [--api-key-file FILE] ...   # dev87: the server delegate starts is redlite-qwen4-server (its default context unless --context; REDLITE_DELEGATE_NATIVE=1); --api-key-file: the path goes to a started server and to pi ("!head -n 1 FILE"), delegate never reads the key and /health is probed without it
 redlite doctor   # also the Qwen4 pieces: llama.cpp-qwen4, redlite-qwen4, redlite-qwen4-server, pi, the redlite-worker skill
 redlite setup-claude-code [--project DIR]   # dev86: installs the redlite-worker skill (Claude Code plans and reviews, the local Qwen4 writes)
@@ -225,15 +236,33 @@ router near-tie at position 1035 is documented in `docs/REDLITE_DEV18_ENGINE.md`
    `redlite_native_server_fake.c` to a deterministic echo backend used by
    `tests/test_native_server.py`). Protocol changes are tested against the fake backend;
    the real-model check is `server.stream_greedy` in `regress_m4.sh`. dev29: FIFO queue with one
-   worker thread (the accepting thread answers `/health` at once), `stop` sequences
+   worker thread (`/health` is answered by the connection's reader since dev88, not behind the queue), `stop` sequences
    (`rl_stop_scan`), and state reuse across requests only when the new prompt ids extend the
    held ids exactly (`rl_prefix_reuse`; `server.reuse_greedy` checks warm == cold greedy). dev87: the same core also
-   serves `POST /v1/messages` (Anthropic) on both native servers (`docs/REDLITE_DEV87_SERVER.md`).
+   serves `POST /v1/messages` (Anthropic) on both native servers (`docs/REDLITE_DEV87_SERVER.md`). dev88
+   (`docs/REDLITE_DEV88_CLIENTS.md`): `POST /v1/messages/count_tokens` runs on its own threads (`start_count`, at most
+   two; a rendered prompt over 8 bytes per context token, and over 1 MiB, is a 413 before it is tokenized), so `rl_server_backend.count_tokens` is called beside `generate` and beside itself: only the renderer and the
+   tokenizer, no state, no shared buffer. `sink_emit` asks every 250 ms whether the client is still there, also while
+   nothing is written; the Qwen4 prefill stops at the next chunk when an empty emit returns 0 and keeps the ids read
+   (`partial`). Threads: the accepting thread only accepts and pings the queue and must never wait on a client; a detached
+   reader per connection (at most `readers`, 8, on an 8 MiB stack; the next waits in the listen backlog, after
+   `reader_wait_ms` a fixed 503) reads, parses and answers or queues
+   it (`handle_connection`); the worker generates; up to two count threads tokenize. Anything a reader reaches is under
+   `q->mu` (or the refusal log's own mutex), constant after start, or per call; shutdown waits for the readers before
+   anything is destroyed. A read there goes through `recv_by` with a deadline (`header_ms`; a body must keep
+   arriving at 16 KiB/s and may fall behind by `body_grace_ms`; `drain_nokey_ms`, `drain_ms`), and a GET body is not read. A body holds at most
+   `RL_JSON_MAX_VALUES` JSON values (`json_values`, before any parse). The fake has `--write-timeout`, `--readers`,
+   `--reader-wait-ms`, `--no-count-tokens`, `REDLITE_FAKE_COUNT_MS` and `REDLITE_FAKE_DEADLINES_MS`.
+   Idle unload (`docs/REDLITE_DEV88_SERVICE.md`): `rl_server_bind` takes the port before the model loads and hands it to
+   `rl_server_run` as `cfg.listen_fd`; what can be refused without the model is checked before the load. With
+   `idle_unload_s` the worker thread, and only it, calls `rl_server_backend.unload` and `.load`, never beside `generate`;
+   `count_tokens` must work while unloaded, and `/health` says `"loaded"`.
 
 6. **Qwen4 (dev86).** `redlite/worker.py` is the sub-agent layer behind `redlite delegate`: it runs the pi coding
    agent against `redlite serve --qwen4` (llama.cpp; 0.11.0: `--native` starts the native server), watches
    pi's event stream (loop guard, tool-call timeout, retries), keeps the event logs and writes the report a planner
-   reads; it never talks to the model itself. Its
+   reads; it never talks to the model itself. dev88: it starts at most one server per port (a lock file), refuses a port
+   that serves another model, and stops pi and a server still loading when it is interrupted. Its
    tests use fake pi scripts (`tests/test_worker.py`). The native files are `redlite_native_qwen4.[ch]` (CPU
    reference of the whole graph, the oracle), `redmetal_qwen4.m` (Metal decode and prefill behind `rl_qwen4`,
    its own queue: it must attach the expert pool's slab residency set, as `redmetal_engine.m` does; real-model parity

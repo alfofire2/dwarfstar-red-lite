@@ -156,10 +156,10 @@ class Qwen4FormatTests(unittest.TestCase):
         finally:
             srv.stop()
 
-    def test_unknown_effort_is_ignored_by_the_core(self):
-        """The fake renders any request; the Qwen4 backend answers 400 to an effort the template refuses."""
-        status, out = self.chat([{"role": "user", "content": "hi"}], reasoning_effort="medium")
-        self.assertEqual(status, 200)
+    def test_unknown_effort_is_a_400(self):
+        """The fake with --tool-format qwen4 refuses the effort the template refuses, as the Qwen4 backend does."""
+        status, out = self.chat([{"role": "user", "content": "hi"}], reasoning_effort="turbo")
+        self.assertEqual(status, 400)
 
     def test_thinking_comes_back_as_reasoning_content(self):
         emitted = "\nLet me think.\n</think>\n\nThe answer is 4."

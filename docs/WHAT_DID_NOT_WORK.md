@@ -227,8 +227,19 @@ them.
 ## Correctness traps (found, fixed or guarded)
 
 - **A launchd `KeepAlive` job around a server that loads its model before it binds its port reloads the model for ever
-  on a taken port** (dev88, found by reading, never run). `redlite-qwen4-server` also checks `--state-dir` only after
-  the load. `redlite service install` refuses `--native` until the bind comes first (B1).
+  on a taken port** (dev88, found by reading, never run). `redlite-qwen4-server` also checked `--state-dir` only after
+  the load. `redlite service install` refused `--native` until both came before the load (B1).
+
+- **Closing a Qwen4 model did not give its memory back (dev88).** The first real-model run of `--idle-unload` (M4 Max
+  48 GiB, macOS 27.3.1, 2026-12-25, ISTA IQ3_S, context 131072) left 6.70, 19.56 and 26.05 GiB after three unloads; with
+  both causes fixed, 0.22 GiB after each. (1) macOS malloc keeps freed large blocks, and a later `calloc` clears them, so an
+  untouched `calloc` is free only the first time in a process: use `mmap` for large lazy zero pages. (2)
+  `buffer.contents` in ARC code on a thread without an autorelease pool retains the buffer until the thread ends: use
+  `q4m_host`. A test that opens a model once sees neither; an earlier check that had used large blocks hid (1), so the
+  footprint check of `redlite-qwen4-metal-test` runs first (`docs/REDLITE_DEV88_SERVICE.md`, B1).
+
+- **A bound on the footprint fails under AddressSanitizer (dev88, trap).** ASan itself keeps freed blocks, so the footprint
+  test above failed in `make sanitize` with nothing wrong in the product; there it runs its cycles without the bound.
 
 - **llama-server with a key file that holds no usable line serves without a key** (dev88, found in review). At the
   Qwen4 pin `--api-key-file` skips empty lines and `#` lines, and with no key left the middleware asks for none.
@@ -544,6 +555,27 @@ them.
 - **A `tests` package in the user site-packages hides the repository's `tests/` (dev88 F1, trap).** On the development
   Mac `python3 -m unittest tests.NAME` cannot import any test module; `PYTHONNOUSERSITE=1` does, and `make test` uses
   discover and is not affected.
+- Keeping the stream alive during a tool call by calling `sse_ping` from the capture branch alone is wrong: text writes
+  did not update `last_ms`, so a ping goes out at the start of every call that follows more than `ping_ms` of text
+  (1 ping instead of none in `test_no_ping_when_text_went_out_less_than_ping_ms_ago`, scratch build, 2026-12-25).
+  Every byte sent now updates it, in `sse_send`.
+- A shell block meant to be pasted must have no inline comments: interactive zsh, the macOS default, does not treat `#`
+  as a comment, and the Claude Code recipe's first block set no variable there (an apostrophe in a comment left a quote
+  open; `zsh -f -i`, 2026-12-25).
+- **A test that expects no ping assumes a fast machine (dev88, trap).**
+  `test_no_ping_when_text_went_out_less_than_ping_ms_ago` let a tool call of about 0.6 s be written under a ping
+  interval of 2 s. On GitHub's macOS runner the server tests of `make sanitize` took 225 s (about 60 s on the M4 Max),
+  the call took over 2 s and one ping went out (2026-12-25). The interval is now ten times the call. A test whose
+  pass depends on something finishing within a time needs that margin there; tests that expect at least N pings get
+  more of them on a slow machine and are safe.
+- **A client that stops reading costs two write timeouts on Linux, one on macOS (dev88, trap).** The server drops such
+  a client when a `send` with `SO_SNDTIMEO` gives up. Linux returns the part of the bytes that went out when the
+  timeout runs out, so `send_all` sends the rest and waits a whole timeout again; macOS waits before it sends any byte
+  of a small event and fails once. `test_a_client_that_stops_reading_is_dropped` (`--write-timeout 3`) allowed 5.5 s
+  and took 6.6 s on GitHub's Linux runner with the ASan build (2026-12-25, the branch's first run there: every earlier
+  run was on the M4 Max). The test now allows two timeouts; the servers run on macOS only, so the code is unchanged.
+  A send that sees the stop flag and counts its own idle time would end both this and the Ctrl-C wait of
+  `docs/ROADMAP.md`.
 - **A test's `http.server.HTTPServer` binds slowly on GitHub's macOS runner (dev88, trap).** `HTTPServer.server_bind()`
   calls `socket.getfqdn()` on the address it binds, a reverse lookup of 127.0.0.1 that takes 9 ms on the development
   Mac (M4 Max). On GitHub's macOS runner the fake engine of `tests/test_xhard_run.py` was not answering within that
@@ -553,8 +585,20 @@ them.
   process of its own) the same 351 tests took 188 s on that runner and the deadline held (2026-12-25, run
   51778829570). Only the totals were measured there, not one lookup. Two pull requests had been merged on the Linux
   check alone: after a merge, read `main`'s run.
+- **A footprint difference from before a process's first command buffer (dev88, trap).** It holds 161 MiB that Metal
+  keeps after every buffer is released (M4 Max, macOS 27.3.1, 2026-12-25; the same at 256, 1024 and 2048 MiB). The
+  plan's "given back" test, at most 5 % of three 1024 MiB buffers (154 MiB), reads it as not given back.
+- **A count of log lines anchored at the start of the line (dev88, trap)** missed 5 of 8: standard output, buffered, and
+  standard error went to one file, so a line of the second started in the middle of one of the first (M4 Max,
+  2026-12-25).
 
 ## Not reached, blocked or not attempted
+
+- **A growing Qwen4 state as the default (dev88): two memory limits of a full context missed.** The state grows one
+  buffer at a time (`RL_QWEN4_GROW=16384`, opt-in): with 128,421 tokens at context 131072 its footprint peaked at
+  26.468 GiB against a limit of 26.4, and without `--mtp` 0.323 GiB above the whole context at open against a limit of
+  0.1. The old K or V buffer (224 MiB) and the new one exist together during the last grow, and Metal gives a released
+  buffer back late (M4 Max 48 GiB, ISTA IQ3_S, 2026-12-25; `docs/REDLITE_DEV88_MEMORY.md`).
 
 - **Exact MTP speculation for Qwen4 on Metal (dev86, stage C): reached later the same day, short of llama.cpp.**
   The first plan was to run the pending token and the draft through the 1-row decode twice per round: two steps for

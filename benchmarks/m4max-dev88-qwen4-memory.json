@@ -1,0 +1,100 @@
+{
+ "name": "dev88 memory of the native Qwen4 server: context state and idle unload",
+ "date": "2026-12-25",
+ "machine": "Apple M4 Max 48 GiB",
+ "os": "macOS 27.3.1 (26C91)",
+ "model": "ISTA-DASLab IQ3_S, Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf, with the n-gram table Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+ "doc": "docs/REDLITE_DEV88_MEMORY.md (\"How memory is measured\", \"Four fixes\", \"Memory\"); docs/REDLITE_DEV88_SERVICE.md (\"B1. Idle unload in redlite-qwen4-server\", \"Checks on the merged branch\")",
+ "note": "Process footprints in GiB, field observations. The footprint leaves out the mapped dense weights (about 3 GiB, an estimate). No speed is recorded here: part of the runs was made while the Mac's GPU was held back, which does not affect a footprint.",
+ "context_state": {
+  "command": "scripts/dev/gpu_job.sh python3 scripts/dev/qwen4_ctx_mem.py --model MODEL --ple TABLE --needle needle-src/scripts/dev/needle_check.py --context 131072 --tokens 20000 --tag TAG --out DIR (the command of the 21,579-token baseline; the page gives none for the 128,421-token runs)",
+  "server": "--context 131072 --cache-mib 18432, chunks of 2048, K/V in float32; --mtp (one draft) where mtp is true",
+  "maximum": "the kernel's lifetime maximum of the process footprint (max_footprint_gib)",
+  "runs": [
+   {
+    "what": "before the four fixes, whole context at open",
+    "prompt_tokens": 21579,
+    "mtp": true,
+    "runs": 1,
+    "idle_gib": 17.757,
+    "maximum_gib": 26.203,
+    "after_second_turn_gib": 26.201
+   },
+   {
+    "what": "after the four fixes, whole context at open",
+    "prompt_tokens": 21579,
+    "mtp": true,
+    "runs": 3,
+    "idle_gib": 17.757,
+    "maximum_gib_median": 26.015,
+    "maximum_gib_range": [
+     26.015,
+     26.016
+    ],
+    "after_second_turn_gib": 26.013
+   },
+   {
+    "what": "after the four fixes, RL_QWEN4_GROW=16384",
+    "prompt_tokens": 21579,
+    "mtp": true,
+    "runs": 3,
+    "idle_gib": 17.757,
+    "maximum_gib_median": 21.246,
+    "maximum_gib_range": [
+     21.245,
+     21.247
+    ],
+    "after_second_turn_gib": 21.244
+   },
+   {
+    "what": "after the four fixes, RL_QWEN4_GROW=16384",
+    "prompt_tokens": 128421,
+    "mtp": true,
+    "runs": 1,
+    "maximum_gib": 26.468,
+    "after_second_turn_gib": 26.207
+   },
+   {
+    "what": "after the four fixes, whole context at open",
+    "prompt_tokens": 128421,
+    "mtp": false,
+    "runs": 1,
+    "maximum_gib": 25.316,
+    "after_second_turn_gib": 25.314
+   },
+   {
+    "what": "after the four fixes, RL_QWEN4_GROW=16384",
+    "prompt_tokens": 128421,
+    "mtp": false,
+    "runs": 1,
+    "maximum_gib": 25.639,
+    "after_second_turn_gib": 25.312
+   }
+  ]
+ },
+ "idle_unload": {
+  "command": "python3 scripts/dev/qwen4_server_check.py MODEL --ple TABLE --mtp --mtp-depth 2 --mtp-pmin1 0.7 --unload",
+  "server": "--context 131072, 18432 MiB of experts",
+  "runs": [
+   {
+    "date": "2026-12-25",
+    "loaded_gib": 24.61,
+    "unloaded_gib": [
+     0.22,
+     0.22,
+     0.22
+    ]
+   },
+   {
+    "date": "2026-12-26",
+    "commit": "09c2afc",
+    "loaded_gib": 24.61,
+    "unloaded_gib": [
+     0.22,
+     0.22,
+     0.22
+    ]
+   }
+  ]
+ }
+}

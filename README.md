@@ -215,6 +215,8 @@ Charts: [decode](docs/img/decode_m4max.svg), [ingestion](docs/img/prefill_m4max.
 - **One or two sequences.** By default the server runs one request at a time (others wait in a FIFO queue) and
   keeps the state of the last conversation only: a request that extends it exactly reuses it, any other request
   resets the engine. With every expert resident, `--parallel 2` serves two at once (dev56).
+- **Not for an untrusted network.** A few slow connections can keep the native servers from answering anyone else
+  (`docs/REDLITE_DEV88_CLIENTS.md`, "Known limits").
 - **Tested only on Apple M4 chips** (M4 Max 48 GiB, and M4 Pro 24 GiB† until 2026-12-20, when that test machine
   stopped being available; no new 24 GiB numbers since). The release binaries are built for M1 and
   later, and the Metal kernels compile on any Apple GPU, but M1, M2 and M3 have never run them.

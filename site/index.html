@@ -612,8 +612,8 @@ redlite&gt; The sky appears blue because sunlight is scattered by the atmosphere
             copy serves with <code>redlite serve --qwen4 ista-iq3s --native</code>, and from release 0.11.0
             <code>redlite delegate --native</code> starts that server itself; the llama.cpp path needs a source
             checkout, or a llama-server you built at the pinned commit. A server that <code>redlite delegate</code>
-            starts stays loaded until you stop it; the llama.cpp one can also unload after <code>--idle-unload</code>
-            seconds without a request.</p>
+            starts stays loaded until you stop it; with <code>--idle-unload</code> it leaves memory after that many
+            seconds without a request and is loaded again for the next one.</p>
           <div class="logos"><span>Claude Code</span><span>pi</span><span>any OpenAI-compatible client</span></div>
           <p class="endpoints"><b>redlite delegate</b> · loop guard · tool-call timeout · retries</p>
           <p>On ten hard tasks graded by hidden tests, run twice on five builds, every build passed <strong>7 to 9 of
