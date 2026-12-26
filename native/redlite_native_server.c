@@ -2503,6 +2503,9 @@ typedef struct {
     uint32_t ping_ms;
     pthread_cond_t idle;                     /* dev88: signalled when the last reader leaves */
     uint32_t readers;                        /* under mu: connections being read */
+    int loaded;                              /* dev88, under mu: the backend's model is open (always without idle_unload_s) */
+    double idle_since;                       /* under mu: the start, or the end of the last request */
+    uint32_t idle_unload_s;
 } chat_queue;
 
 static void close_client(int fd) {
@@ -2530,13 +2533,47 @@ static void ping_queued(chat_queue *q) {
     pthread_mutex_unlock(&q->mu);
 }
 
+/* waits for at most ms (CLOCK_REALTIME, the only clock pthread_cond_timedwait has on macOS: a clock change makes a wait
+ * shorter or longer once, so the caller looks at mono_ms() again) */
+static void cond_wait_ms(pthread_cond_t *cv, pthread_mutex_t *mu, double ms) {
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += (long)(ms * 1e6) + 1;
+    until.tv_sec += until.tv_nsec / 1000000000L;
+    until.tv_nsec %= 1000000000L;
+    pthread_cond_timedwait(cv, mu, &until);
+}
+
 static void *chat_worker(void *user) {
     chat_queue *q = (chat_queue *)user;
+    const rl_server_backend *be = q->backend;
+    uint32_t unloads = 0;
     for (;;) {
+        char why[512] = "";
         pthread_mutex_lock(&q->mu);
-        while (!q->head && !q->closing) pthread_cond_wait(&q->cv, &q->mu);
+        while (!q->head && !q->closing) {
+            if (!q->idle_unload_s || !q->loaded) { pthread_cond_wait(&q->cv, &q->mu); continue; }
+            const double left = q->idle_since + q->idle_unload_s * 1000.0 - mono_ms();
+            if (left > 0.0) { cond_wait_ms(&q->cv, &q->mu, left < 1000.0 ? left : 1000.0); continue; }
+            q->loaded = 0;   /* /health says so from here; a request that arrives now waits in the queue */
+            pthread_mutex_unlock(&q->mu);
+            be->unload(be->ctx);
+            fprintf(stderr, "[redlite-server] model unloaded after %u s without a request (%u since start)\n", q->idle_unload_s, ++unloads);
+            pthread_mutex_lock(&q->mu);
+        }
         chat_job *job = q->head;
         if (!job) { pthread_mutex_unlock(&q->mu); break; }
+        if (!q->loaded && !(q->stop && *q->stop) && !job->sink.client_gone && !client_closed(job->fd)) {
+            /* the job stays at the head meanwhile (one worker: nobody else takes it), so ping_queued reaches its client */
+            pthread_mutex_unlock(&q->mu);
+            const double t0 = mono_ms();
+            const int ok = be->load(be->ctx, why, sizeof(why));
+            if (ok) fprintf(stderr, "[redlite-server] model loaded again in %.0f ms\n", mono_ms() - t0);
+            else fprintf(stderr, "[redlite-server] model load failed: %s\n", why);
+            pthread_mutex_lock(&q->mu);
+            q->loaded = ok;
+        }
+        const int loaded = q->loaded;
         q->head = job->next;
         if (!q->head) q->tail = NULL;
         q->waiting--;
@@ -2550,6 +2587,12 @@ static void *chat_worker(void *user) {
         } else if (job->sink.client_gone || client_closed(job->fd)) {
             fprintf(stderr, "[redlite-server] request %lu: client closed the connection while queued\n", job->request_no);
             rl_chat_request_free(&job->req);
+        } else if (!loaded) {
+            char msg[640];
+            snprintf(msg, sizeof(msg), "the model could not be loaded: %s", why);
+            if (job->sink.headers_sent) sse_error(&job->sink, 500, msg);
+            else send_api_error(job->fd, 500, msg, job->req.anthropic);
+            rl_chat_request_free(&job->req);
         } else {
             run_chat(job, q->backend, q->stop, q->ping_ms);
         }
@@ -2557,6 +2600,7 @@ static void *chat_worker(void *user) {
         free(job);
         pthread_mutex_lock(&q->mu);
         q->running--;
+        q->idle_since = mono_ms();
         pthread_mutex_unlock(&q->mu);
     }
     return NULL;
@@ -2677,15 +2721,15 @@ static void handle_connection(int fd, const rl_server_config *cfg, const rl_serv
         else {
             pthread_mutex_lock(&q->mu);
             const uint32_t queued = q->waiting;
-            const int running = q->running > 0;
+            const int running = q->running > 0, loaded = q->loaded;
             pthread_mutex_unlock(&q->mu);
             sb b = {0};
             sb_puts(&b, "{\"status\":\"ok\",\"version\":");
             json_str(&b, backend->version, strlen(backend->version));
             sb_puts(&b, ",\"model\":");
             json_str(&b, backend->model_id, strlen(backend->model_id));
-            sb_printf(&b, ",\"context\":%u,\"loaded\":true,\"queued\":%u,\"running\":%s}", backend->context, queued,
-                      running ? "true" : "false");
+            sb_printf(&b, ",\"context\":%u,\"loaded\":%s,\"queued\":%u,\"running\":%s}", backend->context, loaded ? "true" : "false",
+                      queued, running ? "true" : "false");
             if (!b.oom) send_response(fd, 200, "application/json", b.data, b.len);
             sb_free(&b);
         }
@@ -2817,13 +2861,7 @@ static int reader_ready(const rl_server_config *cfg, chat_queue *q, double *full
     if (q->readers >= most) {
         if (*full_since == 0.0) *full_since = mono_ms();
         const double left = *full_since + (double)cfg->reader_wait_ms - mono_ms();
-        if (left > 0.0) {
-            struct timespec until;
-            clock_gettime(CLOCK_REALTIME, &until);
-            until.tv_nsec += (long)((left < 250.0 ? left : 250.0) * 1e6) + 1;
-            if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
-            pthread_cond_timedwait(&q->idle, &q->mu, &until);
-        }
+        if (left > 0.0) cond_wait_ms(&q->idle, &q->mu, left < 250.0 ? left : 250.0);
     }
     const int room = q->readers < most;
     pthread_mutex_unlock(&q->mu);
@@ -2902,11 +2940,10 @@ void rl_server_config_default(rl_server_config *cfg) {
     cfg->queue_max = 16;
     cfg->readers = RL_SERVER_READERS;
     cfg->reader_wait_ms = 1000;
+    cfg->listen_fd = -1;
 }
 
-int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
-                  volatile sig_atomic_t *stop, char *error, size_t error_cap) {
-    signal(SIGPIPE, SIG_IGN);
+int rl_server_bind(const rl_server_config *cfg, char *error, size_t error_cap) {
     char port_text[16];
     snprintf(port_text, sizeof(port_text), "%u", (unsigned)cfg->port);
     struct addrinfo hints, *res = NULL;
@@ -2915,19 +2952,36 @@ int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_flags = AI_PASSIVE;
     const int gai = getaddrinfo(cfg->host, port_text, &hints, &res);
-    if (gai != 0) { set_error(error, error_cap, "cannot resolve %s: %s", cfg->host, gai_strerror(gai)); return 0; }
-    int lfd = -1;
+    if (gai != 0) { set_error(error, error_cap, "cannot resolve %s: %s", cfg->host, gai_strerror(gai)); return -1; }
+    int lfd = -1, why = 0;
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
         lfd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-        if (lfd < 0) continue;
+        if (lfd < 0) { why = errno; continue; }
         const int one = 1;
         setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-        if (bind(lfd, ai->ai_addr, ai->ai_addrlen) == 0 && listen(lfd, 64) == 0) break;
+        if (bind(lfd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+        why = errno;
         close(lfd);
         lfd = -1;
     }
     freeaddrinfo(res);
-    if (lfd < 0) { set_error(error, error_cap, "cannot listen on %s:%u: %s", cfg->host, (unsigned)cfg->port, strerror(errno)); return 0; }
+    if (lfd < 0) set_error(error, error_cap, "cannot listen on %s:%u: %s", cfg->host, (unsigned)cfg->port, strerror(why));
+    return lfd;
+}
+
+int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
+                  volatile sig_atomic_t *stop, char *error, size_t error_cap) {
+    int lfd = cfg->listen_fd;
+    const char *refused = !cfg->idle_unload_s ? NULL : !backend->load || !backend->unload ? "this backend cannot unload its model"
+                        : cfg->workers > 1u ? "--idle-unload needs one worker" : NULL;
+    if (refused) { set_error(error, error_cap, "%s", refused); if (lfd >= 0) close(lfd); return 0; }
+    signal(SIGPIPE, SIG_IGN);
+    if (lfd < 0 && (lfd = rl_server_bind(cfg, error, error_cap)) < 0) return 0;
+    if (listen(lfd, 64) != 0) {   /* on Linux a port that two sockets bound shows here */
+        set_error(error, error_cap, "cannot listen on %s:%u: %s", cfg->host, (unsigned)cfg->port, strerror(errno));
+        close(lfd);
+        return 0;
+    }
 
     struct sockaddr_storage bound;
     socklen_t bound_len = sizeof(bound);
@@ -2942,6 +2996,9 @@ int rl_server_run(const rl_server_config *cfg, const rl_server_backend *backend,
     q.ping_ms = cfg->ping_ms;
     q.backend = backend;
     q.stop = stop;
+    q.loaded = 1;
+    q.idle_since = mono_ms();
+    q.idle_unload_s = cfg->idle_unload_s;
     q.workers = cfg->workers ? (cfg->workers < 8u ? cfg->workers : 8u) : 1u;
     pthread_t worker[8];
     uint32_t started = 0;

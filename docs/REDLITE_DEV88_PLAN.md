@@ -84,8 +84,8 @@ wants a stronger model or a second reader. Status is kept by the integrator.
 | A6 | `POST /v1/messages/count_tokens` | CPU | M | A5 | same | planned |
 | A7 | Send timeout and disconnect detection | CPU | H | A6 | same | planned |
 | A8 | SDK conformance suite, Claude Code recipe | CPU | M | A7 | same | planned |
-| B1 | Idle unload in `redlite-qwen4-server` | GPU | H | A8, B3, C2 | `dev88/idle-unload` | planned |
-| B2 | Launcher: idle unload for `--native`, port check, native default build, process handling | CPU | M | B1, B3, E1 | `dev88/launcher` | planned |
+| B1 | Idle unload in `redlite-qwen4-server` | GPU | H | A8, B3, C2 | `dev88/idle-unload` | implemented, pull request pending |
+| B2 | Launcher: idle unload for `--native`, port check, native default build, process handling | CPU | M | B1, B3, E1 | `dev88/idle-unload` | implemented, pull request pending |
 | B3 | `redlite service` (a login service) | CPU | M | | `dev88/service` | planned |
 | B4 | `setup-pi --base-url`, the Tailscale Serve recipe | CPU | M | B3 | same | planned |
 | C0 | Probe: what a Metal buffer costs; the memory runner in the repository | GPU | M | | `dev88/state-growth` | planned |

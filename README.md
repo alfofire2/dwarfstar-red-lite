@@ -226,7 +226,7 @@ redlite setup-claude-code                  # Claude Code plans and reviews, Qwen
 
 **`redlite delegate`** hands one task to the model through pi and prints a short report: `DELEGATE DONE`, the
 model's own summary, the files it changed and the run's numbers.
-- **The server.** It uses whatever answers `/health` on its port (8080). When nothing does, it starts
+- **The server.** It uses the server on its port (8080) when that one serves Qwen4, and refuses any other. When nothing answers, it starts
   `redlite serve --qwen4` in the background (llama.cpp, the default build or `--build NAME`, context 131072) and logs
   to `~/.cache/redlite/qwen4-server-8080.log`. With the model files in the file cache that server answered after 3 to
   17 s; a first start that reads them from the SSD is not measured. On 2026-12-21,
@@ -235,7 +235,8 @@ model's own summary, the files it changed and the run's numbers.
 - **It stays loaded.** A server `delegate` started keeps running after the task, with the model in memory (24.6 GiB
   resident for ISTA IQ3_S, 28.5 for UD-Q4_K_XL at a 65536 context), until you stop it or, with `--idle-unload
   SECONDS`, until it has had no request for that long; the next request then loads it again (1.5 to 1.9 s with the
-  files in the file cache).
+  files in the file cache, llama.cpp). The native server has the option too (`--native`; with `--state-dir` it keeps the
+  conversation).
 - **Stop a server** with Ctrl-C in its terminal. One in the background, as `delegate` starts it:
   `kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)`. With the login service installed, `redlite service uninstall` stops it;
   a `kill` lasts until the next login or `redlite delegate`.
@@ -468,7 +469,7 @@ In short:
   tasks per run, and the two runs used different loop guards. On one build, effort `xhigh` and one round of self
   review wrote 1.4 to 1.7 times the tokens of `high` in more than twice the time and passed no more tasks. Over
   seven runs on four builds `low` passed 59 of 70 tasks against `high`'s 67 of 80, with 0.83 times the tokens; two
-  runs of one build differed more than the efforts did, so `high` stays the default. `--idle-unload SECONDS` gives the memory back between uses
+  runs of one build differed more than the efforts did, so `high` stays the default. `--idle-unload SECONDS` gives the memory back between uses, with either server
   ([FINDINGS, section 11](docs/FINDINGS.md#11-qwen4-as-a-local-sub-agent)).
 - Why, and what did not work: [docs/FINDINGS.md](docs/FINDINGS.md). The charts are drawn from
   `benchmarks/charts.json` by `scripts/dev/make_charts.py`.

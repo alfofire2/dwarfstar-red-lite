@@ -8,6 +8,7 @@ import platform
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 from urllib.parse import urlsplit
@@ -18,7 +19,7 @@ from .model_catalog import VARIANTS, resolve_variant
 from .planner import (NATIVE_WORKING_SET_FRACTION, QWEN4_DIR, QWEN4_MTP_FILE, native_defaults, native_mtp_max_context,
                       native_plan_context, plan_for,
                       qwen4_context, qwen4_models, qwen4_table, resolve_qwen4_model, select_coder_model,
-                      select_native_model, select_qwen4_model)
+                      select_native_model, select_qwen4_model, select_qwen4_native_model)
 from .runner import (QWEN4_LLAMA_ENV, QWEN4_MODEL_ID, ROOT, engine_status, qwen4_native_server_cmd, qwen4_server_cmd,
                      run_bench, run_completion, run_native_chat, run_native_server, run_qwen4_server, run_server)
 from .telemetry import snapshot
@@ -751,7 +752,17 @@ def qwen4_model_arg(name: str) -> Path:
 def _serve_qwen4(args) -> int:
     """dev86: Qwen4-35B-A3B through the llama.cpp of scripts/bootstrap_qwen4.sh, or with --native through
     redlite-qwen4-server (the native runtime, no third-party engine)."""
-    return run_qwen4_server(_qwen4_cmd(args), args.dry_run)
+    from . import service
+    cmd = _qwen4_cmd(args)
+    # dev88: both engines hold their port while they load, so a second server is refused before it reads the model
+    if not args.dry_run:
+        try:
+            busy = service.port_busy(*service.address(cmd))
+        except service.PortError as e:
+            busy = str(e)
+        if busy:
+            _die(busy)
+    return run_qwen4_server(cmd, args.dry_run)
 
 
 def _qwen4_cmd(args) -> list[str]:
@@ -762,7 +773,11 @@ def _qwen4_cmd(args) -> list[str]:
     model = qwen4_model_arg(args.model) if args.model else None
     hw = detect(model.parent if model else NATIVE_MODELS_DIR)
     _require_apple(hw)
-    model = model or select_qwen4_model(NATIVE_MODELS_DIR, hw.ram_bytes)
+    native = getattr(args, "native", False)
+    model = model or (select_qwen4_native_model if native else select_qwen4_model)(NATIVE_MODELS_DIR, hw.ram_bytes)
+    if model is None and native:
+        _die(f"No Qwen4 model found in {NATIVE_MODELS_DIR / QWEN4_DIR}. Download one: redlite download qwen4-ista-iq3s, "
+             "and redlite download qwen4-table")
     if model is None or not model.is_file():
         present = qwen4_models(NATIVE_MODELS_DIR)
         if present:   # the default is an Unsloth build; an ISTA-DASLab or Swift one is served only by name
@@ -786,8 +801,9 @@ def _qwen4_cmd(args) -> list[str]:
         if not Path(state_dir).is_dir():
             _die(f"--state-dir {args.state_dir}: not a directory")
     if getattr(args, "native", False):
-        if args.idle_unload:
-            _die("--idle-unload is a llama-server option; the native Qwen4 server keeps the model loaded")
+        if args.idle_unload and not state_dir and "--state-dir" not in args.extra:
+            print("[redlite] note: without --state-dir the conversation is lost at each unload and the next turn reads "
+                  "its whole prompt")
         big = hw.ram_bytes / GIB >= 40
         context = args.context or qwen4_native_context(hw.ram_bytes)
         cache = args.cache_mib or (QWEN4_NATIVE_CACHE_MIB if big else 4096)
@@ -807,7 +823,8 @@ def _qwen4_cmd(args) -> list[str]:
                  "key is the file's first line; clients send it as Authorization: Bearer KEY), or keep --host 127.0.0.1")
         try:
             return qwen4_native_server_cmd(str(model), args.host, args.port, context, str(ple) if ple else None,
-                                           cache, mtp_on, args.batch, args.extra, key, state_dir, args.kv)
+                                           cache, mtp_on, args.batch, args.extra, key, state_dir, args.kv,
+                                           args.idle_unload)
         except FileNotFoundError:
             _die("redlite-qwen4-server not found in .deps/redmetal or on PATH. In a checkout: make native (or bash "
                  "scripts/build_qwen4_server.sh)")
@@ -878,11 +895,7 @@ def cmd_service(args) -> int:
     serve = build_parser().parse_args(["serve", *rest])
     if not serve.qwen4:
         _die("redlite service runs redlite serve --qwen4: put its options after --, for example redlite service install "
-             "-- --qwen4 ista-iq3s --api-key-file FILE")
-    if serve.native:   # until dev88 B1: it loads the model, then takes its port
-        _die("redlite service does not install --native yet: that server loads its model before it takes its port, so "
-             "under launchd a taken port or a bad --state-dir would reload the model every minute (waits for dev88 B1).\n"
-             "Until then: install without --native, or run redlite serve --qwen4 NAME --native by hand")
+             "-- --qwen4 ista-iq3s --native --api-key-file FILE")
     if serve.dry_run:
         _die("--dry-run goes before --: redlite service install --dry-run -- --qwen4 NAME ...")
     for value in serve.extra:
@@ -898,7 +911,10 @@ def cmd_service(args) -> int:
                  "Mac reaches)")
         if not _loopback(host):
             _die("--no-api-key is accepted only with a loopback --host")
-    return service.install(cmd, args.keep_awake, args.dry_run)
+    try:
+        return service.install(cmd, args.keep_awake, args.dry_run)
+    except service.PortError as e:
+        _die(str(e))
 
 
 DELEGATE_EPILOG = """\
@@ -906,8 +922,9 @@ When nothing answers /health on the port, it starts
   redlite serve --qwen4 [BUILD] --port P --context N [--idle-unload S]
 (llama.cpp; with --native: redlite serve --qwen4 [BUILD] ... --native
 [--state-dir DIR]) detached, logs to ~/.cache/redlite/qwen4-server-P.log
-and leaves it running after the task. A server started with --api-key-file
-needs the same --api-key-file here. A login service (redlite service) loaded
+and leaves it running after the task. A server on the port that serves another
+model is refused; one that is still loading is waited for. A server started
+with --api-key-file needs the same --api-key-file here. A login service (redlite service) loaded
 for the port is waited for instead, and no second server is started.
 
 exit codes:
@@ -916,7 +933,8 @@ exit codes:
   125  DELEGATE STOPPED: the loop guard stopped the reasoning
   126  DELEGATE STOPPED: a tool call hung after its command was killed
   123  DELEGATE STOPPED: the model's answer was cut at the output limit before it finished
-  1    DELEGATE FAILED: no run could start (pi missing, no server), or the server refused the request
+  1    DELEGATE FAILED: no run could start (pi missing, no server, another server on the port), or the server refused the request
+  130, 143  interrupted (Ctrl-C, SIGTERM): pi and the commands it runs were stopped
   other  pi's own exit code (DELEGATE FAILED: pi exit N)
 A stop leaves the files the model changed in place. Guide: docs/REDLITE_DEV86_SUBAGENT.md"""
 
@@ -937,9 +955,6 @@ def cmd_delegate(args) -> int:
               tool_timeout=args.tool_timeout, retries=args.retries, idle_unload=args.idle_unload,
               build=str(qwen4_model_arg(args.build)) if args.build and not (args.no_start or served) else None)
     cwd = Path(args.cwd).expanduser()
-    if args.native and args.idle_unload:
-        _die("--idle-unload (or REDLITE_DELEGATE_IDLE_UNLOAD) is a llama-server option: it cannot be used with --native "
-             "(or REDLITE_DELEGATE_NATIVE=1), whose server keeps the model loaded")
     if args.state_dir and not args.native:
         _die("--state-dir is an option of the native Qwen4 server: redlite delegate --native --state-dir DIR")
     if args.state_dir and not args.no_start:
@@ -956,12 +971,24 @@ def cmd_delegate(args) -> int:
         if given:   # from the command line or its REDLITE_DELEGATE_ variable
             print(f"[redlite] note: the login service serves port {args.port} and overrides {', '.join(given)} "
                   f"(context {kw['context']}; redlite service install changes its server)", file=sys.stderr)
-    report = worker.delegate_reviewed(task, cwd, rounds=args.review, **kw) if args.review else worker.delegate(task, cwd, **kw)
+
+    def terminated(*_):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)   # a second one must not cut the clean-up short
+        sys.exit(143)
+
+    previous = signal.signal(signal.SIGTERM, terminated)   # dev88: as Ctrl-C does, it stops pi and a server still loading
+    try:
+        report = (worker.delegate_reviewed(task, cwd, rounds=args.review, **kw) if args.review
+                  else worker.delegate(task, cwd, **kw))
+    finally:
+        signal.signal(signal.SIGTERM, previous)
     print(json.dumps(report, indent=2) if args.json else worker.format_report(report))
     return 0 if report.get("ok") else int(report.get("exit") or 1)
 
 
 def cmd_serve(args) -> int:
+    if args.idle_unload and not args.qwen4:   # dev88: it used to be ignored without a word
+        _die("--idle-unload needs --qwen4: the Qwen3 servers keep their model loaded")
     if args.state_dir and not (getattr(args, "qwen4", False) and args.native):
         _die("--state-dir is an option of the native Qwen4 server: redlite serve --qwen4 --native --state-dir DIR")
     if getattr(args, "qwen4", False):
@@ -980,6 +1007,7 @@ def cmd_serve(args) -> int:
         _die("--api-key-file: the ssd-cpu engine (oversized-moe) has no API key option")
     if plan.status == "CRITICAL" and not args.quiet_warning:
         print("[redlite] warning: CRITICAL resident margin; server concurrency should remain 1 on 24 GiB.")
+    _warn_open_host(_open_host(args.host, key, args.extra, ("--api-key-file", "--api-key")))
     return run_server(args.model, plan, args.host, args.port, [*args.extra, *(["--api-key-file", key] if key else [])],
                       args.dry_run)
 
@@ -1204,8 +1232,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "user turn and at the end of a prompt) and restore the longest match for a new conversation or after "
                         "a restart; DIR must exist")
     s.add_argument("--idle-unload", type=_idle_seconds, default=None, metavar="SECONDS",
-                   help="--qwen4 without --native: unload the model after SECONDS without a request (llama-server "
-                        "--sleep-idle-seconds); the next request loads it again")
+                   help="--qwen4: unload the model after SECONDS without a request; the next request loads it again "
+                        "(llama-server --sleep-idle-seconds, or the native server's --idle-unload)")
     s.add_argument("--cache-mib", type=int, default=None,
                    help="--native: routed-expert cache in MiB (default: the model's full-residency cache when RAM >= 40 GiB "
                         "and it fits, otherwise 4096; --qwen4 --native: 18432 from 40 GiB, otherwise 4096)")
@@ -1247,7 +1275,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--no-api-key", action="store_true", help="install without --api-key-file (loopback --host only)")
     a.add_argument("--dry-run", action="store_true", help="print the plist and the launchctl commands, change nothing")
     a.add_argument("serve_args", nargs=argparse.REMAINDER, metavar="-- SERVE ARGS",
-                   help="what one would type after redlite serve, --qwen4 included (--native not until dev88 B1)")
+                   help="what one would type after redlite serve, --qwen4 included")
     for name, text in (("uninstall", "stop the server and remove the LaunchAgent"), ("restart", "start it again")):
         actions.add_parser(name, help=text).add_argument("--dry-run", action="store_true",
                                                          help="print the commands, change nothing")

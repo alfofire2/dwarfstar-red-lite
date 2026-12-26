@@ -4,8 +4,10 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 from unittest.mock import patch
 
+from redlite import cli
 from redlite.cli import main
 from redlite.hardware import GIB, HardwareInfo
 from redlite.planner import (
@@ -157,6 +159,19 @@ class NativeServeCliTests(unittest.TestCase):
             key = Path(tmp) / "key"
             key.write_text("placeholder\n")
             self.assertNotIn("answers anyone", warned("--host", "0.0.0.0", "--api-key-file", str(key)))
+
+    def test_the_plain_serve_warns_beyond_loopback_without_a_key(self):
+        plan = mock.Mock(safe=True, mode="metal-resident", status="SAFE")
+        for extra, host in ((["--host", "0.0.0.0"], "0.0.0.0"), (["--engine-args", "--host", "0.0.0.0"], "0.0.0.0"), ([], None),
+                            (["--host", "0.0.0.0", "--engine-args", "--api-key", "placeholder"], None)):
+            err = io.StringIO()
+            with self.subTest(extra=extra), mock.patch.object(cli, "_make_plan", return_value=(None, plan)), \
+                    mock.patch.object(cli, "_print_plan"), mock.patch.object(cli, "run_server", return_value=0) as run, \
+                    contextlib.redirect_stderr(err):
+                self.assertEqual(cli.main(["serve", "m.gguf", *extra]), 0)
+                run.assert_called_once()
+                self.assertEqual(f"warning: this server on {host} answers anyone" in err.getvalue(), host is not None)
+                self.assertEqual("answers anyone" in err.getvalue(), host is not None)
 
     def test_serve_native_builds_the_redlite_server_command(self):
         text = self._run(48, "--port", "9000", "-c", "8192", "--batch", "256")

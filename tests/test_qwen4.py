@@ -1,6 +1,8 @@
 """dev86: Qwen4-35B-A3B in the launcher (model-free: file selection, the llama-server command, pi's provider)."""
+import errno
 import io
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -13,7 +15,7 @@ from redlite.cli import pi_provider_qwen4
 from redlite.hardware import GIB
 from redlite.model_catalog import resolve_variant
 from redlite.planner import (qwen4_context, qwen4_file, qwen4_models, qwen4_table, resolve_qwen4_model,
-                             select_qwen4_model)
+                             select_qwen4_model, select_qwen4_native_model)
 
 
 class Qwen4Tests(unittest.TestCase):
@@ -121,7 +123,7 @@ class Qwen4Tests(unittest.TestCase):
     def test_delegate_help_lists_the_exit_codes(self):
         text = cli.build_parser()._subparsers._group_actions[0].choices["delegate"].format_help()
         for line in ("124  DELEGATE STOPPED: time limit", "125  DELEGATE STOPPED", "126  DELEGATE STOPPED",
-                     "1    DELEGATE FAILED", "with --native", "--api-key-file"):
+                     "1    DELEGATE FAILED", "with --native", "--api-key-file", "130, 143  interrupted"):
             self.assertIn(line, text)
 
     def test_server_command(self):
@@ -255,11 +257,88 @@ class Qwen4Tests(unittest.TestCase):
         for part in ("--context 16384", "--cache-mib 8192", "--port 9000"):
             self.assertIn(part, text)
         self.assertNotIn("--mtp", text)
-        with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
-            dry_run(48, "--idle-unload", "30")
+        self.assertIn("--mtp-pmin1 0.7 --idle-unload 30", dry_run(48, "--idle-unload", "30"))
+        self.assertIn("without --state-dir", dry_run(48, "--idle-unload", "30"))
         # --engine-args reach redlite-qwen4-server, which refuses an option it does not know at start
         self.assertIn("--cache-mib 18432 --mtp --mtp-depth 2 --mtp-pmin1 0.7 --queue 4", dry_run(48, "--engine-args", "--queue", "4"))
         self.assertNotIn("--api-key-file", text)
+
+    def test_idle_unload_needs_qwen4(self):
+        for argv in (["serve", "--native", "--idle-unload", "30"], ["serve", "m.gguf", "--idle-unload", "30"]):
+            with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit) as stop:
+                cli.main(argv)
+            self.assertEqual(stop.exception.code, 2)
+            self.assertIn("--idle-unload needs --qwen4", err.getvalue())
+
+    def test_a_busy_port_stops_serve_before_the_engine(self):
+        with tempfile.TemporaryDirectory() as d, socket.socket() as other, \
+                mock.patch.object(cli, "detect", return_value=mock.Mock(is_apple_silicon=True, ram_bytes=48 * GIB)), \
+                mock.patch.object(runner, "_first_existing", side_effect=lambda paths: paths[0]), \
+                mock.patch.object(cli, "run_qwen4_server", return_value=0) as run, \
+                mock.patch("sys.stdout", new_callable=io.StringIO), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            model = Path(d) / "m.gguf"
+            model.write_bytes(b"x")
+            other.bind(("127.0.0.1", 0))
+            other.listen()
+            argv, port = ["serve", "--qwen4", str(model)], ["--port", str(other.getsockname()[1])]
+            for rest in (port, ["--native", *port], ["--native", "--engine-args", *port]):   # the engine takes the last --port
+                err.seek(0), err.truncate()
+                with self.assertRaises(SystemExit) as stop:
+                    cli.main(argv + rest)
+                self.assertEqual(stop.exception.code, 2)
+                self.assertIn("in use", err.getvalue())
+                run.assert_not_called()
+            self.assertEqual(cli.main(argv + port + ["--dry-run"]), 0)   # a dry run does not look at the port
+            run.assert_called_once()
+
+    def test_an_address_serve_cannot_take_stops_it_with_the_reason(self):
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(cli, "detect", return_value=mock.Mock(is_apple_silicon=True, ram_bytes=48 * GIB)), \
+                mock.patch.object(runner, "_first_existing", side_effect=lambda paths: paths[0]), \
+                mock.patch.object(cli, "run_qwen4_server", side_effect=AssertionError("started")), \
+                mock.patch.object(socket, "create_connection", side_effect=ConnectionRefusedError), \
+                mock.patch.object(socket.socket, "bind", side_effect=OSError(errno.EACCES, "Permission denied")), \
+                mock.patch("sys.stdout", new_callable=io.StringIO), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            model = Path(d) / "m.gguf"
+            model.write_bytes(b"x")
+            with self.assertRaises(SystemExit) as stop:
+                cli.main(["serve", "--qwen4", str(model), "--native", "--port", "81"])
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn("cannot listen on 127.0.0.1:81: Permission denied\n", err.getvalue())
+
+    def test_native_takes_the_first_build_on_disk(self):
+        ista = "ISTA-IQ3_S/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf"
+        swift = "SWIFT-Q4_K_XL/Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf"
+        ud = "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+        other = "MINE/x-00001-of-00002.gguf"
+        for present, want in (([swift, ista], ista), ([swift, other], swift), ([other], other), ([ista, ud], ista),
+                              ([ud, swift], ud), ([], None)):
+            with tempfile.TemporaryDirectory() as d:
+                for rel in present:
+                    (Path(d) / "qwen4" / rel).parent.mkdir(parents=True)
+                    (Path(d) / "qwen4" / rel).write_bytes(b"x")
+                self.assertEqual(select_qwen4_native_model(d, 48 * GIB), Path(d) / "qwen4" / want if want else None, present)
+
+    def test_native_without_a_name_or_a_file(self):
+        """What serve does with the choice: --native alone takes the ISTA build, llama.cpp keeps its own default."""
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(cli, "NATIVE_MODELS_DIR", Path(d)), \
+                mock.patch.object(cli, "detect", return_value=mock.Mock(is_apple_silicon=True, ram_bytes=48 * GIB)), \
+                mock.patch.object(runner, "_first_existing", side_effect=lambda paths: paths[0]), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            with self.assertRaises(SystemExit) as stop:
+                cli.main(["serve", "--qwen4", "--native", "--dry-run"])
+            self.assertEqual(stop.exception.code, 2)
+            self.assertIn("redlite download qwen4-ista-iq3s, and redlite download qwen4-table", err.getvalue())
+            for rel in ("ISTA-IQ3_S/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+                        "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+                        "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"):
+                (Path(d) / "qwen4" / rel).parent.mkdir(parents=True, exist_ok=True)
+                (Path(d) / "qwen4" / rel).write_bytes(b"x")
+            for argv, name in ((["--native"], "GSQ-RCO-IQ3_S"), ([], "UD-Q4_K_XL")):
+                out.seek(0), out.truncate()
+                self.assertEqual(cli.main(["serve", "--qwen4", *argv, "--dry-run"]), 0)
+                self.assertIn(f"model Qwen4-35B-A3B-{name}-00001", out.getvalue())
 
     def test_native_server_beyond_loopback_needs_a_key_file(self):
         with tempfile.TemporaryDirectory() as d:

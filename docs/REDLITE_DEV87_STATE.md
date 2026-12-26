@@ -97,7 +97,10 @@ refuses to start; the Qwen3 server and `redlite-generate`, which share the store
 - Checkpoints are written only by a prefill that starts from nothing or from a restored checkpoint, as dev43; a long
   conversation that grows through the in-memory reuse stores nothing after its first prompt.
 - A file is valid for one build of the server (the build tag), one chunk size, one n-gram table and MTP on or off.
-- No checkpoint off the 512-token grid, none for a prompt shorter than 512 tokens, nothing at the end of an answer.
+- No checkpoint off the 512-token grid, none for a prompt shorter than 512 tokens, nothing at the end of an answer. Since
+  dev88 `--idle-unload` is the exception: at an unload the end of the conversation and the end of the last prompt are
+  stored wherever they are, and what is read after such a restore is not cut into a cold run's chunks
+  ([REDLITE_DEV88_SERVICE.md](REDLITE_DEV88_SERVICE.md), B1).
 - Not measured: 24 GiB Macs, depth 2 with `--state-dir` (the checkpoint is taken at prefill, before any draft), a store on
   a slow disk, the Qwen4 server under `redlite delegate`.
 - The size is the float32 cache's; see above for the one reduction proposed.
