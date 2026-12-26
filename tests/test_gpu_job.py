@@ -245,6 +245,19 @@ class GpuJobTests(unittest.TestCase):
         self.assertNotEqual(script.wait(LONG), 0)
         self.assertLess(time.monotonic() - begin, 30)
 
+    def test_a_term_around_the_start_of_the_job_is_not_lost(self):
+        scripts = []
+        for i in range(40):
+            self.lock = self.dir / f"lock{i}"
+            scripts.append(self.job("exec sleep 20"))
+            end = time.monotonic() + LONG
+            while not (self.lock / "owner").exists() and time.monotonic() < end:
+                pass                            # no sleep: the times that matter are the next milliseconds
+            time.sleep(random.uniform(0, 0.006))
+            scripts[-1].terminate()
+        self.assertEqual([p.wait(LONG) for p in scripts], [143] * 40)      # 0: the job ran to its end
+        self.assertEqual(list(self.dir.glob("lock*[0-9]")), [])
+
     def test_waits_for_what_the_job_left_running(self):
         begin = time.monotonic()
         script = self.job('sleep 60 & echo $! >> "$RESULTS"; exit 0')

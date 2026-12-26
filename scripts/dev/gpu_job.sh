@@ -100,7 +100,7 @@ release() {
   fi
 }
 trap release EXIT
-trap 'stop=1; [ -n "$jobgroup" ] && kill -TERM -- "-$jobgroup" 2>/dev/null' TERM INT HUP
+trap 'stop=1' TERM INT HUP                     # passed on to the job by the loop that waits for it
 log "take $cmdline"
 b=$(batt)
 if [ -n "$b" ] && [ "$b" -lt "$LOW" ]; then
@@ -117,9 +117,13 @@ set -m                                        # the job leads its own process gr
 /bin/bash -c 'mv "$1" "$1.$$" 2>/dev/null || exit 75; shift; exec "$@"' "$0" "$L/pid.$$" "$@" &
 jobgroup=$!
 set +m
-[ -n "$stop" ] && kill -TERM -- "-$jobgroup" 2>/dev/null      # the signal came before jobgroup was set
+# Two ways to lose a TERM around the start: bash blocks in `wait` just after the signal came, and a job that is only just
+# forked still has this script's trap. So look twice a second, and pass it on once the job has renamed its file.
+while alive "$jobgroup"; do
+  sleep 0.5
+  if [ -n "$stop" ] && [ ! -e "$L/pid.$$" ]; then stop=""; kill -TERM -- "-$jobgroup" 2>/dev/null; fi
+done
 wait "$jobgroup"; rc=$?
-while alive "$jobgroup"; do sleep 1; wait "$jobgroup"; rc=$?; done   # a signal ended the wait, not the job
 n=0
 while alive "-$jobgroup"; do                  # the job's first process has ended: the lock waits for the others
   n=$((n + 1))
