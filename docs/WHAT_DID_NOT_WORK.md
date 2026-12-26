@@ -597,9 +597,12 @@ them.
   job 50 to 58 minutes in three runs of that day, under a limit of 60. Three more, of two pull requests without native
   changes, were cancelled at the limit in the middle of the script (run 51898104845 twice, run 51898341926). GitHub
   shows such a job as cancelled, the word it uses for a job no runner took, and the script that waited for them
-  reran one without looking at which step had stopped. The limit is 90 minutes now. The job was not made shorter:
-  where the 30 minutes of `make native` go on that runner (its builds, one tool after the other, or its Metal
-  self-tests) was not measured.
+  reran one without looking at which step had stopped. The limit is 90 minutes now. Where the time goes was
+  measured two pull requests later (122, the same day): the Qwen4 Metal test runs its suite of about 25 checks
+  eight times (three runs in `make native` and one under the sanitizers, each in two K/V precisions), and a suite
+  takes about five minutes on GitHub's GPU against 16 s on the M4 Max, spread over all its checks. On a pull
+  request the hosted job now does only the default run (`REDLITE_QWEN4_METAL_RUNS=default`); a push to `main` and
+  every local build still do all three.
 - **A silence in a piped log belongs to the whole buffer, not to the line after it (2026-12-26).** With every line of
   `local_ci.sh` stamped, the hosted macOS job showed eight silences of 281 to 333 s, each before "redlite-qwen4 Metal
   block choice test: OK", and that check was taken for the slow one. The test wrote to a pipe through stdio's buffer:
