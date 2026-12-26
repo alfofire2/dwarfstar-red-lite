@@ -4,6 +4,7 @@
 # they spoil each other's timings; docs/WHAT_DID_NOT_WORK.md).
 #
 #   scripts/dev/gpu_job.sh CMD ARGS...     waits for the lock, runs CMD, releases it; exits with CMD's status
+#                                          (75: the lock was lost before CMD started, CMD did not run)
 #
 # To stop a job send TERM (or INT, HUP) to this script: it sends TERM to every process of the job and releases the
 # lock when they have ended. A KILL of this script leaves the job running, and the lock held until the job has ended.
@@ -11,8 +12,8 @@
 # GPU together. A dead holder's lock is taken over by the next script that waits for it.
 #
 # REDLITE_GPU_LOCK   the lock directory (default ~/.cache/redlite/gpu.lock); every job on the machine must use the same
-#     pid.PID   who holds the lock: PID is that gpu_job.sh, the content is the process group of its job (empty until
-#               the job has started). Only this file decides.
+#     pid.PID, then pid.PID.GROUP   who holds the lock: PID is that gpu_job.sh, GROUP the process group of its job. The
+#               job's first process renames the file before it becomes the command. Only this file decides.
 #     owner     "PID HH:MM:SS command", for people and for scripts that print it; nothing decides anything from it
 # REDLITE_GPU_LOCK.log   next to the directory, one line per event (wait, take, release, a take-over, LOST ...):
 #                    date and time, this script's pid, the event, the command
@@ -52,13 +53,13 @@ while :; do
       if rmdir "$L" 2>/dev/null; then log "removed a lock without a holder, for: $cmdline"; continue; fi
     fi
   else
-    empty=0; p="${holder##*/pid.}"
+    empty=0; p="${holder##*/pid.}"; group="${p#*.}"; p="${p%%.*}"
+    [ "$group" = "$p" ] && group=""           # no job yet
     if ! alive "$p"; then
-      group=$(cat "$holder" 2>/dev/null)      # read after its writer died: final
       if [ -n "$group" ] && alive "-$group"; then
         [ -n "$orphan" ] || log "holder $p is dead, its job (group $group) still runs: waiting for it, for: $cmdline"
         orphan=1
-      elif rm "$holder" 2>/dev/null; then     # only while the lock is still P's: its name carries the pid
+      elif rm "$holder" 2>/dev/null; then     # fails if the lock changed hands or P's job has just claimed it
         rm -f "$L/owner"; rmdir "$L" 2>/dev/null
         log "took over from dead holder $p, for: $cmdline"
         continue
@@ -73,7 +74,7 @@ done
 jobgroup=""; stop=""; t0=$SECONDS
 release() {
   local rc=$?
-  if rm "$L/pid.$$" 2>/dev/null; then
+  if rm "$L/pid.$$.$jobgroup" 2>/dev/null || rm "$L/pid.$$" 2>/dev/null; then
     rm -f "$L/owner"; rmdir "$L" 2>/dev/null
     log "release (exit $rc, held $((SECONDS - t0)) s) $cmdline"
   else
@@ -91,11 +92,13 @@ fi
 echo "$$ $(date +%H:%M:%S) $*" > "$L/owner"
 [ -t 0 ] && exec < /dev/null
 [ -n "$stop" ] && exit 143                    # stopped before the job started
-set -m                                        # the job leads its own process group
-if command -v caffeinate >/dev/null 2>&1; then caffeinate -is "$@" & else "$@" & fi
+command -v caffeinate >/dev/null 2>&1 && set -- caffeinate -is "$@"
+# The job claims the lock itself, so a KILL of this script at any moment leaves either a lock that names the job's group
+# or a job that never starts: the rename and the rm of a take-over cannot both succeed.
+set -m                                        # the job leads its own process group: its pid is the group
+/bin/bash -c 'mv "$1" "$1.$$" 2>/dev/null || exit 75; shift; exec "$@"' "$0" "$L/pid.$$" "$@" &
 jobgroup=$!
 set +m
-[ -e "$L/pid.$$" ] && echo "$jobgroup" > "$L/pid.$$"
 [ -n "$stop" ] && kill -TERM -- "-$jobgroup" 2>/dev/null      # the signal came before jobgroup was set
 wait "$jobgroup"; rc=$?
 while alive "$jobgroup"; do sleep 1; wait "$jobgroup"; rc=$?; done   # a signal ended the wait, not the job

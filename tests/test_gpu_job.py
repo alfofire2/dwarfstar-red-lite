@@ -1,5 +1,6 @@
 """scripts/dev/gpu_job.sh: one job at a time, whatever happens to the scripts (no model, no GPU, no real lock)."""
 import os
+import random
 import shutil
 import signal
 import subprocess
@@ -62,10 +63,18 @@ class GpuJobTests(unittest.TestCase):
         self.procs.append(p)
         return p
 
-    def job(self, snippet):
-        """Start gpu_job.sh with a shell snippet as its job (it finds its files in the environment)."""
+    def job(self, snippet, **fakes):
+        """Start gpu_job.sh with a shell snippet as its job (it finds its files in the environment).
+
+        fakes: name="shell text" puts a command of that name in front of PATH for this script."""
         env = dict(os.environ, REDLITE_GPU_LOCK=str(self.lock), REDLITE_GPU_POLL=self.poll, REDLITE_GPU_BATT_LOW="0",
                    MARKER=str(self.marker), RESULTS=str(self.results), JOBPIDS=str(self.groups))
+        for name, body in fakes.items():
+            fake = self.dir / "bin" / name
+            fake.parent.mkdir(exist_ok=True)
+            fake.write_text(f"#!/bin/bash\n{body}\n")
+            fake.chmod(0o755)
+            env["PATH"] = f"{fake.parent}:{os.environ['PATH']}"
         p = subprocess.Popen([str(SCRIPT), "bash", "-c", 'echo $$ >> "$JOBPIDS"; ' + snippet], env=env,
                              start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
@@ -112,12 +121,35 @@ class GpuJobTests(unittest.TestCase):
     def test_waits_for_the_job_of_a_killed_wrapper(self):
         first = self.job('mkdir "$MARKER"; sleep 3; echo FIRST >> "$RESULTS"; rmdir "$MARKER"')
         self.until(self.marker.exists, "the first job")
-        time.sleep(0.3)                         # the script writes the job's group right after the start
         first.kill()                            # the wrapper alone
         first.wait(LONG)
         self.assertEqual(self.overlap_job().wait(LONG), 0)
         self.assertEqual(self.text(self.results).split(), ["FIRST", "RAN"])
         self.assertFalse(self.lock.exists())
+
+    def test_a_job_never_runs_unnamed_when_its_wrapper_is_killed_at_the_start(self):
+        started = 0
+        for i in range(40):
+            self.lock = self.dir / f"lock{i}"
+            before = len(self.job_groups())
+            script = self.job("sleep 20")
+            self.until((self.lock / "owner").exists, "the owner file, the last step before the start")
+            time.sleep(random.uniform(0, 0.004))
+            script.kill()
+            script.wait(LONG)
+            time.sleep(0.05)
+            for group in self.job_groups()[before:]:
+                started += 1
+                self.assertEqual([f.name for f in self.lock.glob("pid.*")], [f"pid.{script.pid}.{group}"])
+                self.kill_group(group)
+        self.assertGreater(started, 0)
+
+    def test_a_job_does_not_start_when_the_lock_was_taken_over(self):
+        """The pid file goes away right before the job starts (the battery check is the last thing that can be faked)."""
+        script = self.job('echo RAN >> "$RESULTS"', pmset='rm "$REDLITE_GPU_LOCK"/pid.*')
+        self.assertEqual(script.wait(LONG), 75)
+        self.assertEqual(self.text(self.results), "")
+        self.assertEqual(len(self.log_lines("LOST the lock")), 1, self.text(self.log))
 
     def test_term_stops_the_whole_job(self):
         script = self.job('sleep 60 & echo up >> "$RESULTS"; sleep 60')
@@ -153,7 +185,8 @@ class GpuJobTests(unittest.TestCase):
         time.sleep(0.3)
         other = self.start("sleep", "60")
         owner = f"{other.pid} 00:00:00 another job\n"
-        (self.lock / f"pid.{script.pid}").unlink(missing_ok=True)
+        for held in self.lock.glob(f"pid.{script.pid}*"):
+            held.unlink()
         (self.lock / f"pid.{other.pid}").touch()
         (self.lock / "owner").write_text(owner)
         self.assertEqual(script.wait(LONG), 0)
@@ -169,7 +202,7 @@ class GpuJobTests(unittest.TestCase):
             for _ in range(kills * (i + 1) // len(bursts) - killed):
                 time.sleep(0.15)
                 alive = {p.pid: p for p in scripts if p.poll() is None}
-                holders = [int(f.name[4:]) for f in self.lock.glob("pid.*")]
+                holders = [int(f.name.split(".")[1]) for f in self.lock.glob("pid.*")]
                 pick = [h for h in holders if h in alive] if killed % 2 == 0 else \
                        [p for p in alive if p not in holders]
                 alive[(pick or list(alive))[-1]].kill()
