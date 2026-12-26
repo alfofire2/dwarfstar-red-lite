@@ -591,6 +591,15 @@ them.
 - **A count of log lines anchored at the start of the line (dev88, trap)** missed 5 of 8: standard output, buffered, and
   standard error went to one file, so a line of the second started in the middle of one of the first (M4 Max,
   2026-12-25).
+- **A job limit four minutes above the job's own time (dev88, trap).** The hosted macOS job runs
+  `scripts/dev/local_ci.sh` and, on `main`, packages the release. On GitHub's `macos-latest` runner the script took 56
+  minutes at 55ebca0 (`make native` 30, `make sanitize` 19, `make test` 7; run 51897883563, 2026-12-26) and the whole
+  job 50 to 58 minutes in three runs of that day, under a limit of 60. Three more, of two pull requests without native
+  changes, were cancelled at the limit in the middle of the script (run 51898104845 twice, run 51898341926). GitHub
+  shows such a job as cancelled, the word it uses for a job no runner took, and the script that waited for them
+  reran one without looking at which step had stopped. The limit is 90 minutes now. The job was not made shorter:
+  where the 30 minutes of `make native` go on that runner (its builds, one tool after the other, or its Metal
+  self-tests) was not measured.
 
 ## Not reached, blocked or not attempted
 
