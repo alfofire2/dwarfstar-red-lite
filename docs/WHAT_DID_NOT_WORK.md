@@ -666,6 +666,7 @@ them.
   lock's file itself before it starts, and does not start when it cannot. And two scripts that clear a lock without a
   holder at nearly the same moment could end up in one directory, after a stall of half a second and not of 45 s as
   this page said (shown with a slowed `mkdir`); now a script that finds another one's file next to its own steps back.
+  The same 150 kills on the new script left no unseen job, and six more storms of 50 to 60 scripts no overlap.
   Still open: a process that a job moves to a session of its own is not seen.
 
 ## Not reached, blocked or not attempted

@@ -160,7 +160,7 @@ class GpuJobTests(unittest.TestCase):
         self.assertGreater(started, 0)
 
     def test_a_job_does_not_start_when_the_lock_was_taken_over(self):
-        """The pid file goes away right before the job starts (the battery check is the last thing that can be faked)."""
+        """The pid file goes away right before the job starts (in the battery check)."""
         script = self.job('echo RAN >> "$RESULTS"', pmset='rm "$REDLITE_GPU_LOCK"/pid.*')
         self.assertEqual(script.wait(LONG), 75)
         self.assertEqual(self.text(self.results), "")
@@ -177,8 +177,8 @@ class GpuJobTests(unittest.TestCase):
         self.waits_for(other, script)
 
     def takeover_race(self, change):
-        """`change` (shell, in the lock directory) happens after the script has judged the holder's file to be a dead
-        one's and before it removes it: the fake cat reads the file, changes the lock, then answers with what it read."""
+        """`change` (shell, in the lock directory) happens after the script has found the holder's file and before it
+        removes it: the fake cat reads the file, changes the lock, then answers with what it read."""
         dead = self.start("true")
         dead.wait(LONG)
         self.lock.mkdir()

@@ -14,8 +14,8 @@
 # REDLITE_GPU_LOCK   the lock directory (default ~/.cache/redlite/gpu.lock); every job on the machine must use the same
 #     pid.PID, then pid.PID.GROUP   who holds the lock: PID is that gpu_job.sh, GROUP the process group of its job. The
 #               job's first process renames the file before it becomes the command. Only this file decides.
-#               Its content is the id of the running system: after a restart of the Mac the lock is nobody's, even if its
-#               pid is in use again.
+#               Its content is the id of the running system: after a restart of the Mac the lock is nobody's, even if
+#               its pid is in use again.
 #     owner     "PID HH:MM:SS command", for people and for scripts that print it; nothing decides anything from it
 # REDLITE_GPU_LOCK.log   next to the directory, one line per event (wait, take, release, a take-over, LOST ...):
 #                    date and time, this script's pid, the event, the command
