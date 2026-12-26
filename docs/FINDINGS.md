@@ -580,7 +580,9 @@ you can rely on after it and what is still open. It describes `main` after relea
 Qwen4 with ISTA-DASLab's IQ3_S and the n-gram table of UD-Q4_K_XL. Nothing was measured on 24 GiB.
 
 **No new speed is given here.** From about midday on 2026-12-25 macOS held this Mac's GPU in its lowest performance
-states: plain decode read 20 to 45 tok/s instead of about 74. Memory figures and same-text checks do not depend on
+states: plain decode read 20 to 45 tok/s instead of about 74. It was the thermal manager, with both fans at 0 rpm
+([what did not work](WHAT_DID_NOT_WORK.md), "Speed measured on a GPU that macOS's thermal manager held back");
+`scripts/dev/gpu_clamp.sh` now tells such a GPU in ten seconds. Memory figures and same-text checks do not depend on
 that. Times do, so the few below only describe what happens and say how they were taken.
 
 **Two agent clients finished small tasks on the native Qwen4 server.** One run each, so this shows that the routes
