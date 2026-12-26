@@ -600,6 +600,16 @@ them.
   reran one without looking at which step had stopped. The limit is 90 minutes now. The job was not made shorter:
   where the 30 minutes of `make native` go on that runner (its builds, one tool after the other, or its Metal
   self-tests) was not measured.
+- **A silence in a piped log belongs to the whole buffer, not to the line after it (2026-12-26).** With every line of
+  `local_ci.sh` stamped, the hosted macOS job showed eight silences of 281 to 333 s, each before "redlite-qwen4 Metal
+  block choice test: OK", and that check was taken for the slow one. The test wrote to a pipe through stdio's buffer:
+  every line of a suite came out together at its end, and the first one got the suite's whole time. On the M4 Max,
+  through a pseudo-terminal, a suite takes 16.3 s in some 25 checks: block choice 0.1 s, long context 2.6 s, none of
+  the others above 1.7 s. The test now sets stdout to line buffering. Which checks are slow on the hosted runner's
+  paravirtual GPU is still not known: its next run says so. `redlite-engine kernel-selftest` still prints its report
+  in one piece at the end, so the silence before "rows/rows2 vs CPU row dot" is that whole self-test.
+- **`RL_QWEN4_LONG_TEST=4100` fails, and nothing is wrong (2026-12-26).** From 4096 on the test expects block scores
+  sized for 16384 positions, and a context of 4180 caps them (8,568,832 bytes). 2100 and 16500 pass. Not changed.
 
 ## Not reached, blocked or not attempted
 

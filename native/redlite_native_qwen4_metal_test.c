@@ -1574,13 +1574,13 @@ int main(int argc, char **argv) {
         printf("wrote %s (vocabulary %d)\n", argv[2], VOCAB);
         return 0;
     }
+    setvbuf(stdout, NULL, _IOLBF, 0);   /* in a pipe too: local_ci.sh stamps each line, a buffered suite came out as one silence before its first line */
     if (footprint_check()) return 1;
     for (int half = 0; half < 2; ++half) {
         setenv("RL_QWEN4_KV_F16", half ? "1" : "0", 1);
         rl_kv_set_half(half);
         half_tie_rel = half ? 1e-3f : 0.0f;   /* the model-free kernel self-tests open no backend */
         printf("=== K and V in %s ===\n", half ? "half (RL_QWEN4_KV_F16=1)" : "float32");
-        fflush(stdout);
         if (suite()) return 1;
     }
     return 0;
