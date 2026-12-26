@@ -1,5 +1,6 @@
 """The public pages (README, site, the guides under docs/): no stale claim, no command that does not parse."""
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -33,6 +34,9 @@ STALE = (
     "97 tok/s with MTP (0.5.0", "file 87 to 90", "3-bit file, while MLX", "limit, against 36–38.",
     "measured the same day (90.9 vs 69.3 tok/s, release 0.9.2, 8 October 2026; in 0.5.0: 86.2",
     "context: 8 of 10 tasks twice; llama.cpp 7 and 8",
+    "M1, M2 and M3 have never run it", "separately validated 48.41", "writing code, one run per", "no compiler, no source",
+    "newer Homebrew asks to trust", "stays loaded (26.2", "Should run well", "Runs great (not measured)",
+    "two Macs it was measured",
 )
 NOTE = "† Measured on an M4 Pro 24 GiB before 2026-12-20."
 PAGE_NOTE = "Every M4 Pro 24 GiB number on this page was measured before 2026-12-20."    # a guide with no daggers
@@ -45,7 +49,7 @@ def note_of(page):
 MEM24 = re.compile(r"M4 Pro|M4 PRO")    # every 24 GiB speed in these pages was measured on it
 SPEED = re.compile(r"tok/s|T/S|tokens per second")
 DATED = re.compile(r"†|no longer available")
-HEADLINES = (("README.md", "An 80B model on a 24 GiB MacBook Pro"), ("README.md", "llama.cpp,** at pinned"),
+HEADLINES = (("README.md", "A local coding worker on a 48 GiB Mac"), ("README.md", "llama.cpp,** at pinned"),
              ("README.md", "48 GiB, every expert resident"), ("site/index.html", "Red Lite 0.5.0 decoded"),
              ("site/index.html", "on Bartowski's IQ2_XXS: 86.2"), ("site/index.html", "Prefill at 1,100"),
              ("site/index.html", "about 105 tok"), ("site/index.html", "llama.cpp's 76.2"),
@@ -176,6 +180,71 @@ class PublicTextTests(unittest.TestCase):
                        for p in public_pages() if heading in read(p))
         alias = re.search(r"redlite download (\S+) --dir models", section).group(1)
         self.assertEqual(set(re.findall(r"models/([\w.-]+\.gguf)", section)), {resolve_variant(alias).filename})
+
+
+# the rows of the hardware table: Mac (GiB), Qwen3-Next 80B / Coder, Qwen4 35B, measured on
+HARDWARE = (("16", "runs from the SSD, not validated", "not tried", "one user report (M5, Coder CF2, release 0.9.4)"),
+            ("24", "yes", "not measured", "M4 Pro 24 GiB, until 2026-12-20"),
+            ("32–36", "should work, not measured", "not measured", "none"),
+            ("48", "yes, every expert resident", "yes", "M4 Max 48 GiB"),
+            ("64", "should work, not measured", "not measured", "none"))
+
+
+class FirstScreenTests(unittest.TestCase):
+    def test_hardware_table_rows(self):
+        head = read("README.md").split("\n## Install")[0]
+        fit = read("site/index.html").split('<h2 id="fit">', 1)[1].split("</table>", 1)[0]
+        for mem, *cells in HARDWARE:
+            more = " or more" if mem == "64" else ""
+            self.assertIn("| " + " | ".join([f"{mem} GiB{more}"] + cells) + " |", head)
+            row = "".join(f"<td>{c}</td>" for c in [f"{mem} GB{more}"] + cells)
+            self.assertIn(f"<tr>{row.replace('GiB', 'GB')}</tr>", fit)
+
+    def test_readme_first_screen_names_both_products_and_every_mac(self):
+        head = read("README.md").split("\n## Install")[0]
+        for text in ("Qwen3-Next", "Qwen4-35B-A3B", "24 GiB Mac", "48 GiB Mac", "| Your Mac |",
+                     "| 16 GiB", "| 24 GiB", "| 32–36 GiB", "| 48 GiB", "| 64 GiB or more"):
+            self.assertIn(text, head)
+
+    def test_fit_check_says_what_qwen4_does_on_every_size(self):
+        entries = re.findall(r'^\s+"(?:16|24|32|48|64)": \{.*$', read("site/index.html"), re.M)
+        self.assertEqual(len(entries), 5)
+        for entry in entries:
+            self.assertIn("Qwen4", entry)
+
+    def test_metadata_and_social_card_follow_the_headline(self):
+        site = read("site/index.html")
+        for pattern in (r"<title>[^<]*", r'property="og:title" content="[^"]*',
+                        r'name="twitter:title" content="[^"]*', r'"description": "[^"]*'):
+            self.assertIn("Qwen4", re.search(pattern, site).group(0))
+        for pattern in (r'name="description" content="[^"]*', r"<h1>.*?</h1>"):
+            self.assertIn("Qwen4", re.search(pattern, site).group(0))
+        self.assertIn("on 48 GB", read("docs/img/social-preview.svg"))
+        png = (ROOT / "docs/img/social-preview.png").read_bytes()
+        self.assertEqual((int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")), (1280, 640))
+        # the card of release 0.11.0 has the same size: a card that was not rendered again must not pass
+        self.assertNotEqual(hashlib.sha256(png).hexdigest(),
+                            "c36c40370470d8d880ada53bea6de3b5492867386445d256a77b1bd2cdf0ba44")
+
+
+class QuickStartTests(unittest.TestCase):
+    def test_the_two_quick_starts_are_marked_and_complete(self):
+        need = {"a": ("brew install redlite", "redlite download 24gb", "redlite chat"),
+                "b": ("npm install -g @earendil-works/pi-coding-agent", "redlite download qwen4-ista-iq3s",
+                      "redlite download qwen4-table", "redlite delegate --native --build ista-iq3s")}
+        for mark, lines in need.items():
+            block = re.search(rf"<!-- quickstart:{mark} -->\n```bash\n(.*?)```", read("README.md"), re.S)
+            self.assertIsNotNone(block, mark)
+            for line in lines:
+                self.assertIn(line, block.group(1))
+        readme = read("README.md")
+        self.assertNotIn("download mtp", readme.split("<!-- quickstart:a -->")[1].split("```")[1])
+        self.assertIn("brew install redlite node", readme.split("<!-- quickstart:b -->")[1].split("```")[1])
+        self.assertIn("pip install -U huggingface_hub\nexport PATH=", readme)      # the tarball block
+        after_b = read("README.md").split("<!-- quickstart:b -->")[1].split("```", 2)[2][:600]
+        self.assertIn("kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)", after_b)
+        entry = re.search(r'^\s+"24": \{.*$', read("site/index.html"), re.M).group(0)
+        self.assertNotIn("download mtp &&", entry)
 
 
 if __name__ == "__main__":

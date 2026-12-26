@@ -5,9 +5,11 @@ is true today.
 
 ## Scope boundary
 
-Text only, in `README.md`, `site/index.html`, `docs/FINDINGS.md` and `docs/MEMORY.md`, plus their tests. Every changed
-sentence was checked against a file in the repository. Nothing was measured and nothing ran on the GPU. Independent
-reviews checked the items against their sources; their minor findings are under *Reviewers' findings*. A second reader
+Text, in `README.md`, `site/index.html`, `docs/FINDINGS.md` and `docs/MEMORY.md`, plus their tests, and from G3 one
+image, the social card (`docs/img/social-preview.svg` and `.png`). Every changed sentence was checked against a file in
+the repository. For G1 to G3 nothing was measured and nothing ran on the GPU; G4 ran the two quick starts on the M4 Max
+to check their commands, and no speed is quoted from those runs. The owner decides the merge of G3. For G1 and G2,
+independent reviews checked the items against their sources; their minor findings are under *Reviewers' findings*. A second reader
 then made an independent read of the whole diff against the sources (an Opus model, not the author of the text); what
 it found is under *Second reader's findings*.
 
@@ -175,6 +177,167 @@ Line numbers are those of the commit that adds this table.
 
 The dev45 run is not dated in the text: its record carries no date (git dates its commit, `628f172`, 2026-10-02).
 
+## G3
+
+The first screen of the README and of the site now shows two things as equals: the 80B model on a 24 GiB Mac and the
+Qwen4 coding worker on a 48 GiB Mac, with a table of what runs on which Mac. The social card was rendered again. An independent review read it; see *Reviewer's findings on G3 and G4*. Line numbers below are those of the commit that adds this section.
+
+| Text | Record that settles it |
+|---|---|
+| 80B bullet: F2 on the M4 Pro, 4 October 2026, 34 tok/s | `benchmarks/m4pro-dev61-streaming.json:3,33-44` |
+| 80B bullet: 45, and 49-58 with MTP, the limit raised | `benchmarks/m4max-48gb-dev58-dense-precision.json:3,75-80`, `docs/REDLITE_DEV61_STREAMING_24GB.md:73` |
+| Qwen4 bullet: 74.6 and 98 against 76.2 and 111, code, ISTA IQ3_S, M4 Max, 23 December 2026, llama.cpp 3a4d304 | `docs/REDLITE_DEV87_ENGINES.md:55`, `benchmarks/charts.json:1264` |
+| Qwen4 bullet: `delegate --native`, the Claude Code skill, llama.cpp the default engine | `README.md:203,236,256,447` |
+| table, 16 GiB | `README.md:595-598` (issue #80) |
+| table, 24 and 48 GiB | `README.md:199-201,586-593` |
+| table, 32-36 and 64 GiB or more | the site's fit entries, unchanged in this: "not measured" |
+| "M1, M2 and M3 have never run it" | `README.md:405,588` |
+| fit entries 16, 24, 64 (Qwen4 not tried or not measured) | `README.md:199-201` |
+| fit entry 32 (4 GiB cache, 65,536 context with `--native`) | `redlite/cli.py:713,778` |
+| fit entry 48 (the three commands; `delegate` with `--cwd` and a task, and it needs pi) | `README.md:213,256` |
+
+Three places differ from the plan page:
+
+- The site's "SUPPORTED" line says `QWEN4-35B-A3B`, not the plan's `QWEN4 35B`: the full name is a reviewer's
+  correction (row 2 of *Reviewers' findings*) that `test_site_first_screen_and_diagram_name_what_runs` pins.
+- The wrapper of the hardware table carries `style="margin-bottom:28px"` (the fit grid's gap): without it the table
+  touched the chip buttons. No CSS rule was added.
+- The two tall screenshots of the plan cannot show the table: the scroll section grows with the window height. Two
+  more were taken of a copy of the built page with that section hidden (`fit-index-1280.png`, `fit-index-500.png`).
+
+Checked at 1280 and 500 px wide in headless Chrome: the page is not wider than the window and the headline is not
+clipped. At 500 px the hardware table was 525 px in a 452 px box and scrolled sideways; after the reviewer's
+finding its headers may wrap (an inline style, no CSS rule) and it measures 452 px in the 452 px box. The hero text
+reaches both window edges, as it does on `main`.
+
+### Needs the owner or a measurement
+
+- The native run of 23 December had two drafts with `--mtp-pmin 0.9` (same line). The released default also gates the
+  first draft at 0.7 (`redlite/runner.py:301`), so the bullet gives the date and no release.
+- The launcher's "48.41 GB Qwen3-Next run on a 16 GB M1" is gone (second reader): if the run's author can be named, the
+  sentence can come back with the name.
+
+### Seen and left as it is
+
+- site: the architecture diagram and its `aria-label` still name the Qwen3 files only; G3's part of the page does not
+  include them.
+- The comparison with llama.cpp on the 80B model left the first screen, as the plan page says; it stays in the FAQ and
+  in *Two runtimes*.
+
+### Reviewer's findings on G3 and G4
+
+Line numbers in this table are those of the commit that adds it.
+
+| Text | Record that settles it |
+|---|---|
+| README, Qwen4 bullet: one run per setting, llama.cpp drafts with a separate Q8_0 MTP head | `benchmarks/charts.json:1264`, `docs/REDLITE_DEV87_ENGINES.md:10-12` |
+| README header and intro; site title, meta, og, twitter and JSON-LD descriptions, eyebrow, h1, lede; social card: two products, native Metal for a few Qwen models, 80B with about 3B active and streamed from the SSD, Qwen4 as a coding worker with reasoning, tool calls and an OpenAI API | `CLAUDE.md:8`, `README.md:219-233`, `docs/FINDINGS.md:93-96`, `native/redmetal_qwen4.m:1-6` |
+| README, the added Qwen4 chart | `benchmarks/charts.json:1261-1264` |
+| table and fit entries, 32-36 and 64 GiB or more: not measured | `site/index.html:927,929`; no record names such a Mac (`README.md:429`) |
+| fit entry 32: the command downloads no MTP head, the text says MTP needs every expert resident | `README.md:153-155`, `docs/FINDINGS.md:93-96` |
+| fit entry 48: `delegate` with `--cwd`, a task and pi | `redlite/cli.py:1249-1251`, `README.md:264` |
+| README, tarball paragraph: keep the venv's `export` out of `~/.zshrc` | `redlite/cli.py:247-253` (only `download` calls `hf`) |
+
+`tests/test_public_text.py` now also pins the five rows of the hardware table in the README and on the site, "Qwen4"
+in the meta description and the h1, and the parts of the quick starts the reviewer could undo unnoticed.
+
+## G4
+
+The two command blocks at the top of "Install" were each run once from a clean shell: 2026-12-25, Apple M4 Max 48 GiB,
+macOS 27.3.1, with the release tarball of v0.11.0 (`env -i`, `zsh -f`, a temporary `HOME`, under the GPU lock). The
+Homebrew lines were not run (Homebrew path: not run). These runs check commands: no speed is quoted from them. An independent review read it; see *Reviewer's findings on G3 and G4*. Line numbers below are those of the commit that adds this section.
+
+| Text | Record that settles it |
+|---|---|
+| README:88, Homebrew asks to trust a third-party tap | `docs/REDLITE_DEV88_PLAN_F_RELEASE.md:1011` |
+| README:90, 105, 106, sizes 19.3, 16.6 and 11.5 GB | the dry runs below; `redlite/model_catalog.py:39,162-183` |
+| README:94-95, MTP needs every expert resident | `README.md:151-156`, `docs/FINDINGS.md:93-96` |
+| README:110, 26.2 GiB at a 131,072-token context, M4 Max | `docs/REDLITE_DEV87_CONTEXT.md:37` (26.15 GiB, the server's peak process footprint), `README.md:311` |
+| README:128-129, the tarball needs the Hugging Face CLI | `redlite/cli.py:247-253`, `Formula/redlite.rb:10` |
+| site:495, the MTP head is 2.4 GB and used only with every expert resident | `redlite/model_catalog.py:129`, `README.md:151-156` |
+| site:926, the 24 GB command no longer downloads the MTP head | the same |
+
+**Block A** (`quickstart-a.log`): the tarball lines, `redlite doctor`, `redlite download 24gb --dry-run`, then
+`redlite chat` with the question piped in. The F2 file is not on disk and was not downloaded: chat on F2: not run; the
+chat ran on Bartowski's IQ2_XXS. Last lines, the temporary home written as `$H`:
+
+```
+you> redlite> The sky appears blue because shorter blue wavelengths of sunlight are scattered more by air molecules
+and particles in the atmosphere than other colors, a phenomenon known as Rayleigh scattering.
+[redlite] model Qwen_Qwen3-Next-80B-A3B-Instruct-IQ2_XXS.gguf (best native model in $H/.redlite/models for 48 GiB RAM)
+chat exit 0
+health after: []
+```
+
+(The answer is wrapped here; the launcher's `[redlite]` lines go to stderr and land after it in the log.)
+
+**Block B** (`quickstart-b.log`): the tarball lines, `redlite doctor`, `pi --version` (1.3.0, already installed), both
+downloads with `--dry-run`, then `redlite delegate --native --build ista-iq3s` on a two-file project with one wrong
+operator. `delegate` started its own `redlite-qwen4-server` (context 131072, MTP at depth 2, `server-b.log`). Last
+lines:
+
+```
+DELEGATE DONE
+## The local model's report
+Fixed `calc.py` ... Tests pass.
+## Files changed (1)
+ M calc.py
+delegate exit 0
+Ran 1 test in 0.000s
+OK
+tests exit 0
+health after: []
+```
+
+The server was still listening after `delegate` returned; the script's last line stopped it. `footprint(1)`, sampled
+every 5 s from outside the script, read 18 GB and then 25 GB for that server during this short task (field
+observation; process footprint, without the mapped dense weights).
+
+**Downloads** (`downloads.log`, nothing downloaded): with an empty models folder, `24gb`, `qwen4-ista-iq3s` (with the
+`note` naming `qwen4-table`) and `qwen4-table` print the variant, repository and file the plan page expects, and a
+`HEAD` request for each file answered 302.
+
+**Not run:** `brew tap`, `brew trust`, `brew install`; `npm install -g`; any model download; the chat on F2; the
+`xattr` line (macOS did not refuse a binary); `redlite download mtp`. The task and `--cwd` of block B are the script's
+own in place of the README's placeholders. No 24 GiB Mac was available.
+
+**Differs from the plan page:**
+
+- The two release files were not downloaded again: the copies in the main checkout's `dist/` were used, after their
+  sha256 matched the digests GitHub gives for the v0.11.0 assets (`95414bc7...` and `41d3f39b...`).
+- In each temporary `HOME`, `~/.redlite` was a link to a folder under `$DEV88_OUT/G4/`, so that the venv lives there.
+  The scripts themselves do not know it.
+- A wrapper (`run.sh`) checked under the GPU lock that port 8080 was free before each script.
+
+### Needs the owner or a measurement
+
+- The Homebrew path of both blocks has not been run on this Mac.
+- Block A says "24 GiB or more"; release 0.11.0 has not run on a 24 GiB Mac.
+
+### Seen and left as it is
+
+- README, `redlite delegate`, "It stays loaded": 24.6 GiB resident at a 65536 context, another measure than the 26.2
+  GiB above.
+
+## Second reader's findings (G3 to G6)
+
+A second reader read the three branches of G3 to G6 against their sources; what it found on the first screen and the
+quick starts is here. Line numbers are those of the commit that adds this table.
+
+| Finding | Public file and line | What it says now | Source that settles it |
+|---|---|---|---|
+| BLOCKER 2 | README:59 | M4 tested; no record of a run on M1, M2 or M3 | no record in the repository names one |
+| BLOCKER 2 | README:878 | the oversized Q4 path has no field record here | searched `git log -S"48.41"`, `third_party/`, `NOTICE.md`, `docs/`: the sentence arrived with v0.2.0 (`84052c4`) and no document says whose run it was |
+| MAJOR 3 | README:43, site:54 | what each Qwen4 figure measured, and the ten-task decode speeds | `docs/REDLITE_DEV87_ENGINES.md:27-28,44-60`, `docs/REDLITE_DEV87_GATE.md:197-206`, `benchmarks/charts.json:1261-1264` |
+| MAJOR 4 | README:86 | what of the quick starts was run | section G4, "Not run" |
+| MAJOR 5 | README:116 | 26.2 GiB is the peak footprint; mapped weights not in it | `docs/REDLITE_DEV87_CONTEXT.md:28-37` |
+| MAJOR 6 | site:927,929 | 32 and 64 GB: should work, not measured | the table on the same page; no record names such a Mac |
+| MINOR 10 | README:83 | prebuilt binaries, Command Line Tools, release 0.11.0 | the formula paragraph below it; `delegate --native` is from 0.11.0 (`CHANGELOG.md`, 0.11.0) |
+| MINOR 11 | README:53, site:516 | the report is one M5 with Coder CF2 | `README.md`, "Below 24 GiB"; GitHub issue #80 |
+| MINOR 12 | site:925 | the command loads what the report ran | the same; `redlite download coder` and `redlite chat --coder --cache-mib 2048` parse (`redlite/cli.py`) |
+| MINOR 13 | site:510 | two Macs, or a user's report | the 16 GB entry, issue #80 |
+| MINOR 14 | README:94 | who needs `brew trust` | `docs/REDLITE_DEV88_PLAN_F_RELEASE.md:1011` |
+
 ## Entries for shared files
 
-Moved to `CHANGELOG.md`, under "Unreleased".
+G1 to G4: moved to `CHANGELOG.md`, under "Unreleased".

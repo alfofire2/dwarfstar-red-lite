@@ -156,7 +156,7 @@ uses, and the launcher and `redlite delegate` no longer start a second server or
   in memory (6.4 GiB at 131072 positions).
 - **`redlite serve MODEL`** (llama.cpp) beyond loopback without a key prints the warning the other servers print.
 
-**Public text (dev88 track G).** Text and tests only; nothing was measured (`docs/REDLITE_DEV88_PUBLIC.md`).
+**Public text (dev88 track G).** Text, one image and tests; nothing was measured (`docs/REDLITE_DEV88_PUBLIC.md`).
 
 - **README and site corrected:** false and stale statements (which models run, what CI checks, the regression count,
   the checked files, the launcher quick start and others) now match the records in the repository.
@@ -164,6 +164,12 @@ uses, and the launcher and `redlite delegate` no longer start a second server or
   marked as dated observations of a machine that is no longer available.
 - **`tests/test_public_text.py`** fails when an old sentence comes back, a documented `redlite` command no longer parses
   or an M4 Pro speed it knows about loses its mark.
+- **The first screen** of the README and of the site shows both products, Qwen3-Next 80B on a 24 GiB Mac and the Qwen4
+  coding worker on a 48 GiB Mac, with a table of what runs on which Mac; new social card. Text and one image.
+- **Two quick starts** open "Install", Qwen3-Next 80B chat and the Qwen4 coding worker, each run once from a clean
+  shell with the 0.11.0 release tarball on the M4 Max. Not run: the Homebrew and npm lines; the downloads ran with
+  `--dry-run` only; the chat ran on Bartowski's IQ2_XXS, not on F2. The tarball block installs the Hugging Face CLI that
+  `redlite download` needs; the MTP head is no longer part of the first commands.
 
 **Evidence tools (dev88 track E).** Tested with fake launchers, `pi` and `claude` scripts, without a model, except two
 things run on the Apple M4 Max 48 GiB: a smoke of `xhard_run.sh` (one task per engine) and one run of the ten tasks per

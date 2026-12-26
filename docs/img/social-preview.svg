@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640">
+  <rect width="1280" height="640" fill="#0A0D18"/>
+  <image href="logo.svg" x="80" y="170" width="300" height="300"/>
+  <g font-family="-apple-system, Helvetica, sans-serif">
+    <text x="440" y="230" font-size="72" font-weight="bold" fill="#E9EBF4">DwarfStar Red Lite</text>
+    <text x="440" y="330" font-size="40" fill="#FFB070">Qwen3-Next 80B on a 24 GB Mac.</text>
+    <text x="440" y="390" font-size="40" fill="#FFB070">A Qwen4 coding worker on 48 GB.</text>
+    <text x="440" y="460" font-size="30" fill="#9AA1B9">Native Metal runtimes written for these models.</text>
+    <text x="440" y="550" font-size="28" fill="#8C88A3">github.com/alfofire2/dwarfstar-red-lite</text>
+  </g>
+</svg>
