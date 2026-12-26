@@ -39,8 +39,14 @@ alive() { kill -0 -- "$1" 2>/dev/null; }     # a pid, or -GROUP
 empty=0; waited=""; orphan=""
 while :; do
   if mkdir "$L" 2>/dev/null; then
-    { : > "$L/pid.$$"; } 2>/dev/null && break
-    continue                                  # someone removed the directory under us
+    { : > "$L/pid.$$"; } 2>/dev/null || continue      # someone removed the directory under us
+    # ... and may have made it again for themselves: everyone creates their file first and looks then, so of two
+    # scripts in one directory at least one sees the other and steps back
+    alone=1
+    for f in "$L"/pid.*; do [ "$f" = "$L/pid.$$" ] || alone=""; done
+    [ -n "$alone" ] && break
+    rm -f "$L/pid.$$"
+    continue
   fi
   holder=""
   for f in "$L"/pid.*; do [ -e "$f" ] && holder="$f"; done

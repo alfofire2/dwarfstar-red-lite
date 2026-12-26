@@ -660,10 +660,13 @@ them.
   were reproduced). Now the job is a process group of its own and the lock stays until that group is empty; the holder
   is a file whose name carries its pid, and whoever cannot remove that file removes nothing; every take, release,
   take-over and loss is a line in `gpu.lock.log`. Checked on that Mac the same day with short shell jobs: three storms
-  of 60 scripts with ten of them killed, no two jobs at once and the lock free at the end. Still open: a script that
-  stalls between making the directory and its pid file for as long as the others wait before they clear a lock without
-  a holder (four looks, 45 s at the default) ends up holding the lock together with the next one (reproduced with a
-  slowed `mkdir`), and a process that a job moves to a session of its own is not seen.
+  of 60 scripts with ten of them killed, no two jobs at once and the lock free at the end. A review the same
+  day still found two ways to run two jobs at once. The script wrote the job's group into the lock after starting the
+  job: killed in between, it left a job nobody could see (24 of 146 kills in the first 4 ms); now the job renames the
+  lock's file itself before it starts, and does not start when it cannot. And two scripts that clear a lock without a
+  holder at nearly the same moment could end up in one directory, after a stall of half a second and not of 45 s as
+  this page said (shown with a slowed `mkdir`); now a script that finds another one's file next to its own steps back.
+  Still open: a process that a job moves to a session of its own is not seen.
 
 ## Not reached, blocked or not attempted
 

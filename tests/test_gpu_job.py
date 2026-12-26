@@ -151,6 +151,27 @@ class GpuJobTests(unittest.TestCase):
         self.assertEqual(self.text(self.results), "")
         self.assertEqual(len(self.log_lines("LOST the lock")), 1, self.text(self.log))
 
+    def test_steps_back_when_the_new_directory_is_another_holders(self):
+        """Another waiter clears the directory this script has just made (no pid file yet) and makes its own."""
+        other = self.start("sleep", "60")
+        script = self.job('echo RAN >> "$RESULTS"', mkdir=f"""
+            /bin/mkdir "$@" || exit
+            [ "$1" = "$REDLITE_GPU_LOCK" ] && /bin/mkdir "$REDLITE_GPU_LOCK.once" 2>/dev/null || exit 0
+            rmdir "$1" && /bin/mkdir "$1" && : > "$1/pid.{other.pid}"
+            """)
+        self.waits_for(other, script)
+
+    def waits_for(self, other, script):
+        """The script must wait while `other` holds the lock, and run its job (echo RAN) after it has died."""
+        self.until(lambda: self.log_lines("wait for") or self.text(self.results), "the script to wait")
+        self.assertEqual(self.text(self.results), "", self.text(self.log))
+        self.assertEqual([f.name for f in self.lock.glob("pid.*")], [f"pid.{other.pid}"])
+        other.kill()
+        other.wait(LONG)
+        self.assertEqual(script.wait(LONG), 0)
+        self.assertEqual(self.text(self.results).split(), ["RAN"])
+        self.assertFalse(self.lock.exists())
+
     def test_term_stops_the_whole_job(self):
         script = self.job('sleep 60 & echo up >> "$RESULTS"; sleep 60')
         self.until(lambda: self.text(self.results), "the job")
