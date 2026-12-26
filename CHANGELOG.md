@@ -185,7 +185,8 @@ Both verdicts were seen on that Mac on 2026-12-26: held back at 08:30 (16.34 ms 
 P10 asked, fans at 0 rpm) and full at 10:15, thirteen minutes after a restart (11.59 ms per job, state P15, the
 fans asked to turn).
 
-**The GPU job lock follows the whole job (dev88).** Development tooling; tested without a GPU or a model (`tests/test_gpu_job.py`).
+**The GPU job lock follows the whole job (dev88).** Development tooling;
+tested without a GPU or a model (`tests/test_gpu_job.py`).
 
 - **`scripts/dev/gpu_job.sh` keeps the lock until the job's process group is empty** (a process the job moves to its
   own session is not seen). A TERM, INT or HUP to it goes to the job's whole process group, not only to its first

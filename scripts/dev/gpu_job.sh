@@ -11,16 +11,16 @@
 # Never remove or edit the lock by hand: a lock that is free while its job still runs is how two jobs end up on the
 # GPU together. A dead holder's lock is taken over by the next script that waits for it.
 #
-# REDLITE_GPU_LOCK   the lock directory (default ~/.cache/redlite/gpu.lock); every job on the machine must use the same
-#     pid.PID, then pid.PID.GROUP   who holds the lock: PID is that gpu_job.sh, GROUP the process group of its job. The
-#               job's first process renames the file before it becomes the command. Only this file decides.
+# REDLITE_GPU_LOCK   the lock directory (default ~/.cache/redlite/gpu.lock); all jobs on the machine must use the same
+#     pid.PID, then pid.PID.GROUP   who holds the lock: PID is that gpu_job.sh, GROUP the process group of its job.
+#               The job's first process renames the file before it becomes the command. Only this file decides.
 #               Its content is the id of the running system: after a restart of the Mac the lock is nobody's, even if
 #               its pid is in use again.
 #     owner     "PID HH:MM:SS command", for people and for scripts that print it; nothing decides anything from it
 # REDLITE_GPU_LOCK.log   next to the directory, one line per event (wait, take, release, a take-over, LOST ...):
 #                    date and time, this script's pid, the event, the command
 # REDLITE_GPU_POLL   seconds between two looks at a lock that is held (default 15; fractions allowed)
-# REDLITE_GPU_BATT_LOW / REDLITE_GPU_BATT_OK   on battery-backed Macs a charger can give less than generation draws
+# REDLITE_GPU_BATT_LOW / REDLITE_GPU_BATT_OK   on battery-backed Macs a charger can give less than a run draws
 #                    (dev87: a 100 W charger gave about 85 W of the 100 to 105 W needed): below LOW percent (default 35)
 #                    the job waits, holding the lock, until the battery is back at OK percent (default 55)
 # The job runs under `caffeinate -is`, so the Mac does not idle-sleep while a job holds the lock.
@@ -35,8 +35,8 @@ LOW="${REDLITE_GPU_BATT_LOW:-35}"; OK="${REDLITE_GPU_BATT_OK:-55}"; POLL="${REDL
 cmdline="$*"; cmdline="${cmdline//$'\n'/ }"
 mkdir -p "$(dirname "$L")"
 batt() { pmset -g batt 2>/dev/null | grep -o '[0-9]*%' | head -1 | tr -d '%'; }
-# Every write to a file is done in a subshell: when it fails (disk full), bash 3.2 keeps the text in its output buffer and
-# the next $(...) of the same shell would return it.
+# Every write to a file is done in a subshell: when it fails (disk full), bash 3.2 keeps the text in its output buffer
+# and the next $(...) of the same shell would return it.
 put() { ( echo "$2" > "$1" ) 2>/dev/null; }
 log() { ( echo "$(date '+%m-%d %H:%M:%S') $$ $*" >> "$L.log" ) 2>/dev/null; }
 alive() { kill -0 -- "$1" 2>/dev/null; }     # a pid, or -GROUP
@@ -111,14 +111,14 @@ put "$L/owner" "$$ $(date +%H:%M:%S) $*"
 [ -t 0 ] && exec < /dev/null
 [ -n "$stop" ] && exit 143                    # stopped before the job started
 command -v caffeinate >/dev/null 2>&1 && set -- caffeinate -is "$@"
-# The job claims the lock itself, so a KILL of this script at any moment leaves either a lock that names the job's group
-# or a job that never starts: the rename and the rm of a take-over cannot both succeed.
+# The job claims the lock itself, so a KILL of this script at any moment leaves either a lock that names the job's
+# group or a job that never starts: the rename and the rm of a take-over cannot both succeed.
 set -m                                        # the job leads its own process group: its pid is the group
 /bin/bash -c 'mv "$1" "$1.$$" 2>/dev/null || exit 76; shift; exec "$@"' "$0" "$L/pid.$$" "$@" &
 jobgroup=$!
 set +m
-# Two ways to lose a TERM around the start: bash blocks in `wait` just after the signal came, and a job that is only just
-# forked still has this script's trap. So look twice a second, and pass it on once the job has renamed its file.
+# Two ways to lose a TERM around the start: bash blocks in `wait` just after the signal came, and a job that is only
+# just forked still has this script's trap. So look twice a second, and pass it on once the job has renamed its file.
 while alive "$jobgroup"; do
   sleep 0.5
   if [ -n "$stop" ] && [ ! -e "$L/pid.$$" ]; then stop=""; kill -TERM -- "-$jobgroup" 2>/dev/null; fi

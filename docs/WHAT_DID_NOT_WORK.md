@@ -667,6 +667,14 @@ them.
   holder at nearly the same moment could end up in one directory, after a stall of half a second and not of 45 s as
   this page said (shown with a slowed `mkdir`); now a script that finds another one's file next to its own steps back.
   The same 150 kills on the new script left no unseen job, and six more storms of 50 to 60 scripts no overlap.
+  A second review, the same day on the same Mac, found three more faults. The check for a restart of the Mac, added
+  after the first review, made a waiting script take a live job's lock when the disk was full: bash 3.2 keeps the text
+  of a failed `echo` in its buffer, and the next `$(cat file)` returned it with the boot id, which then looked like
+  another one (two jobs at once, 2 of 2 on a full 4 MB disk image). Now every write is done in a subshell, and only
+  text shaped like an id counts as another boot. A script that could create its own file but not write to it waited
+  for itself; now it removes the file. And a TERM in the first milliseconds around the start of the job was lost in 9
+  of 150 tries, so the job ran to its end with the lock held; now the script looks twice a second instead of blocking
+  in `wait`, and passes the signal on once the job has renamed the lock's file (160 of 160 stopped).
   Still open: a process that a job moves to a session of its own is not seen.
 
 ## Not reached, blocked or not attempted

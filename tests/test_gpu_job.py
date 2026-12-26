@@ -66,7 +66,8 @@ class GpuJobTests(unittest.TestCase):
     def job(self, snippet, prefix=(), **fakes):
         """Start gpu_job.sh with a shell snippet as its job (it finds its files in the environment).
 
-        prefix: a command that runs the script; fakes: name="shell text" puts a command of that name in front of PATH for this script."""
+        prefix: a command that runs the script.
+        fakes: name="shell text" puts a command of that name in front of PATH for this script."""
         env = dict(os.environ, REDLITE_GPU_LOCK=str(self.lock), REDLITE_GPU_POLL=self.poll, REDLITE_GPU_BATT_LOW="0",
                    MARKER=str(self.marker), RESULTS=str(self.results), JOBPIDS=str(self.groups))
         for name, body in fakes.items():
