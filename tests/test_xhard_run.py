@@ -77,6 +77,9 @@ class XhardRunTests(unittest.TestCase):
             shutil.copy(source, self.script)
         (t / "bin" / "redlite").write_text(LAUNCHER)
         (t / "scripts" / "dev" / "agent_eval.py").write_text(EVALUATOR)
+        clamp = t / "scripts" / "dev" / "gpu_clamp.sh"   # the real one runs a GPU job
+        clamp.write_text('#!/bin/bash\necho "{\\"verdict\\":\\"fake\\",\\"args\\":\\"$*\\"}"\nexit "${FAKE_GPU:-0}"\n')
+        clamp.chmod(0o755)
         for exe in (t / "bin" / "redlite", t / ".deps" / "redmetal" / "redlite-energy"):
             exe.touch()
             exe.chmod(0o755)
@@ -178,6 +181,26 @@ class XhardRunTests(unittest.TestCase):
         self.assertEqual(p.wait(timeout=20), 130)
         with self.assertRaises(ProcessLookupError):
             os.kill(engine_pid, 0)
+
+    def test_a_held_back_gpu_is_refused_before_anything_starts(self):
+        r = self.run_script("native", "1", FAKE_GPU="1")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("the GPU is held back", r.stdout)
+        self.assertIn('"verdict":"fake"', r.stdout)
+        self.assertNotIn("== xhard", r.stdout)
+        self.assertFalse((self.t / "serve_argv.json").exists())
+        self.assertFalse(list(self.out.glob("xhard_*.json")))
+
+    def test_the_gpu_check_is_written_before_and_after_a_run(self):
+        for n, env in (("1", {}), ("2", {"FAKE_GPU": "2"}), ("3", {"FAKE_GPU": "1", "REDLITE_ANY_GPU": "1"})):
+            with socket.socket() as s:   # a port of its own: the fake engine of the run before may still hold its port
+                s.bind(("127.0.0.1", 0))
+                port = str(s.getsockname()[1])
+            r = self.run_script("native", n, REDLITE_EVAL_PORT=port, **env)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertTrue(list(self.out.glob(f"xhard_*_r{n}.json")), r.stdout + r.stderr)   # the evaluator ran
+            lines = next(self.out.glob(f"xhard_*_r{n}.gpu.jsonl")).read_text().splitlines()
+            self.assertEqual([json.loads(x)["args"] for x in lines], ["8 --json", "8 --json"], n)
 
     def test_a_port_that_already_answers_is_refused(self):
         server = QuickThreadingHTTPServer(("127.0.0.1", int(self.port)), OK)
