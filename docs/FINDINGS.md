@@ -629,7 +629,8 @@ weights, about 3 GiB by estimate, come on top ([REDLITE_DEV88_MEMORY.md](REDLITE
   21.2 GiB, median of three, with the same texts.
 - **It is opt-in, for two reasons.** With the context nearly full (128,421 tokens) it saves nothing and peaks higher,
   because old and new buffers exist together during the last step: 25.64 GiB against 25.32 without drafts, one run
-  each. With one draft it reached 26.47 GiB, above the limit of 26.4 set before the work. And its cost in speed is not settled.
+  each. With one draft it reached 26.47 GiB, above the limit of 26.4 set before the work. And its cost in speed is not
+  settled.
 - The state never shrinks while the model is loaded.
 
 **An idle server can give the memory back.** `redlite serve --qwen4 NAME --native --idle-unload SECONDS` closes the
@@ -645,7 +646,7 @@ server that never unloaded ([REDLITE_DEV88_SERVICE.md](REDLITE_DEV88_SERVICE.md)
 calls share one server, and a port that serves another model is refused.
 
 **The login service is written, not proven.** `redlite service install -- --qwen4 NAME --native --api-key-file FILE`
-starts the server at login and again after a crash. It was tested with a fake `launchctl` and a dry run whose file
+is meant to start the server at login and again after a crash. It was tested with a fake `launchctl` and a dry run whose file
 macOS's own checker accepts. It was never installed on a Mac: a restart, a locked screen, sleep and the access from
 another machine through Tailscale are untried.
 
@@ -658,8 +659,8 @@ tasks (standard deviation over 28 runs), so a gap of two in one pair can be chan
 **What dev88 set out to measure and did not:**
 - **Because the GPU was held back:** the speed cost of the growing state (three pairs showed no difference, but on the
   slowed Mac, so they do not count), five xhard runs per engine, and the work on the third token of a draft pass, where
-  llama.cpp is faster (section 11). None of the last two was started.
-- **Because it needs a decision first:** the comparison this project most needs, a planner alone against a planner with
+  llama.cpp is faster (section 11). Neither of the last two was started.
+- **Because it needs a decision first:** the agent tasks with a planner alone against a planner with
   the local worker. The tools exist and were tested with a fake planner only.
 - **Because there is no machine:** anything on 24 GiB.
 
