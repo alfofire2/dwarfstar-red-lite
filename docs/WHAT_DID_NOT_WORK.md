@@ -675,6 +675,9 @@ them.
   for itself; now it removes the file. And a TERM in the first milliseconds around the start of the job was lost in 9
   of 150 tries, so the job ran to its end with the lock held; now the script looks twice a second instead of blocking
   in `wait`, and passes the signal on once the job has renamed the lock's file (160 of 160 stopped).
+  A third review passed with small findings, fixed too: a lock path that ended in a slash put the log inside the lock
+  directory, which then never went away, and a stopped job now gets a CONT with its TERM. The new script also respects
+  a lock made by the old one while that script lives, because both versions ran side by side on the day of the change.
   Still open: a process that a job moves to a session of its own is not seen.
 
 ## Not reached, blocked or not attempted

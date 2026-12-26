@@ -9,7 +9,8 @@
 # To stop a job send TERM (or INT, HUP) to this script: it sends TERM to every process of the job and releases the
 # lock when they have ended. A KILL of this script leaves the job running, and the lock held until the job has ended.
 # Never remove or edit the lock by hand: a lock that is free while its job still runs is how two jobs end up on the
-# GPU together. A dead holder's lock is taken over by the next script that waits for it.
+# GPU together. A dead holder's lock is taken over by the next script that waits for it. A lock made by the script
+# before dev88 (an owner line and no pid file) is its holder's while that script lives.
 #
 # REDLITE_GPU_LOCK   the lock directory (default ~/.cache/redlite/gpu.lock); all jobs on the machine must use the same
 #     pid.PID, then pid.PID.GROUP   who holds the lock: PID is that gpu_job.sh, GROUP the process group of its job.
@@ -27,10 +28,11 @@
 # The job is a process group of its own, and the lock stays until that group is empty: what the job left running gets
 # 2 seconds, then a TERM. A process the job moved to another group or session is not seen.
 # The job is not the terminal's foreground group, so it cannot read the terminal: when stdin is one, the job gets
-# /dev/null; any other stdin is passed on.
+# /dev/null; any other stdin is passed on. A job that changes the terminal's settings is stopped until a TERM to this
+# script ends it.
 set -u
 if [ $# -eq 0 ]; then echo "usage: scripts/dev/gpu_job.sh CMD ARGS..." >&2; exit 2; fi
-L="${REDLITE_GPU_LOCK:-$HOME/.cache/redlite/gpu.lock}"
+L="${REDLITE_GPU_LOCK:-$HOME/.cache/redlite/gpu.lock}"; L="${L%/}"     # "$L.log" stays next to the directory
 LOW="${REDLITE_GPU_BATT_LOW:-35}"; OK="${REDLITE_GPU_BATT_OK:-55}"; POLL="${REDLITE_GPU_POLL:-15}"
 cmdline="$*"; cmdline="${cmdline//$'\n'/ }"
 mkdir -p "$(dirname "$L")"
@@ -61,12 +63,19 @@ while :; do
   holder=""
   for f in "$L"/pid.*; do [ -e "$f" ] && holder="$f"; done
   if [ -z "$holder" ]; then
-    # a holder that died between its first two steps, or one being born this instant
-    empty=$((empty + 1))
-    if [ "$empty" -ge 4 ]; then
+    # The script before dev88 made a lock with only the owner line, whose first word is its pid: while that script
+    # lives the lock is its own, so the two versions can run side by side.
+    old=$(cut -d' ' -f1 "$L/owner" 2>/dev/null)
+    if [[ "$old" =~ ^[0-9]+$ ]] && [ "$old" != "$$" ] && ps -o command= -p "$old" 2>/dev/null | grep -q gpu_job; then
       empty=0
-      rm -f "$L/owner"
-      if rmdir "$L" 2>/dev/null; then log "removed a lock without a holder, for: $cmdline"; continue; fi
+    else
+      # a holder that died between its first two steps, or one being born this instant
+      empty=$((empty + 1))
+      if [ "$empty" -ge 4 ]; then
+        empty=0
+        rm -f "$L/owner"
+        if rmdir "$L" 2>/dev/null; then log "removed a lock without a holder, for: $cmdline"; continue; fi
+      fi
     fi
   else
     empty=0; p="${holder##*/pid.}"; group="${p#*.}"; p="${p%%.*}"
@@ -90,6 +99,8 @@ while :; do
 done
 
 jobgroup=""; stop=""; t0=$SECONDS
+# CONT with the TERM: on Linux a stopped job takes the TERM only when it goes on
+term_job() { kill -TERM -- "-$jobgroup" 2>/dev/null; kill -CONT -- "-$jobgroup" 2>/dev/null; }
 release() {
   local rc=$?
   if rm "$L/pid.$$.$jobgroup" 2>/dev/null || rm "$L/pid.$$" 2>/dev/null; then
@@ -121,7 +132,7 @@ set +m
 # just forked still has this script's trap. So look twice a second, and pass it on once the job has renamed its file.
 while alive "$jobgroup"; do
   sleep 0.5
-  if [ -n "$stop" ] && [ ! -e "$L/pid.$$" ]; then stop=""; kill -TERM -- "-$jobgroup" 2>/dev/null; fi
+  if [ -n "$stop" ] && [ ! -e "$L/pid.$$" ]; then stop=""; term_job; fi
 done
 wait "$jobgroup"; rc=$?
 n=0
@@ -130,8 +141,9 @@ while alive "-$jobgroup"; do                  # the job's first process has ende
   if [ "$n" -le 20 ]; then sleep 0.1; continue; fi
   if [ "$n" -eq 21 ]; then
     log "left running, sending TERM: $(pgrep -fl -g "$jobgroup" 2>/dev/null | tr '\n' ';') by: $cmdline"
-    kill -TERM -- "-$jobgroup" 2>/dev/null
+    stop=1
   fi
+  if [ -n "$stop" ]; then stop=""; term_job; fi     # also a TERM that reaches this script from now on
   sleep 0.5
 done
 exit $rc

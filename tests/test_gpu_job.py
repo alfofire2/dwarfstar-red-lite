@@ -119,6 +119,27 @@ class GpuJobTests(unittest.TestCase):
         self.assertEqual(len(self.log_lines(f"took over from dead holder {dead.pid}")), 1, self.text(self.log))
         self.assertFalse(self.lock.exists())
 
+    def test_waits_for_a_holder_of_the_script_before_dev88(self):
+        stop = self.dir / "stop"
+        old = self.start("bash", "-c", 'while [ ! -e "$1" ]; do sleep 0.1; done', "gpu_job.sh-before-dev88",
+                         str(stop))
+        self.lock.mkdir()                       # that script's lock: an owner line with its pid, no pid file
+        (self.lock / "owner").write_text(f"{old.pid} 00:00:00 a job of the script before dev88\n")
+        job = self.overlap_job()
+        self.until(lambda: self.log_lines("wait for:"), "the new script to wait")
+        time.sleep(2)                           # ten looks: a lock without a holder is cleared after four
+        self.assertEqual(self.text(self.results), "", self.text(self.log))
+        stop.touch()
+        self.assertEqual(job.wait(LONG), 0)
+        self.assertEqual(self.text(self.results).split(), ["RAN"])
+        self.assertFalse(self.lock.exists())
+
+    def test_a_lock_path_that_ends_in_a_slash(self):
+        slash = ("env", f"REDLITE_GPU_LOCK={self.lock}/")
+        self.assertEqual(self.job("exit 0", prefix=slash).wait(LONG), 0)
+        self.assertFalse(self.lock.exists(), "the log went into the lock directory")
+        self.assertEqual(len(self.log_lines("release ")), 1, self.text(self.log))
+
     def test_waits_for_the_job_of_a_killed_wrapper(self):
         first = self.job('mkdir "$MARKER"; sleep 3; echo FIRST >> "$RESULTS"; rmdir "$MARKER"')
         self.until(self.marker.exists, "the first job")

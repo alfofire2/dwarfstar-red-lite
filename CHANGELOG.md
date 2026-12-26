@@ -196,7 +196,8 @@ tested without a GPU or a model (`tests/test_gpu_job.py`).
   hands. A lock from before a restart of the Mac is taken over (tested with a made-up boot id, not a restart). Waits,
   takes, releases, take-overs and losses are logged next to the lock (`gpu.lock.log`). Written after a job ran twice
   without the lock on the M4 Max on 2026-12-26 (`docs/WHAT_DID_NOT_WORK.md`). A job started from a terminal now gets
-  `/dev/null` as its input, and one started with any other input gets that input.
+  `/dev/null` as its input, and one started with any other input gets that input. A lock made by the script before
+  this change is respected while that script lives, so the two versions can run side by side.
 
 **Evidence tools (dev88 track E).** Tested with fake launchers, `pi` and `claude` scripts, without a model, except two
 things run on the Apple M4 Max 48 GiB: a smoke of `xhard_run.sh` (one task per engine) and one run of the ten tasks per
