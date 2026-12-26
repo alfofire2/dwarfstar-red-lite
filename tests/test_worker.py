@@ -1,10 +1,13 @@
 """dev86: `redlite delegate` (redlite/worker.py) without a model, a server or pi: the pieces that read and report."""
+import fcntl
 import http.server
 import io
 import json
 import os
 import shutil
 from pathlib import Path
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -578,6 +581,48 @@ class StartedServerTests(unittest.TestCase):
             self.assertFalse(worker.ensure_server(8099, 1024))
         self.assertIn("kickstart failed (exit 5)", err.getvalue())
 
+    def test_a_second_delegate_waits_for_the_first_ones_server(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(worker, "STATE_DIR", Path(d)), \
+                mock.patch.object(worker, "server_ok", side_effect=[False, False, True]), \
+                mock.patch.object(worker.subprocess, "Popen", side_effect=AssertionError("a second server")), \
+                mock.patch.object(worker.time, "sleep"), mock.patch("sys.stderr", new_callable=io.StringIO), \
+                open(Path(d) / "qwen4-server-8099.lock", "w") as first:
+            fcntl.flock(first, fcntl.LOCK_EX)
+            self.assertTrue(worker.ensure_server(8099, 1024))
+
+    def test_a_server_somebody_else_loads_is_waited_for(self):
+        from redlite import service
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(worker, "STATE_DIR", Path(d)), \
+                mock.patch.object(worker, "server_ok", side_effect=[False, False, True]), \
+                mock.patch.object(service, "port_busy", return_value="in use"), \
+                mock.patch.object(worker.subprocess, "Popen", side_effect=AssertionError("a second server")), \
+                mock.patch.object(worker.time, "sleep"), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertTrue(worker.ensure_server(8099, 1024))
+        self.assertIn("port 8099", err.getvalue())
+
+    def test_a_server_that_never_answers_is_stopped(self):
+        for waits, signals in (([0], [signal.SIGTERM]), ([subprocess.TimeoutExpired("x", 30), 0], [signal.SIGTERM, signal.SIGKILL])):
+            proc = mock.Mock(pid=4242, returncode=None, poll=lambda: None, wait=mock.Mock(side_effect=waits))
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(worker, "STATE_DIR", Path(d)), \
+                    mock.patch.object(worker, "server_ok", return_value=False), \
+                    mock.patch.object(worker.subprocess, "Popen", return_value=proc), \
+                    mock.patch.object(worker.os, "killpg") as kill, mock.patch("sys.stderr", new_callable=io.StringIO):
+                self.assertFalse(worker.ensure_server(8099, 1024, wait=0))
+            self.assertEqual(kill.mock_calls, [mock.call(4242, s) for s in signals])
+
+    def test_an_interrupted_wait_stops_the_server_it_started(self):
+        proc = mock.Mock(pid=4242, returncode=None, poll=lambda: None, wait=mock.Mock(return_value=0))
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(worker, "STATE_DIR", Path(d)), \
+                mock.patch.object(worker, "server_ok", return_value=False), \
+                mock.patch.object(worker.subprocess, "Popen", return_value=proc), \
+                mock.patch.object(worker.time, "sleep", side_effect=KeyboardInterrupt), \
+                mock.patch.object(worker.os, "killpg") as kill, mock.patch("sys.stderr", new_callable=io.StringIO):
+            with self.assertRaises(KeyboardInterrupt):
+                worker.ensure_server(8099, 1024)
+            kill.assert_called_once_with(4242, signal.SIGTERM)
+            with open(Path(d) / "qwen4-server-8099.lock") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)   # freed for the next one
+
     def test_cli_options_and_environment(self):
         args = build_parser().parse_args(["delegate", "x"])
         self.assertEqual((args.build, args.idle_unload), (None, None))
@@ -658,8 +703,8 @@ class DelegateNativeAndKeyTests(unittest.TestCase):
         self.assertEqual(self.run_cli(["--native", "--context", "32768"])[0]["context"], 32768)
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(self.run_cli(["--native", "--state-dir", d])[0]["state_dir"], str(Path(d).resolve()))
-        for argv, word in ((["--native", "--idle-unload", "60"], "--idle-unload"),
-                           (["--state-dir", "/tmp"], "--state-dir"),
+        self.assertEqual(self.run_cli(["--native", "--idle-unload", "60"])[0]["idle_unload"], 60)
+        for argv, word in ((["--state-dir", "/tmp"], "--state-dir"),
                            (["--api-key-file", "/no/such/key"], "API key file not found")):
             seen, err = self.run_cli(argv)
             self.assertEqual(seen, {}, argv)
@@ -673,7 +718,7 @@ class DelegateNativeAndKeyTests(unittest.TestCase):
                 got.append(self.headers.get("Authorization"))
                 self.send_response(200)
                 self.end_headers()
-                self.wfile.write(b'{"status":"ok"}')
+                self.wfile.write(b'{"status":"ok","model":"qwen4-35b-a3b"}')
 
             def log_message(self, *a):
                 pass
@@ -703,11 +748,132 @@ print(json.dumps({"type": "message_end", "message": {"role": "assistant", "conte
         finally:
             srv.shutdown()
             srv.server_close()
-        self.assertEqual(got, [None, None])
+        self.assertEqual(set(got), {None})
         self.assertEqual(json.loads(models)["providers"]["redlite"]["apiKey"], f"!head -n 1 '{keyfile}'")
         self.assertNotIn(FAKE_KEY, "".join(written) + json.dumps(r) + worker.format_report(r))
         self.assertIn("refused the key", r["error"])
         self.assertIn("--api-key-file FILE", bare["error"])
+
+
+class FakeEngine(http.server.BaseHTTPRequestHandler):
+    """Answers GET /health and GET /v1/models with a (status, body) each."""
+    health = models = (404, "")
+
+    def do_GET(self):
+        status, body = {"/health": self.health, "/v1/models": self.models}.get(self.path, (404, ""))
+        self.send_response(status)
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def log_message(self, *a):
+        pass
+
+
+def serve_fake(test: unittest.TestCase, health: tuple[int, str], models: tuple[int, str] = (404, "")) -> int:
+    """Starts a FakeEngine for the rest of the test; returns its port."""
+    srv = QuickHTTPServer(("127.0.0.1", 0), type("Engine", (FakeEngine,), {"health": health, "models": models}))
+    test.addCleanup(srv.server_close)
+    test.addCleanup(srv.shutdown)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv.server_port
+
+
+class ForeignServerTests(unittest.TestCase):
+    OK = (200, '{"status":"ok"}')
+
+    def test_who_answers_on_the_port(self):
+        mine = (200, '{"data":[{"id":"qwen4-35b-a3b"}]}')
+        for health, models, want in (
+                ((200, '{"status":"ok","model":"qwen4-35b-a3b"}'), (404, ""), None),
+                ((200, '{"status":"ok","model":"other"}'), mine, "it serves other"),
+                (self.OK, mine, None),
+                ((503, '{"error":{"message":"Loading model"}}'), mine, None),
+                (self.OK, (200, '{"data":[{"id":"other"}]}'), "it serves other"),
+                (self.OK, (200, '{"data":[]}'), "it is not a Red Lite server"),
+                (self.OK, (200, "<html>"), "it is not a Red Lite server"),
+                ((200, "[1]"), (200, '{"data":[7]}'), "it is not a Red Lite server"),
+                ((404, ""), (404, ""), "it is not a Red Lite server"),
+                (self.OK, (401, ""), None),
+                ((503, ""), (503, ""), None)):
+            with self.subTest(health=health, models=models):
+                self.assertEqual(worker.foreign_server(serve_fake(self, health, models), "qwen4-35b-a3b"), want)
+
+    def test_nobody_or_a_server_still_loading_is_no_stranger(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+            s.listen()   # it lets the probe wait and never answers
+            self.assertIsNone(worker.foreign_server(port, "qwen4-35b-a3b"))
+        self.assertIsNone(worker.foreign_server(port, "qwen4-35b-a3b"))   # nobody there
+
+    def test_delegate_refuses_a_stranger(self):
+        port = serve_fake(self, (200, '{"status":"ok","model":"other"}'))
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "pi").write_text(FAKE_PI)
+            (Path(d) / "pi").chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": f"{d}{os.pathsep}{os.environ['PATH']}"}):
+                r = worker.delegate("task", Path(d), port=port, timeout=60, log_dir=Path(d) / "logs")
+        self.assertFalse(r["ok"])
+        self.assertIn(f"port {port} is taken by another server (it serves other): stop it or pass another --port", r["error"])
+
+
+class StoppedDelegateTests(unittest.TestCase):
+    FAKE_PI_THAT_HANGS = """#!/usr/bin/env python3
+import os, subprocess, time
+child = subprocess.Popen(["sleep", "1000"], start_new_session=True)   # as pi starts a bash command
+with open("pids.new", "w") as f:
+    f.write(f"{os.getpid()} {child.pid}")
+os.rename("pids.new", "pids")
+time.sleep(1000)
+"""
+
+    def wait_for(self, test, seconds: float, what: str):
+        end = time.monotonic() + seconds
+        while not (value := test()):
+            self.assertLess(time.monotonic(), end, what)
+            time.sleep(0.05)
+        return value
+
+    def gone(self, pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        return False
+
+    def test_ctrl_c_and_sigterm_stop_pi(self):
+        port = serve_fake(self, (200, '{"status":"ok","model":"qwen4-35b-a3b"}'))
+        for sig, code in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
+            with self.subTest(sig=sig), tempfile.TemporaryDirectory() as d:
+                bin_dir, work = Path(d) / "bin", Path(d) / "work"
+                bin_dir.mkdir(), work.mkdir()
+                (bin_dir / "pi").write_text(self.FAKE_PI_THAT_HANGS)
+                (bin_dir / "pi").chmod(0o755)
+                pids: list[int] = []
+                # a test run started with `&` hands down an ignored SIGINT, and Python then never raises KeyboardInterrupt
+                proc = subprocess.Popen(
+                    [sys.executable, "-m", "redlite.cli", "delegate", "--no-start", "--context", "4096", "--port",
+                     str(port), "--cwd", str(work), "x"],
+                    preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                         "PYTHONPATH": str(Path(worker.__file__).resolve().parents[1]),
+                         "REDLITE_STATE_DIR": str(Path(d) / "state")})
+                try:
+                    pids = [int(p) for p in self.wait_for(
+                        lambda: (work / "pids").is_file() and (work / "pids").read_text().split(), 60, "pi did not start")]
+                    proc.send_signal(sig)
+                    self.assertEqual(proc.wait(60), code)
+                    for pid in pids:
+                        self.wait_for(lambda: self.gone(pid), 30, f"process {pid} was left behind")
+                finally:   # a run that fails must not leave them either
+                    for pid in (proc.pid, *pids):
+                        try:
+                            if pid != proc.pid or proc.poll() is None:
+                                os.kill(pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    proc.wait()
 
 
 if __name__ == "__main__":

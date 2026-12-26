@@ -6,6 +6,8 @@ Nothing here talks to a model itself: pi does, over the server's OpenAI endpoint
 """
 from __future__ import annotations
 
+import fcntl
+import http.client
 import json
 import os
 from pathlib import Path
@@ -16,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 LOOP_WORDS = 12        # a passage is found again by its last run of this many words...
@@ -140,7 +143,65 @@ def server_ok(port: int, host: str = "127.0.0.1") -> bool:
     try:
         with urllib.request.urlopen(f"http://{host}:{port}/health", timeout=3) as r:
             return b'"ok"' in r.read()
-    except OSError:
+    except (OSError, http.client.HTTPException):   # the second: something on the port that does not speak HTTP
+        return False
+
+
+def _get_json(url: str) -> tuple[int, object] | None:
+    """Status and body (None when it is not JSON) of a GET sent without a key; None without an HTTP answer in 3 s."""
+    try:
+        with urllib.request.urlopen(url, timeout=3) as r:
+            status, body = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        e.close()
+        return e.code, None
+    except (OSError, http.client.HTTPException):
+        return None
+    try:
+        return status, json.loads(body)
+    except ValueError:
+        return status, None
+
+
+def foreign_server(port: int, model_id: str, host: str = "127.0.0.1") -> str | None:
+    """dev88: why the server on the port is not one that serves `model_id`; None when it is, when nobody answers (or
+    a server still loading), and when it cannot be told (it asks for a key: pi's request will say). Red Lite's servers
+    name their model in /health; llama-server and older ones only in /v1/models, which wakes no sleeping model."""
+    health = _get_json(f"http://{host}:{port}/health")
+    if health is None:
+        return None
+    status, body = health
+    model = body.get("model") if status == 200 and isinstance(body, dict) else None
+    if not isinstance(model, str):
+        models = _get_json(f"http://{host}:{port}/v1/models")
+        if models is None or models[0] not in (200, 404):
+            return None
+        try:
+            model = models[1]["data"][0]["id"]
+        except (TypeError, LookupError):
+            return "it is not a Red Lite server"
+    return None if model == model_id else f"it serves {model}"
+
+
+def stop_process(proc: subprocess.Popen, wait: float) -> None:
+    """SIGTERM to the group `proc` leads, SIGKILL when it has not ended after `wait` seconds."""
+    for sig, limit in ((signal.SIGTERM, wait), (signal.SIGKILL, None)):
+        try:
+            os.killpg(proc.pid, sig)
+        except OSError:
+            pass
+        try:
+            proc.wait(limit)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _try_lock(f) -> bool:
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
         return False
 
 
@@ -176,9 +237,11 @@ def ensure_server(port: int, context: int | None, wait: int = SERVER_WAIT, build
                   idle_unload: int | None = None, native: bool = False, state_dir: str | None = None,
                   api_key_file: str | None = None) -> bool:
     """Starts `redlite serve --qwen4` detached when nothing answers on the port; its log goes to the state folder.
-    Returns False when the server has not answered after `wait` seconds or has exited (its log says why).
+    Returns False when the server has not answered after `wait` seconds (it is stopped then) or has exited (its log
+    says why). dev88: a server another caller is starting, or that still loads on the port, is waited for.
     A login service loaded for the port (`redlite service`) is waited for instead: a second server would load the
     model twice."""
+    t0 = time.monotonic()   # `wait` limits the whole call
     if server_ok(port):
         return True
     from . import service
@@ -189,30 +252,51 @@ def ensure_server(port: int, context: int | None, wait: int = SERVER_WAIT, build
             print(f"[redlite] the login service could not be started: launchctl kickstart failed (exit {rc})",
                   file=sys.stderr)
             return server_ok(port)
-        t0 = time.monotonic()
         while time.monotonic() - t0 < wait:
             if server_ok(port):
                 return True
             time.sleep(2)
         return False
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    log = STATE_DIR / f"qwen4-server-{port}.log"
-    print(f"[redlite] no server on port {port}: starting one, waiting up to {wait} s for it to load (log: {log})",
-          file=sys.stderr)
-    with open(log, "ab") as out:   # the server keeps its own copy of the descriptor
-        cmd = server_command(port, context, build, idle_unload, native, state_dir, api_key_file)
-        proc = subprocess.Popen(cmd, stdout=out, stderr=out,
-                                stdin=subprocess.DEVNULL, start_new_session=True,
-                                env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])})
-    t0 = time.monotonic()
-    while time.monotonic() - t0 < wait:
-        if server_ok(port):
-            return True
-        if proc.poll() is not None:
-            print(f"[redlite] the server exited with code {proc.returncode}; see {log}", file=sys.stderr)
-            return False
-        time.sleep(2)
-    return False
+    # one lock per port, held while the server is being started. The kernel frees it when its owner dies, so the file
+    # is never deleted; closing it, on every way out, frees it too
+    with open(STATE_DIR / f"qwen4-server-{port}.lock", "a") as lock:
+        held = told = False
+        while True:
+            held = held or _try_lock(lock)
+            if server_ok(port):
+                return True
+            if held and not service.port_busy("127.0.0.1", port):   # busy: a server started by hand, still loading
+                break
+            if time.monotonic() - t0 >= wait:
+                return False
+            if not told:
+                print(f"[redlite] port {port}: another server is starting there, waiting up to {wait} s for it",
+                      file=sys.stderr)
+                told = True
+            time.sleep(2)
+        log = STATE_DIR / f"qwen4-server-{port}.log"
+        print(f"[redlite] no server on port {port}: starting one, waiting up to {wait} s for it to load (log: {log})",
+              file=sys.stderr)
+        with open(log, "ab") as out:   # the server keeps its own copy of the descriptor
+            cmd = server_command(port, context, build, idle_unload, native, state_dir, api_key_file)
+            proc = subprocess.Popen(cmd, stdout=out, stderr=out,
+                                    stdin=subprocess.DEVNULL, start_new_session=True,
+                                    env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])})
+        try:
+            while time.monotonic() - t0 < wait:
+                if server_ok(port):
+                    return True
+                if proc.poll() is not None:
+                    print(f"[redlite] the server exited with code {proc.returncode}; see {log}", file=sys.stderr)
+                    return False
+                time.sleep(2)
+        except BaseException:   # Ctrl-C, SIGTERM: nobody would wait for it any more
+            stop_process(proc, 30)
+            raise
+        print(f"[redlite] the server did not answer within {wait} s: stopping it", file=sys.stderr)
+        stop_process(proc, 30)
+        return False
 
 
 def git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
@@ -430,6 +514,9 @@ def run_pi(cmd: list[str], cwd: Path, agent_dir: str, timeout: float, loop_guard
     finally:
         timer.cancel()
         done.set()
+        if proc.poll() is None:   # Ctrl-C, SIGTERM or an error here: pi and its commands are in sessions of their own
+            kill_descendants(proc.pid)   # first, while pi is still their parent
+            stop_process(proc, 5)
     err = proc.stderr.read() if proc.stderr else ""
     for pipe in (proc.stdout, proc.stderr):
         if pipe:
@@ -476,6 +563,12 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
     `api_key_file` also reaches pi, which reads the file itself: only its path passes through here."""
     if not shutil.which("pi"):
         return {"ok": False, "error": "the pi coding agent is not installed (npm install -g @earendil-works/pi-coding-agent)"}
+    def stranger() -> dict | None:
+        why = foreign_server(port, model_id)
+        return why and {"ok": False, "error": f"port {port} is taken by another server ({why}): stop it or pass another --port"}
+
+    if refused := stranger():
+        return refused
     if not (server_ok(port) or (start_server and ensure_server(
             port, context, build=build, idle_unload=idle_unload, native=native, state_dir=state_dir,
             api_key_file=api_key_file))):
@@ -483,10 +576,12 @@ def delegate(task: str, cwd: Path, port: int = 8080, context: int = 131072, thin
         if start_server and service.serves(port):   # waited for, none started: a second one would load the model twice
             return {"ok": False, "error": f"no Qwen4 server on port {port}: the login service did not answer: see "
                                           f"`redlite service status` and `redlite service logs` ({service.log_path()})"}
-        started = f" (the one started here did not answer: see {server_log(port)})" if start_server else ""
+        started = f" (none answered in time; the log of one started here: {server_log(port)})" if start_server else ""
         return {"ok": False, "error": f"no Qwen4 server on port {port}{started}: start one with "
                                       f"`redlite serve --qwen4 --port {port}` (without Qwen4's llama.cpp, as in an "
                                       f"installed copy: `redlite delegate --native`, with --build NAME when needed)"}
+    if refused := stranger():   # again: somebody else may have started it meanwhile
+        return refused
     cwd = cwd.resolve()
     before_git, before, head = file_state(cwd)
     sess = None

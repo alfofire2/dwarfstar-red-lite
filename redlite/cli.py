@@ -8,6 +8,7 @@ import platform
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 from urllib.parse import urlsplit
@@ -927,7 +928,8 @@ exit codes:
   125  DELEGATE STOPPED: the loop guard stopped the reasoning
   126  DELEGATE STOPPED: a tool call hung after its command was killed
   123  DELEGATE STOPPED: the model's answer was cut at the output limit before it finished
-  1    DELEGATE FAILED: no run could start (pi missing, no server), or the server refused the request
+  1    DELEGATE FAILED: no run could start (pi missing, no server, another server on the port), or the server refused the request
+  130, 143  interrupted (Ctrl-C, SIGTERM): pi and the commands it runs were stopped
   other  pi's own exit code (DELEGATE FAILED: pi exit N)
 A stop leaves the files the model changed in place. Guide: docs/REDLITE_DEV86_SUBAGENT.md"""
 
@@ -948,9 +950,6 @@ def cmd_delegate(args) -> int:
               tool_timeout=args.tool_timeout, retries=args.retries, idle_unload=args.idle_unload,
               build=str(qwen4_model_arg(args.build)) if args.build and not (args.no_start or served) else None)
     cwd = Path(args.cwd).expanduser()
-    if args.native and args.idle_unload:
-        _die("--idle-unload (or REDLITE_DELEGATE_IDLE_UNLOAD) is a llama-server option: it cannot be used with --native "
-             "(or REDLITE_DELEGATE_NATIVE=1), whose server keeps the model loaded")
     if args.state_dir and not args.native:
         _die("--state-dir is an option of the native Qwen4 server: redlite delegate --native --state-dir DIR")
     if args.state_dir and not args.no_start:
@@ -967,7 +966,17 @@ def cmd_delegate(args) -> int:
         if given:   # from the command line or its REDLITE_DELEGATE_ variable
             print(f"[redlite] note: the login service serves port {args.port} and overrides {', '.join(given)} "
                   f"(context {kw['context']}; redlite service install changes its server)", file=sys.stderr)
-    report = worker.delegate_reviewed(task, cwd, rounds=args.review, **kw) if args.review else worker.delegate(task, cwd, **kw)
+
+    def terminated(*_):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)   # a second one must not cut the clean-up short
+        sys.exit(143)
+
+    previous = signal.signal(signal.SIGTERM, terminated)   # dev88: as Ctrl-C does, it stops pi and a server still loading
+    try:
+        report = (worker.delegate_reviewed(task, cwd, rounds=args.review, **kw) if args.review
+                  else worker.delegate(task, cwd, **kw))
+    finally:
+        signal.signal(signal.SIGTERM, previous)
     print(json.dumps(report, indent=2) if args.json else worker.format_report(report))
     return 0 if report.get("ok") else int(report.get("exit") or 1)
 

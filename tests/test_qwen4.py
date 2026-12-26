@@ -122,7 +122,7 @@ class Qwen4Tests(unittest.TestCase):
     def test_delegate_help_lists_the_exit_codes(self):
         text = cli.build_parser()._subparsers._group_actions[0].choices["delegate"].format_help()
         for line in ("124  DELEGATE STOPPED: time limit", "125  DELEGATE STOPPED", "126  DELEGATE STOPPED",
-                     "1    DELEGATE FAILED", "with --native", "--api-key-file"):
+                     "1    DELEGATE FAILED", "with --native", "--api-key-file", "130, 143  interrupted"):
             self.assertIn(line, text)
 
     def test_server_command(self):
