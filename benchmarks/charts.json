@@ -1313,6 +1313,43 @@
    "sources": [
     "benchmarks/m4max-dev87-qwen4-engines.json"
    ]
+  },
+  {
+   "id": "qwen4_context_memory",
+   "title": "Memory of the native Qwen4 server at context 131072 (M4 Max 48 GiB)",
+   "unit": "GiB, highest process footprint",
+   "note": "ISTA-DASLab IQ3_S, every expert resident, K/V in float32, 2026-12-25, macOS 27.3.1, dev88 code after its memory fixes. Whole context: the default. Growing: opt-in, RL_QWEN4_GROW=16384. The short prompt is a median of three runs, the long one a single run; the long prompt with a draft has no whole-context run. The footprint leaves out about 3 GiB (an estimate) of mapped dense weights. Nothing measured on 24 GiB.",
+   "series": [
+    "whole context",
+    "growing"
+   ],
+   "bars": [
+    {
+     "label": "21,579 tokens, one draft",
+     "values": [
+      26.015,
+      21.246
+     ],
+     "texts": [
+      "26.02",
+      "21.25"
+     ]
+    },
+    {
+     "label": "128,421 tokens, no draft",
+     "values": [
+      25.316,
+      25.639
+     ],
+     "texts": [
+      "25.32",
+      "25.64"
+     ]
+    }
+   ],
+   "sources": [
+    "benchmarks/m4max-dev88-qwen4-memory.json"
+   ]
   }
  ]
 }
