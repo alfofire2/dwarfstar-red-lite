@@ -170,6 +170,9 @@ uses, and the launcher and `redlite delegate` no longer start a second server or
   shell with the 0.11.0 release tarball on the M4 Max. Not run: the Homebrew and npm lines; the downloads ran with
   `--dry-run` only; the chat ran on Bartowski's IQ2_XXS, not on F2. The tarball block installs the Hugging Face CLI that
   `redlite download` needs; the MTP head is no longer part of the first commands.
+- **The README is split:** installing, the native runtime, coding agents, Qwen4, performance records, correctness, the
+  launcher and development moved, not reworded, to eight pages under `docs/`, and the name section to
+  `docs/DS4_ADAPTATION.md`. Nothing measured.
 
 **Evidence tools (dev88 track E).** Tested with fake launchers, `pi` and `claude` scripts, without a model, except two
 things run on the Apple M4 Max 48 GiB: a smoke of `xhard_run.sh` (one task per engine) and one run of the ten tasks per

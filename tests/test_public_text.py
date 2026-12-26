@@ -43,7 +43,8 @@ PAGE_NOTE = "Every M4 Pro 24 GiB number on this page was measured before 2026-12
 
 
 def note_of(page):
-    return NOTE if page in ("README.md", "site/index.html") else PAGE_NOTE
+    # README, the site and every guide that carries daggers: each block is marked and the page has NOTE
+    return NOTE if page == "site/index.html" or "†" in read(page) else PAGE_NOTE
 
 
 MEM24 = re.compile(r"M4 Pro|M4 PRO")    # every 24 GiB speed in these pages was measured on it
@@ -53,7 +54,7 @@ HEADLINES = (("README.md", "A local coding worker on a 48 GiB Mac"), ("README.md
              ("README.md", "48 GiB, every expert resident"), ("site/index.html", "Red Lite 0.5.0 decoded"),
              ("site/index.html", "on Bartowski's IQ2_XXS: 86.2"), ("site/index.html", "Prefill at 1,100"),
              ("site/index.html", "about 105 tok"), ("site/index.html", "llama.cpp's 76.2"),
-             ("README.md", "Both engines on the same day"))
+             ("docs/QWEN4.md", "Both engines on the same day"))
 # 24 GiB speeds that MEM24 and SPEED cannot see (the block does not name the machine, or gives a percentage or a time):
 # found by these words, in whichever public page holds them. A new sentence of this kind needs its words here.
 DATED_PLACES = ("controlled sweep completed all three depths", "Interactive Metal inference succeeded",
@@ -110,9 +111,11 @@ class PublicTextTests(unittest.TestCase):
                     and (SPEED.search(b) or 'class="num"' in b or re.match(r"\|.*\|\s*\**\d", b))]
             if not hits:
                 continue
-            if page in ("README.md", "site/index.html"):
+            if note_of(page) == NOTE:
                 self.assertEqual([b[:80] for b in hits if not DATED.search(b)], [], page)
                 self.assertIn(NOTE, flat(page), page)
+                if page.startswith("docs/"):      # in a guide the note comes before the first such number
+                    self.assertLess(read(page).index(NOTE), read(page).index(hits[0]), page)
             else:
                 self.assertIn(PAGE_NOTE, read(page), page)
                 self.assertLess(read(page).index(PAGE_NOTE), read(page).index(hits[0]) + len(hits[0]), page)
@@ -240,11 +243,21 @@ class QuickStartTests(unittest.TestCase):
         readme = read("README.md")
         self.assertNotIn("download mtp", readme.split("<!-- quickstart:a -->")[1].split("```")[1])
         self.assertIn("brew install redlite node", readme.split("<!-- quickstart:b -->")[1].split("```")[1])
-        self.assertIn("pip install -U huggingface_hub\nexport PATH=", readme)      # the tarball block
+        self.assertIn("pip install -U huggingface_hub\nexport PATH=", read("docs/INSTALL.md"))      # the tarball block
         after_b = read("README.md").split("<!-- quickstart:b -->")[1].split("```", 2)[2][:600]
         self.assertIn("kill $(lsof -t -iTCP:8080 -sTCP:LISTEN)", after_b)
         entry = re.search(r'^\s+"24": \{.*$', read("site/index.html"), re.M).group(0)
         self.assertNotIn("download mtp &&", entry)
+
+
+class SplitReadmeTests(unittest.TestCase):
+    def test_readme_is_short_and_links_every_moved_page(self):
+        text = read("README.md")
+        self.assertLessEqual(len(text.splitlines()), 270)
+        for name in ("INSTALL", "USAGE", "CODING_AGENTS", "QWEN4", "PERFORMANCE_RECORDS", "CORRECTNESS",
+                     "LAUNCHER", "DEVELOPMENT"):
+            self.assertIn(f"docs/{name}.md", text)
+            self.assertIn(f"{name}.md", read("docs/README.md"))
 
 
 if __name__ == "__main__":

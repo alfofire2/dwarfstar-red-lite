@@ -9,7 +9,15 @@ records stay) or the M4 Max 48 GiB (development machine). "Tested synthetically"
 
 | Document | What it covers |
 |---|---|
-| [../README.md](../README.md) | The guide: install, FAQ, what runs, measured performance per Mac, correctness, limits, coding agents |
+| [../README.md](../README.md) | The front page: install, FAQ, measured performance in short, limits, problems |
+| [INSTALL.md](INSTALL.md) | The Command Line Tools message, the release tarball, the source build |
+| [USAGE.md](USAGE.md) | The native runtime: MTP, the GPU limit, long contexts, steering, model files, chat and server defaults, the two runtimes |
+| [CODING_AGENTS.md](CODING_AGENTS.md) | pi with Qwen3-Coder-Next, and the agent results |
+| [QWEN4.md](QWEN4.md) | Qwen4-35B-A3B: the two engines, what to download, `redlite delegate`, measurements |
+| [PERFORMANCE_RECORDS.md](PERFORMANCE_RECORDS.md) | The method, the tables by release and the record files |
+| [CORRECTNESS.md](CORRECTNESS.md) | What is checked against llama.cpp and the CPU reference |
+| [LAUNCHER.md](LAUNCHER.md) | The tool list, the llama.cpp-based launcher and the command list |
+| [DEVELOPMENT.md](DEVELOPMENT.md) | Tests, the local CI and the release tarball |
 | [FINDINGS.md](FINDINGS.md) | **Read first.** What we learned, with charts: where a token's time goes, speed by release vs llama.cpp, exact MTP speculation, 24 GiB cache options, long context, correctness, a better 2-bit file, coding agents |
 | [REDLITE_DEV88_MEMORY.md](REDLITE_DEV88_MEMORY.md) | The memory of the Qwen4 context (dev88): what a shared Metal buffer costs, four fixes, a state that grows with the context in use (opt-in) and why it is not the default |
 | [REDLITE_DEV88_SERVICE.md](REDLITE_DEV88_SERVICE.md) | An always-on local endpoint (dev88): the login service, the idle unload of the native Qwen4 server and what it measured on the M4 Max, one server per port in `serve` and `delegate`, key file checks, the hand tests still to run |
