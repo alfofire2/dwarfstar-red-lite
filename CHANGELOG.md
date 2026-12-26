@@ -110,7 +110,14 @@ published and no release was made with the script (`docs/REDLITE_DEV88_RELEASE.m
   two pull requests without native changes were cancelled at the limit on 2026-12-26
   (`docs/WHAT_DID_NOT_WORK.md`). The job was not made shorter.
 - **`scripts/dev/local_ci.sh` stamps every line of its logs with the time,** and the hosted macOS job prints the
-  silences of 20 s or more in the logs of `make native` and `make sanitize`: where that job's time goes.
+  silences of 5 s or more in the logs of `make native` and `make sanitize`: where that job's time goes.
+- **`redlite-qwen4-metal-test` writes its lines as they come, in a pipe too:** its output was buffered, so the hosted
+  job showed each of its eight suites (281 to 333 s) as one silence before "Metal block choice test", a check that
+  takes 0.1 s of a suite's 16 s on the M4 Max (`docs/WHAT_DID_NOT_WORK.md`). No check changed.
+- **On a pull request the hosted macOS job runs the Qwen4 Metal test once, not three times**
+  (`REDLITE_QWEN4_METAL_RUNS=default`, read by `scripts/build_qwen4_metal.sh`): a suite takes about five minutes on
+  GitHub's GPU and `make native` ran six. The runs on the other kernels and with a state that grows in steps of 8
+  are still done by a push to `main` and by every local build, `scripts/dev/local_ci.sh` included.
 - **`main`'s macOS job was red at 1fc2525:** two tests waited 30 s for a fake server that Python's `HTTPServer` binds
   slowly on GitHub's macOS runner (it looks up the name of its address). The tests' fake servers bind without the
   lookup (`tests/quick_http.py`): `make test` on that runner went from 411 s to 188 s and passes.
