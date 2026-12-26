@@ -593,29 +593,36 @@ them.
   2026-12-25).
 - **Speed measured on a GPU that macOS's thermal manager held back (dev88, trap; why the fans stayed off is not
   found).** From 12:23 on 2026-12-25 every GPU job on the M4 Max 48 GiB (macOS 27.3.1) ran at a third to a half of its
-  speed: plain Qwen4 decode 20 to 45 tok/s against about 74, a token's command buffer 44.7 ms of GPU time against about
-  12, GPU power 3.4 to 7.6 W against 38 to 40. A whole afternoon of timings (chain C's speed pairs, the real-client
-  times) was taken before anyone read the GPU's state, and eleven hours passed before the mechanism was read off the
-  system's own counters. IOReport's group "GPU Stats", during a load: the GPU sat in P1 and P2 of 15 states while its
-  boost controller asked for P10; the power zone was `SLOWCLTM` (the slow loop of the thermal manager), the peak-power
-  target stayed at 100 % and every throttle counter at 0. The kernel logs a thermal power budget
-  (`setDetailedThermalPowerBudget`): 10 to 14 W, once a second, all that afternoon; under the same load the evening
-  before it went 76, 88, 102, 255 W in steps and back, which reads like the fans coming up. Both fans read 0 rpm with a
-  target of 0 in every sample of the night, also under thirteen busy threads for 90 s (the cores stayed near 70 C: the
-  CPU was capped as well) and through six minutes of a fixed GPU job that took the airflow sensors from 28 to 49 C
-  and the GPU to 72 C. Room 21 C. What rest does: with the machine idle (1.2 to 1.9 W) the budget stopped moving
-  after five minutes, at 18 W, and the sensors fell from 45 to 27 C in 35 minutes; a load then ran at P15 for 0.3 s
-  and was taken to about P7 (16.75 ms per fixed job against 23 to 35 when hot), and after two to three minutes
-  lower: so not even a short measurement is clean. It began in a dark wake in which a heavy GPU job ran (the Mac had
-  idle-slept at 04:04, nothing held a sleep assertion between jobs; fans stay off in a dark wake) and survived the
-  full wake at 12:27. Not found: why the fans are not asked to turn since, and what clears it short of the owner's
-  sleep and wake or restart. Ruled out by test: page cache and memory pressure, display on or off, task policy,
-  Screen Sharing, the lid, low power mode, the 100 W adapter, the peak-power manager. What stays:
-  `scripts/dev/gpu_clamp.sh` reads those counters during a fixed GPU job of ten seconds (held back: more than one
-  state below what the boost controller asked) and `bench_m4.sh` and `xhard_run.sh` run it first; a speed that is off
-  by more than a tenth is checked against the GPU's state before the code; one sleep assertion is held for the whole of
-  a session of jobs. An earlier line of this file ("that run's GPU was slow", dev87) and the `--cool 90` of
-  `bench_m4.sh` (dense GPU time times three after four runs, 2026-09-30) are probably the same manager at work.
+  speed: plain Qwen4 decode 20 to 45 tok/s against about 74, a token's command buffer 44.7 ms of GPU time against
+  about 12, GPU power 3.4 to 7.6 W against 38 to 40. A whole afternoon of timings (chain C's speed pairs, the
+  real-client times) was taken before anyone read the GPU's state, and eleven hours passed before the mechanism was
+  read off the system's own counters. IOReport's group "GPU Stats", during a load: the GPU sat in P1 and P2 of 15
+  states while its boost controller asked for P10; the power zone was `SLOWCLTM` (the slow loop of the thermal
+  manager), the peak-power target stayed at 100 % and every throttle counter at 0. The kernel logs a thermal power
+  budget (`setDetailedThermalPowerBudget`): 10 to 14 W, once a second, all that afternoon; under the same load the
+  evening before it went 76, 88, 102, 255 W in steps and back, which reads like the fans coming up. Both fans read 0
+  rpm with a target of 0 in every sample of the night, also under thirteen busy threads for 90 s (the cores stayed
+  near 70 C) and through six minutes of a fixed GPU job that took the airflow sensors from 28 to 49 C and the GPU to
+  72 C. Room 21 C. The CPU was not shown to be held back: read the next night on the rested machine (IOReport, "CPU
+  Stats"), one busy thread reached the top state (V19P0) and ten sat at V13 to V14 of 20, which may be the normal
+  level with every core busy; there is no baseline from a healthy day. What rest does: with the machine idle (1.2 to
+  1.9 W) the budget stopped moving after five minutes, at 18 W, and the sensors fell from 45 to 27 C in 35 minutes; a
+  load then ran at P15 for 0.3 s and was taken to about P7 (16.75 ms per fixed job against 23 to 35 when hot), and
+  after two to three minutes lower: so not even a short measurement is clean. It began at 12:23:15 (the thermal
+  daemon's first level change in the log) while a heavy GPU job ran in a wake that a notification, not the owner, had
+  caused: the Mac had idle-slept at 04:04, because nothing held a sleep assertion between jobs, and went through 48
+  sleeps and 43 dark wakes by 12:30. Fourteen seconds later the system went back to a dark wake with the job still
+  running, slept, and was woken by the owner at 12:27:19; the state survived that. The assertion each job held did not
+  help: `caffeinate -s` counts only on AC power, and this Mac's charger drops to battery for seconds many times an
+  hour. Whether the fans turned in that notification wake is not known. Not found: why the fans are not asked to turn
+  since, and what clears it short of the owner's sleep and wake or restart. Ruled out by test: page cache and memory
+  pressure, display on or off, task policy, Screen Sharing, the lid, low power mode, the 100 W adapter, the peak-power
+  manager. What stays: `scripts/dev/gpu_clamp.sh` reads those counters during a fixed GPU job of ten seconds (held
+  back: more than one state below what the boost controller asked) and `bench_m4.sh` and `xhard_run.sh` run it first;
+  a speed that is off by more than a tenth is checked against the GPU's state before the code; one sleep assertion
+  (`caffeinate -is`; `-i` holds on battery too) is held from the start of a session of jobs, before the first idle
+  sleep. An earlier line of this file ("that run's GPU was slow", dev87) and the `--cool 90` of `bench_m4.sh` (dense
+  GPU time times three after four runs, 2026-09-30) are probably the same manager at work.
 
 ## Not reached, blocked or not attempted
 
