@@ -92,6 +92,18 @@ jobs:
         run: |
           bash scripts/dev/local_ci.sh || { for f in "${TMPDIR:-/tmp}"/redlite-local-ci/*.log; do echo "::group::$f"; tail -40 "$f"; echo "::endgroup::"; done; exit 1; }
 
+      # the job is close to its limit: this says where the time of the two long steps went on this runner
+      - name: Silences of 20 s or more in the logs of make native and make sanitize
+        if: always()
+        shell: bash
+        run: |
+          for step in native sanitize; do
+            f="${TMPDIR:-/tmp}/redlite-local-ci/$step.log"; [ -f "$f" ] || continue
+            echo "== $step: seconds of silence before a line"
+            awk '{ split($1, t, ":"); s = t[1] * 3600 + t[2] * 60 + t[3]; if (s < p) s += 86400
+                   if (NR > 1 && s - p >= 20) printf "%5d  %s\n", s - p, substr($0, 1, 150); p = s }' "$f"
+          done
+
       - name: Package the release tarball (main and manual runs)
         if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         shell: bash
